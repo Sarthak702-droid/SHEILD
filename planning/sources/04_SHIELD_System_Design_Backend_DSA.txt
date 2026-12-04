@@ -1,0 +1,1743 @@
+ FIELD EVIDENCE / ACCOUNTABLE RESPONSE
+
+
+
+
+ SHIELD
+ System design, backend & DSA
+ An implementation and learning guide: what each concept means, where
+ SHIELD uses it, how to build it and why it matters.
+
+
+
+
+ COMPANION VOLUME 04 / VERSION 1.0
+
+ Prepared for Sarthak Tripathy and team Sammarth
+ 4 December 2026 | Hackathon: 12-13 December 2026
+
+
+
+ SYSTEM DESIGN
+ Offline durability, consistency, transactions, idempotency, jobs and recovery.
+
+ BACKEND
+ Request pipeline, permissions, SQL integrity, concurrency, private media and observability.
+
+ DSA
+ State maps, sets, sorting, queues, heaps, time windows and spatial candidate search.
+
+
+
+ Concept-to-feature guide. Examples and capacity numbers are illustrative; this is not a delivered backend or a
+ measured production benchmark.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                        01
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                  BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Contents
+ 1. Read this before writing more code                                                                4
+
+ 2. One report, explained from phone to closure                                                       4
+
+ 3. Modular monolith, separation of concerns and dependency direction                                 6
+
+ 4. Client-server APIs, contracts and HTTP semantics                                                  7
+
+ 5. Offline-first consistency and the real meaning of CAP                                             8
+
+ 6. Stateless API, sessions and stateful storage                                                      8
+
+ 7. Synchronous requests, asynchronous jobs and two outboxes                                          9
+
+ 8. Transactions, ACID and constraints in the report workflow                                        11
+
+ 9. Concurrency: versions, row locks, isolation and deadlocks                                        11
+
+ 10. Idempotency: one logical report despite many attempts                                           13
+
+ 11. Offline sync, ordered logs and a subtle cursor bug                                              14
+
+ 12. Durable queue, leases, fencing and backpressure                                                 15
+
+ 13. Relational modeling, normalization and private object storage                                   16
+
+ 14. Database indexes: B-tree, composite keys and GiST                                               17
+
+ 15. Pagination, query shaping, N+1 and caching                                                      17
+
+ 16. Backend request pipeline, validation and dependency injection                                   18
+
+ 17. Async I/O, CPU parallelism, pools and timeouts                                                  19
+
+ 18. Authentication, authorization and security primitives                                           19
+
+ 19. DSA foundations: records, lists, maps, sets and queues                                          20
+
+ 20. Finite state machines and transition tables                                                     21
+
+ 21. Sorting, ranking, top-K and heaps                                                               22
+
+ 22. Deduplication, hashing and set-based counting                                                   23
+
+ 23. Sliding windows, aggregation and binary search                                                  24
+
+ 24. Geospatial algorithms, candidate filtering and graph traps                                      24
+
+ 25. DAGs, job dependencies and AI orchestration                                                     25
+
+ 26. Capacity, latency, scaling and availability                                                     26
+
+ 27. Rate limiting, retries and graceful degradation                                                 27
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                            02
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                         BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 28. Testing, observability and invariants                                                  27
+
+ 29. A failure walkthrough your team must be able to explain                                29
+
+ 30. Complexity and implementation ownership cheat sheet                                    30
+
+ 31. What to build now and what to leave out                                                31
+
+ 32. Learning and implementation plan for five beginners                                    31
+
+ 33. Questions judges may ask, and defensible answers                                       33
+
+ 34. Final implementation decisions                                                         34
+
+ Reference register and reading path                                                        34
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                   03
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                    BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 1. Read this before writing more code
+ The biggest risk is architecture theatre: naming queues, microservices and algorithms without
+ implementing the small guarantees that make a report trustworthy. Five beginners preparing
+ for 12-13 December need a complete, explainable workflow more than a long technology list.
+ This guide extends the existing SHIELD PRD and technical blueprint. SHIELD means the
+ mining-dust report -> review -> inspection -> action-evidence -> closure workflow. It remains a
+ React PWA with Python/FastAPI, PostgreSQL/PostGIS, private photo storage and a durable
+ Python worker. It is not a mining ERP or a photo-based AQI meter. The previous blueprint states
+ what the interfaces and data look like. This volume explains the concepts underneath them.
+ Each major concept connects a problem, implementation location, mechanism, trade-off and
+ proof. Code is illustrative teaching material, not a complete deployed service. SQL parameters
+ represent bound values, never interpolated strings. Priority labels: BUILD = needed for a
+ credible demo; PILOT = implement or harden before supervised real use; LATER = justified only
+ by measurements. A small example can teach a later concept without requiring that concept in
+ the shipped demo.
+
+
+  Concept family            SHIELD problem it solves                First implementation
+
+
+  System design             Devices disconnect; work crosses        Local durable capture, server-owned cases,
+                            phone/server boundaries                 background media jobs.
+
+
+  Backend engineering       Requests need validation,               FastAPI handlers, service functions,
+                            authorization and transactional         PostgreSQL constraints and private files.
+                            updates
+
+
+  Data structures           Records must be found, ordered,         Lists, maps, sets, durable queues and
+                            grouped and deduplicated                database indexes.
+
+
+  Algorithms                Rules must produce repeatable           State-transition checks, stable ordering,
+                            decisions efficiently                   radius/time candidate search.
+
+
+  Reliability               Retried operations must not duplicate   Stable IDs, idempotency, versions, leases
+                            reports or lose action history          and failure tests.
+
+
+
+ The recommended design is deliberately small. You can explain almost every required feature
+ using a state machine, a transaction, an index and a queue. Do not build a second backend in
+ Go or Rust to satisfy a technology checklist.
+
+
+
+ 2. One report, explained from phone to closure
+ Example is fictional: a facilitator records visible dust near 'Demo road'. No health or
+ concentration claim follows from the photo. The phone is offline and has previously loaded the
+ app.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                      04
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                             BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Step                What actually happens          Concept used                      Where the code belongs
+
+
+  1                   Generate one stable            Identity, immutable IDs           frontend/intake/createDraft.ts
+                      client_report_id and
+                      operation_id
+
+
+  2                   Save draft, photo              Local atomic transaction          frontend/offline/store.ts
+                      reference and outbox
+                      operation together
+
+
+  3                   Show 'Saved on this            Explicit state, truthful          frontend/receipts/
+                      device; not received yet'      acknowledgment
+
+
+  4                   Reconnect, authenticate        Client-server protocol,           frontend/offline/sync.ts
+                      and retry same operation       idempotency
+
+
+  5                   Verify identity, site access   Middleware/dependencies           backend/identity/ +
+                      and input                      , validation                      intake/router.py
+
+
+  6                   Create report, case, event     ACID, relational integrity,       backend/intake/service.py
+                      and pending job in one DB      outbox
+                      transaction
+
+
+  7                   Return canonical IDs after     Durable server                    API response boundary
+                      commit                         acknowledgment
+
+
+  8                   Upload photo separately        Object storage, eventual          media service + storage
+                      to private quarantine          processing                        adapter
+
+
+  9                   Worker validates/derives       Queue, lease, bounded             worker/media.py + optional
+                      image; AI may suggest a        CPU job                           inference.py
+                      visual cue
+
+
+  10                  Reviewer assigns               FSM, optimistic                   backend/cases/service.py
+                      inspector with                 concurrency
+                      expected_version
+
+
+  11                  Inspector records              Authorization, audit,             tasks/ + cases/
+                      findings; another reviewer     separation of duties
+                      checks closure
+
+
+  12                  Reporter retrieves             Scoped read model,                receipts endpoint + local cache
+                      permitted status               synchronization
+
+
+
+ The phone's saved state, server report state, photo-processing state and operational case state
+ are separate. A single 'status' column cannot faithfully describe all four.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                              05
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                            BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Report processing and acknowledgment boundaries
+
+
+
+
+ 3. Modular monolith, separation of concerns
+ and dependency direction
+ What: one application codebase divided into clear modules. Why here: the same report crosses
+ intake, case review, tasks and audit; local transactions are easier than coordinating several
+ independently deployed services. BUILD. Use thin routers for HTTP parsing and response
+ mapping; service functions own the use case and transaction; repositories issue SQL; policy
+ functions make access decisions; adapters handle object storage and models. This is separation
+ of responsibility, not a requirement to create an abstract class for every file. Concrete
+ placement: intake/service.py creates a report; cases/policy.py decides whether an actor may
+ close a case; cases/state.py checks allowed transitions; media/storage.py signs a scoped
+ upload; worker/infer.py runs optional image analysis. Never place authorization only in the
+ React button logic. Dependency direction: HTTP layer calls services; services call
+ policies/repositories/adapters. Domain rules should not import React, browser storage or a
+ model vendor SDK. The model adapter should not know how to approve a case. This makes AI
+ removable without rewriting case management.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                      06
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                         BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Choice                Advantage                    Cost / danger                 Decision
+
+
+  Modular monolith      One domain transaction,      Modules can become            Build this.
+                        one backend language,        tangled without
+                        easy tracing                 boundaries
+
+
+  Microservices         Independent                  Network failures,             Defer.
+                        ownership/scaling when       cross-service consistency,
+                        teams and load justify it    deployment burden
+
+
+  Full CQRS + event     Rich projections and         Event evolution and           Do not require.
+  sourcing              event replay for special     projection recovery are
+                        needs                        substantial work
+
+
+  Ordinary writes +     Clear state with preserved   Must commit state and         Use now.
+  audit events + read   history                      event together
+  queries
+
+
+
+ An append-only case_events table is an audit timeline, not automatically an event-sourced
+ system. If current state lives in cases, events are not the sole source of truth. Be precise when
+ explaining the architecture to judges.
+
+
+
+ 4. Client-server APIs, contracts and HTTP
+ semantics
+ What: the phone requests an operation; the server validates and owns the accepted shared
+ state. Why: a client can lie about role, GPS, time and whether an operation succeeded. BUILD.
+ Use /api/v1 endpoints from the previous technical blueprint. POST /reports creates a source
+ report; POST /cases/{id}/assign expresses a domain action. GET reads must not create
+ assignments or send notifications. A case command is more meaningful than a generic PATCH
+ that lets any field be changed freely. Contracts specify fields, types, size limits, required
+ permissions, idempotency and failure behavior. Generate OpenAPI from the API schema, then
+ use it to align frontend request types. Schema compatibility matters when an offline device
+ returns with an older client. Add optional fields carefully; changing a category or required field
+ needs version handling. 201 means a resource was created. 202 means work was accepted for
+ later processing, not finished. 409 means the requested mutation conflicts with current state or
+ replay payload. 422 is semantic validation failure. 401 asks for authentication; 403 denies an
+ authenticated actor. A successful HTTP response must describe what was actually committed
+ [R22]. Use request_id for tracing, client_report_id for report identity, operation_id for a retryable
+ command, and case_id for server case identity. These are different jobs; using one ID
+ everywhere obscures failures. Handle network timeouts as unknown outcomes: the server may
+ have committed even if the client saw no response. Example: POST /media/{id}/complete can
+ return 202 with state='quarantined'. It cannot honestly say 'AI complete' or 'photo verified'.
+ Later GET/pull reports ready, rejected or unavailable analysis. Trade-off: REST plus polling is
+ less elaborate than WebSockets and sufficient for this demo. Add live updates later only if
+ freshness requirements and users justify reconnect/replay complexity.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                   07
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 5. Offline-first consistency and the real
+ meaning of CAP
+ What: a disconnected device can capture an observation locally, but cannot know the latest
+ shared assignment or revocation. Why: mining-area connectivity can fail. BUILD local capture;
+ PILOT hardening of shared-state synchronization. The phone's local store is authoritative only
+ for its unsent draft. The server owns accepted reports, permissions and case lifecycle. Keep
+ local saving available during a network partition. Do not pretend that local saving also means
+ globally consistent case approval. CAP is about the behavior of a distributed service during a
+ network partition: shared consistent answers and always-available successful responses cannot
+ both be guaranteed under the theorem's assumptions. 'Pick any two of three all the time' is an
+ oversimplification [R20]. A PWA is not automatically an 'AP database' merely because it stores
+ drafts. SHIELD's policy by operation: allow local report creation; permit offline notes as pending
+ intent; require server authorization/current-version checks before accepting assignment
+ changes or final closure. Two offline reviewers cannot both be promised that their conflicting
+ decisions are final. Eventual consistency is acceptable for thumbnails, AI suggestions, queue
+ counts and reporter status after synchronization. Use transactional consistency for accepted
+ case changes and their audit event. Display freshness and pending states instead of hiding
+ delayed propagation. An offline access grant also has a limit: revoking a user on the server
+ cannot instantly remove data already stored on their disconnected phone. Restrict what is
+ cached, how long it is accessible and which devices may use it. This is a policy and
+ device-security issue, not something solved by another database.
+
+
+
+ 6. Stateless API, sessions and stateful storage
+ What: API processes should not keep the only copy of reports, idempotency receipts or job
+ status in Python dictionaries. Why: process restarts and multiple API workers would lose or
+ disagree about them. BUILD. A handler may be stateless between requests while using a
+ server-side session stored in a durable/shared store. 'Stateless API process' does not require
+ JWT authentication. An HttpOnly cookie can identify a revocable session; durable application
+ state remains in PostgreSQL and object storage. This makes replacement/restart easier: any
+ permitted API process can look up the session, report and replay receipt. Local in-memory
+ caches are optional performance aids, never the only authority for access or case history. The
+ same rule applies if a future Go API replaces FastAPI. Keep request-scoped variables separate
+ from module-level global state. Database pools and loaded model weights may be process-level
+ resources; active tenant context and the current user must not leak between requests. A global
+ variable 'current_tenant' is a data-exposure bug. Failure demonstration: submit a report, restart
+ the API, replay the request and verify the same report ID. If it produces a second report, you
+ implemented process-local memory rather than durable idempotency.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                         08
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                            BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 7. Synchronous requests, asynchronous jobs
+ and two outboxes
+ What: complete essential metadata work before responding; move expensive/retryable
+ follow-up work to a durable queue. Why: image decoding, inference and export generation
+ should not hold a resident's request open. BUILD metadata and media jobs; PILOT
+ notification/export hardening. Synchronous path: authenticate -> validate -> authorize ->
+ atomically persist -> respond. Asynchronous path: validate image -> produce derivative ->
+ optional inference -> recompute suggestion/priority -> update read status. If AI is down, the
+ reviewer can still inspect the original authorized evidence. There are two distinct outbox
+ patterns. Device outbox: IndexedDB records unsent commands so browser restarts do not
+ forget them. Server transactional outbox: the same database transaction changes a case and
+ records the job/event to be handled later. Both avoid a state change existing without the work
+ needed to propagate it; they live on different machines. Bad dual write: commit case, then
+ enqueue notification in memory. A crash between the two loses the notification task. Reversing
+ the order can publish an event for a case that rolls back. Write the pending job inside the DB
+ transaction; worker picks it up after commit. This is a local application of the
+ transactional-outbox pattern [R12].
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                      09
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                             BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Local durability and server transactional outbox
+
+
+ At-least-once processing means a worker may execute a job more than once. Handlers must
+ make repeats harmless through stable input/version keys and guarded finalization. Do not claim
+ exactly-once execution across phone, database, object store and external notifications. Reliable
+ business effects can be deduplicated without promising impossible universal delivery
+ guarantees.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                       10
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 8. Transactions, ACID and constraints in the
+ report workflow
+ What: related database changes succeed together or roll back together. Where: create-report,
+ assign-task and close-case service functions. BUILD. A create-report transaction writes source
+ report + initial case + initial event + durable job + replay receipt. If one insertion fails, none
+ should become visible as a half-created case. Return server success only after commit. A
+ transaction does not include uploading a photo to an unrelated object store; that is a separate
+ staged workflow. ACID application: atomicity avoids partial lifecycle changes; consistency
+ means enforcing defined invariants, not automatically making the business correct; isolation
+ manages concurrent transactions; durability concerns committed data under the configured
+ database/storage setup. These properties do not make a single-VM deployment immune to disk
+ loss or bad backups. Use constraints for invariants that the DB can enforce [R4]:
+ UNIQUE(tenant_id, client_report_id); NOT NULL for required facts; composite foreign keys for
+ tenant-owned links; CHECK for nonnegative accuracy and permitted states. Application
+ validation provides useful error messages; constraints protect against races and buggy callers.
+ Example: two requests both query 'does this report exist?' and see no row. Both then insert. A
+ unique constraint is the final guard. A Python 'if not exists' alone is not concurrency control.
+ Treat the resulting conflict as a replay or a genuine mismatch, not a generic 500. Null matters:
+ CHECK(location IS NOT NULL OR length(landmark)>0) can evaluate UNKNOWN if landmark is
+ NULL. Make the predicate explicit with coalesce/trim or combine constraints. Never assume a
+ CHECK rejects every NULL-like case. Transaction duration matters too. Keep it short: no user
+ prompts, model calls or long network uploads while holding locks. Schema and migration
+ changes are reviewed release work, not something each web request performs.
+
+
+
+ 9. Concurrency: versions, row locks, isolation
+ and deadlocks
+ What: prevent two actors from silently overwriting one another. Why: inspector assignments,
+ closure review and synchronization happen concurrently. BUILD optimistic versions; PILOT
+ contention/failure testing. Optimistic concurrency: client reads version 7 and sends
+ expected_version=7. Server conditionally updates the row and increments to 8. If another
+ mutation already produced version 8, zero rows match and the server returns 409. Preserve the
+ rejected local intent for a deliberate reconciliation.
+
+ CONTRACT EXAMPLE / SQL
+
+  UPDATE cases
+  SET status = :new_status, version = version + 1
+  WHERE id = :case_id AND tenant_id = :tenant_id
+    AND version = :expected_version
+  RETURNING id, version;
+
+
+ The actual service must also verify role, current state, required evidence and separation of
+ duties. The version query alone does not authorize a closure. Write the resulting event/job in
+ the same transaction; roll back if the update found no eligible row. Pessimistic concurrency:
+ SELECT ... FOR UPDATE locks selected rows during a short transaction. Use it when a decision
+ needs a consistent read-modify-write across related facts. Always recheck invariants after
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                         11
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ obtaining the necessary lock. Do not lock while waiting for a photo to upload [R2]. Isolation:
+ PostgreSQL's default Read Committed gives statement-level visibility, not an automatic
+ multi-statement invariant. It is adequate for many operations with constraints and explicit
+ locks/version checks. Serializable can protect complex predicates but transactions may need
+ safe retry. Do not enable it as a substitute for understanding your invariant [R1]. Deadlock
+ example: transaction A locks case then task; B locks task then case. Each waits for the other.
+ Choose consistent lock order, keep transactions short and safely retry aborted work. Do not
+ retry an external email or action blindly just because a database transaction retried.
+
+
+
+
+ Concurrent mutation with expected-version protection
+
+
+ Worked race: two reviewers load version 7. A assigns inspector X and commits version 8. B's
+ version-7 attempt to assign inspector Y returns 409; it must not overwrite A's assignment. HTTP
+ success depends on actual eligibility, not on which UI button was visible earlier.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        12
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                      BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 10. Idempotency: one logical report despite
+ many attempts
+ What: the same intended command, retried with the same identity, has one accepted business
+ effect. Where: POST /reports, assignment, closure and media-complete commands. BUILD.
+ Separate stable report identity from operation identity. client_report_id follows the source
+ report permanently; operation_id identifies one command attempt group. A new independent
+ observation needs a new report ID, even if the same resident stands at the same location.
+ Design replay key: (tenant_id, actor/device scope, route, operation_id). Store canonical payload
+ hash and original safe response in the same transaction as the effect. A repeat with the same
+ hash returns the prior result; a different payload with the same operation ID returns 409. Hash
+ canonical business fields, not volatile headers or a retry timestamp. Preserve a
+ schema-versioned canonicalization rule. Concurrency matters: make the replay key unique and
+ atomically reserve/read it; do not rely on a separate unlocked lookup. If another transaction is
+ processing the key, wait within a bounded timeout or return a clear retryable in-progress
+ response. Never run the business effect again merely because the first request has not
+ answered yet. This follows the reasoning behind retry-safe APIs [R11]. Illustrative service
+ pseudocode:
+
+ CONTRACT EXAMPLE / PYTHON
+
+  with db.transaction():
+      receipt = reserve_or_read_operation(scope, op_id, payload_hash)
+      if receipt.completed:
+          assert_same_payload(receipt, payload_hash)
+          return receipt.safe_response
+      report = insert_or_resolve_report(client_report_id, validated_data)
+      case = ensure_initial_case(report)
+      append_initial_event_if_new(case)
+      enqueue_once("media_or_review", report.id, report.version)
+      complete_receipt(scope, op_id, response_for(report, case))
+  # Framework sends response only after successful commit.
+
+
+ This is pseudocode; helpers require transactional uniqueness, authorization and correct conflict
+ behavior. 'insert or resolve' must reject reused report IDs with inconsistent source content
+ rather than silently treating unrelated payloads as identical. Failure proof: server commits,
+ response is lost, client retries. The server returns original IDs and does not append a second
+ initial event. Test this deliberately. For a 30-day replay-retention proposal, old commands
+ beyond retention need policy; permanent report-ID uniqueness still protects report creation. A
+ replay response should not retain an expired signed upload URL; generate a new short-lived
+ URL for the same asset.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                13
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 11. Offline sync, ordered logs and a subtle
+ cursor bug
+ What: exchange pending device operations and scoped server changes without losing updates.
+ Where: frontend sync engine and server /sync endpoints. BUILD simple explicit sync; PILOT full
+ change-feed hardening. Local save uses an IndexedDB transaction for draft + blob reference +
+ outbox item [R8]. Detect actual transaction completion before showing saved. Run sync in the
+ foreground on reconnect and through 'Sync now'; background sync support varies and cannot
+ be the only mechanism [R9]. Keep draft, report, media and case lifecycle states separate. A
+ push batch contains typed commands, not arbitrary SQL or unsafely uploaded database rows.
+ Process dependencies in order per entity, return a result per operation, and keep failures
+ queued or blocked with reason. A batch with 9 applied and 1 rejected is not 'all synced'. File
+ blobs use separate upload routes. Important refinement to the previous blueprint: a numeric
+ change_log sequence is not automatically a safe commit-order cursor. Consider A allocates
+ sequence 100 and pauses. B allocates 101 and commits. Device pulls 101 and advances. A
+ commits 100 later. A naive 'sequence >101' pull now skips A permanently. Allocation order
+ differs from commit visibility [R7]. For this small pilot, use a per-tenant serialized
+ synchronization counter, not nextval() alone. Within every relevant mutation transaction, lock
+ the tenant's sync_clock row, increment it, assign the revision and insert all corresponding
+ changes before commit. Every writer must follow this rule and acquire the counter/domain locks
+ in one documented global order to avoid new deadlocks. The lock remains held until commit;
+ later revisions cannot commit first. Fetch revision pages against a captured high-watermark and
+ bind cursor to scope. This reduces concurrent write throughput per tenant but is acceptable at
+ the proposed small load. If a revision includes several change rows, paginate by (revision,
+ change_id), or return the whole revision as one page unit. Do not stop mid-revision and advance
+ to its end. Full resync must use a consistent snapshot paired with its cursor. Scope changes
+ invalidate prior authorization-bound cursors and cached data according to policy. Alternative for
+ the first demo: bounded full refresh of own tasks/cases after each successful push. It is
+ inefficient at scale but easier to make correct for 100 seeded cases. Later, a committed-event
+ publisher or CDC stream can provide ordered cursors; do not add Kafka simply to avoid learning
+ the current protocol. Tombstones say that a previously visible entity was deleted/removed.
+ Keep them for the supported offline period or require a fresh snapshot. This cannot instantly
+ revoke data on a disconnected device. Identity/site authorization must be re-evaluated at every
+ sync.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        14
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 12. Durable queue, leases, fencing and
+ backpressure
+ What: store work in PostgreSQL, let a worker claim it, and recover after crashes. Where: jobs
+ table and worker loop. BUILD one worker; PILOT concurrent worker and recovery tests. Job
+ fields: id, kind, tenant_id, aggregate_id, input_version/hash, status, attempts, available_at,
+ locked_until, lease_token and last_error_code. UNIQUE dedupe key stops duplicate logical
+ inference jobs for the same immutable input/model. A FIFO queue is a scheduling policy, not a
+ durability guarantee. Claim pending eligible rows with FOR UPDATE SKIP LOCKED in a short
+ transaction, set a fresh random lease token and expiry, commit, then do work outside the
+ transaction. SKIP LOCKED is useful for queue consumers and intentionally skips locked work; it
+ is not a globally consistent ordinary reporting query [R3]. A lease expiry alone is not enough.
+ Worker A can pause; its lease expires; worker B reclaims the job; A wakes up and writes a stale
+ result. Guard finalization with job ID + current lease_token, and accept exactly one versioned
+ result under uniqueness constraints. A stale worker must fail to publish authoritative state. This
+ is a fencing-style ownership guard, not a complete external distributed-lock service. For object
+ writes, use attempt-specific temporary keys and publish the chosen result pointer only if the
+ lease guard succeeds. Otherwise stale workers can overwrite shared bytes even if their final DB
+ update is rejected. Cleanup unreferenced temporary objects later. Retry transient
+ storage/network errors with bounded exponential backoff and jitter. Corrupt files are permanent
+ failures requiring user replacement. After a proposed five attempts, mark failed visibly and alert
+ the operator. Do not retry invalid JPEGs indefinitely. Backpressure means limiting work to
+ available capacity: max photo bytes/pixels, bounded inference concurrency, queue-length
+ monitoring and pause optional AI under backlog. Preserve valid report metadata; optional AI
+ can fall behind without discarding citizen observations. Bounded queues that silently drop
+ evidence are unacceptable.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        15
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 13. Relational modeling, normalization and
+ private object storage
+ What: store facts once, connect them with keys, and keep large photo bytes outside ordinary
+ relational rows. Why: cases, tasks, observations and evidence have different lifecycles. BUILD.
+ Normalize core identities: users are not repeated as free-text officer names in every task; sites
+ have IDs; each report remains a distinct observation; cases link related reports; tasks record
+ assigned work; events preserve state changes. This prevents editing one person's name from
+ requiring inconsistent changes across dozens of records. Do not over-normalize every tiny
+ constant into a separate table for the demo. Stable small category sets can use validated
+ strings/checks. Frequently queried/filterable fields such as site_id, status and received_at
+ deserve typed columns; versioned model output or event payload can be JSONB. Putting the
+ entire app into one JSON column makes constraints, joins and indexing harder. Private object
+ storage holds originals/derivatives; PostgreSQL holds metadata, object keys, checksum,
+ readiness and ownership. Never expose a public bucket of complaints. Short-lived signed URLs
+ grant limited access but act as bearer capabilities; possession matters and logs must not leak
+ them. DB and object store do not share a transaction. Model the gap explicitly: reserve asset ->
+ upload quarantine bytes -> confirm -> validate -> publish ready derivative. Cleanup orphan
+ reservations/objects with retention rules. A DB backup without corresponding evidence objects
+ is an incomplete recovery plan. Deletion should preserve required audit facts under an
+ approved retention policy, while removing private bytes and derivative/export copies when
+ applicable. 'Soft delete everything forever' is not automatically a privacy-safe policy. Do not
+ implement a blockchain to make ordinary photo provenance appear stronger than it is.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        16
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                 BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 14. Database indexes: B-tree, composite keys
+ and GiST
+ What: maintained access structures that reduce the work needed to find/order relevant rows.
+ Where: PostgreSQL migrations, not hand-written tree classes. BUILD a few justified indexes.
+ B-tree indexes fit equality/range/order queries on ordinary keys; GiST is an extensible index
+ framework used with suitable PostGIS spatial operator classes. They are not interchangeable,
+ and GiST should not be described as a hand-built binary search tree. PostgreSQL provides these
+ mechanisms [R5]. Examples: cases(tenant_id, site_id, status, created_at, id) for a queue
+ constrained by tenant/site/status; tasks(tenant_id, assignee_id, status, due_at, id) for an
+ officer's tasks; reports USING GIST(location) for radius candidates. Match the index to the actual
+ predicate and sort. A queue ordered by a different priority tuple may need a different index or a
+ small filtered sort. Column order matters. An index starting with tenant_id can help a
+ tenant-scoped query; a query unconstrained on leading columns may not benefit in the same
+ way. Add indexes after writing the real SQL, not from a list of every column. Indexes cost
+ storage and write/maintenance work. Use EXPLAIN and, on safe test data, EXPLAIN ANALYZE to
+ inspect actual rows, plan and timing [R6]. ANALYZE executes the statement; never casually use
+ it on production mutations. A small-table sequential scan can be correct, because reading an
+ index plus the table can cost more than scanning a tiny relation. Complexity discussion: a
+ selective ordered lookup with a suitable balanced index is often conceptualized as O(log N + K)
+ to locate and return K rows, but real filters, heap fetches, I/O, planner choice and visibility affect
+ cost. Do not promise every SQL query becomes logarithmic merely because some index exists.
+
+
+
+ 15. Pagination, query shaping, N+1 and
+ caching
+ What: return bounded data and avoid repeated unnecessary work. Why: phones do not need all
+ site history to show 20 cases. BUILD bounded queries; PILOT query profiling and safe cache
+ policy. Keyset pagination uses the last stable ordering key, not an increasingly large offset. For
+ a newest-first report list, sort by received_at DESC, id DESC and query rows less than the
+ previous tuple. The ID breaks timestamp ties. Bind filters and site scope into an opaque cursor;
+ signing a cursor prevents tampering but does not replace authorization.
+
+ CONTRACT EXAMPLE / SQL
+
+  SELECT id, received_at, category
+  FROM reports
+  WHERE tenant_id = :tenant AND site_id = :site
+    AND (received_at, id) < (:last_time, :last_id)
+  ORDER BY received_at DESC, id DESC
+  LIMIT 21;
+
+
+ For a page size of 20, the extra row indicates more data. With an appropriate index, keyset
+ pagination avoids walking through a huge skipped prefix. OFFSET 100000 LIMIT 20 may still
+ have to process the skipped entries. If priority changes between requests, the queue order is
+ mutable: show a refreshable snapshot or accept documented movement; do not promise
+ immutable pagination for changing scores. N+1 example: fetch 20 cases, then issue one extra
+ query per case for assignee, then one for media. This can produce 41 queries. Fetch related
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                            17
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ summaries through controlled joins or a small batch of IDs; avoid both N+1 and giant joins that
+ multiply rows and duplicate data. Use thumbnails and lazy-load original media. Caching: cache
+ the PWA shell and approved small reference data; cache case/task views with timestamps and
+ scope; cache model output by immutable image hash + preprocessing/model version. Never
+ use a shared cache key 'case:123' if tenant identity is not part of the namespace. Do not cache
+ signed URLs beyond expiry. TTL and LRU are policies, not correctness. Cached membership
+ must not quietly permit revoked online access. Sensitive or rapidly changing authorization
+ should use authoritative checks, with carefully bounded policy if any cache is introduced. Start
+ without Redis; the database and browser cache are enough at demo scale.
+
+
+
+ 16. Backend request pipeline, validation and
+ dependency injection
+ What: a predictable sequence of checks before domain mutation. Where: FastAPI routers,
+ dependencies, service and policy functions. BUILD. Pipeline: establish request_id ->
+ authenticate session -> resolve membership/site scope -> validate typed input -> check
+ resource and action permission -> load/lock relevant state -> apply domain transition -> write
+ state/event/job/replay receipt -> commit -> map result/error to HTTP. Validate upload byte/pixel
+ limits independently of JSON fields. Validation has layers. Structural: required fields and types.
+ Semantic: coordinates, allowed timestamps, nonempty location fallback. Authorization: user
+ may access this site. Domain: this case can be assigned/closed now. A valid JSON shape can still
+ be forbidden or invalid for the current workflow. Dependency injection is a simple way to
+ provide request-scoped dependencies such as current_actor, db_session and storage_adapter
+ [R14]. It centralizes setup/cleanup and makes substitution in tests easier. It does not imply a
+ large Java-style dependency framework or that every helper must be injectable.
+
+ CONTRACT EXAMPLE / PYTHON
+
+  # Illustrative arrangement, not a complete endpoint.
+  @router.post("/cases/{case_id}/assign")
+  async def assign(case_id, body, actor=Depends(current_actor),
+                   db=Depends(database_session)):
+      return await assignment_service(
+          db=db, actor=actor, case_id=case_id,
+          assignee_id=body.assignee_id,
+          expected_version=body.expected_version,
+      )
+
+
+ The service must execute authorization/state checks even if the UI hides Assign. Never trust
+ caller-supplied actor_id as the current authenticated user. Use parameterized SQL or a properly
+ used ORM/query builder; neither justifies raw string concatenation of untrusted values. Schema
+ migrations record database evolution. Apply reviewed migrations during deployment; avoid
+ automatic destructive schema creation on app startup. An ORM maps data access, not business
+ authorization or distributed consistency. Keep response schemas explicit so private contact
+ columns do not leak through automatic object serialization.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        18
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 17. Async I/O, CPU parallelism, pools and
+ timeouts
+ What: concurrency lets requests make progress while waiting; parallelism performs
+ computation simultaneously. Where: API database/storage calls versus isolated image workers.
+ BUILD correct separation. Use async handlers when the called database/network libraries are
+ awaitable. Calling a blocking network client or heavy inference function directly inside an async
+ handler can block its event loop. FastAPI documents different treatment of normal and async
+ handlers; select according to the libraries actually used [R13]. Async does not magically
+ accelerate CPU-bound vision work. Put decoding/inference in a bounded worker process.
+ Libraries may use native threads, so measure rather than assuming Python-level thread count
+ equals throughput. Keep the HTTP path focused on short metadata transactions. Database
+ connection pooling avoids opening a new connection for every request, but pool size is a
+ budget, not a performance dial. Illustrative arithmetic: 2 API processes x 5 connections + 1
+ worker x 2 = 12 potential connections before migration/admin reserve. Verify your chosen
+ host's limit; unbounded pools can exhaust the database. Set deadlines for database statements,
+ external storage operations and model jobs. A browser timeout does not automatically cancel
+ already committed work, so idempotency is still needed. Propagate cancellation safely and roll
+ back uncommitted transactions. Do not leave locks open when a request disconnects. A health
+ endpoint shows whether a process is alive; readiness checks tell whether it can serve essential
+ requests. An unavailable optional AI worker need not make report intake unavailable. Measure
+ queue lag separately from API latency.
+
+
+
+ 18. Authentication, authorization and security
+ primitives
+ What: authentication establishes who is calling; authorization decides what they may do to this
+ resource now. Where: every endpoint and download/export path. BUILD scoped permissions;
+ PILOT MFA and device/security governance. Combine role, attributes and relationships: role
+ reviewer + membership in site A + case in site A + not the author of closure proof. A role string
+ alone is insufficient. Default deny and re-check every request [R10]. A UUID that is hard to
+ guess does not make a case public-safe. RLS can be defense in depth for tenant rows. Server
+ derives tenant context from verified identity and sets it transaction-locally; ordinary app roles
+ must not bypass RLS or own protected tables. Site/resource policy still belongs in the service
+ [R18]. Never take tenant_id from a request and treat it as authorization. Browser auth: secure
+ HttpOnly SameSite session cookie, HTTPS, CSRF protection on mutations and Origin checks.
+ OIDC is a later mature-provider integration; JWT is a token format, not a universal architecture.
+ Do not store long-lived access tokens in localStorage just to make offline login look easier.
+
+
+  Primitive                 Purpose in SHIELD                   What it does not prove
+
+
+  Password KDF, e.g.        Verify locally managed demo/staff   It is not an ordinary fast file hash.
+  Argon2id                  passwords safely
+
+
+  SHA-256 file checksum     Detect byte changes and exact       Capture time, location, independent
+                            content reuse                       witnesses or truth.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                              19
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                             BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Primitive                     Purpose in SHIELD                          What it does not prove
+
+
+  HMAC / signed cursor          Detect cursor modification with a          User entitlement to the referenced data.
+                                server secret
+
+
+  Encryption                    Protect recoverable content at rest/in     A legitimate authorized viewer cannot
+                                transit under a key policy                 misuse data.
+
+
+  In-memory map hash            Fast key lookup in ordinary program        Cryptographic collision resistance or
+                                structures                                 password protection.
+
+
+
+ Uploads are untrusted data. Validate MIME from bytes, decoder limits, pixel counts, ownership
+ and quotas; produce safe derivatives in an isolated path. Do not accept user-supplied shell
+ commands, SQL or remote image URLs for unrestricted server fetching. Delete/restrict
+ unnecessary faces, plates and contact details according to policy.
+
+
+
+ 19. DSA foundations: records, lists, maps, sets
+ and queues
+ DSA means choosing representations and algorithms that fit real operations. Most SHIELD code
+ needs ordinary structures, not custom trees. BUILD these concepts through small functions and
+ tests. Let N be candidate records, K requested results, W records in a time window, P candidate
+ locations and B image bytes. Big-O describes growth, not measured milliseconds. Average-case
+ and worst-case distinctions matter; database/I/O costs can dominate algorithmic arithmetic.
+
+
+  Structure              SHIELD location               Why it fits                     Cost / caution
+
+
+  Record / typed         Validated report, task and    Named fields reduce             Validation is separate from
+  object                 analysis result               confusion between               authorization.
+                                                       sync/case/media status
+
+
+  List / array           Small UI page, selected       Ordered sequence, easy          Full scan O(N);
+                         report IDs, model boxes       iteration                       inserting/removing in middle
+                                                                                       can shift O(N).
+
+
+  Dictionary / map       Local mapping                 Find canonical ID during        Expected O(1) lookup, O(N)
+                         client_report_id -> receipt   sync without rescanning         worst case; O(N) storage for N
+                                                       every item                      keys.
+
+
+  Set                    Unique selected IDs,          Membership/uniqueness           Expected O(1) insert/lookup;
+                         per-window reporter           without duplicate               in-memory set is not
+                         contributors                  counters                        cross-process durability.
+
+
+  FIFO queue / deque     In-memory worker              Process oldest eligible         Ends can be O(1); persistent
+                         demonstration and local       work predictably                reliability needs IndexedDB/DB.
+                         scheduling
+
+
+  Sorted sequence        A small cached task page      Deterministic display and       Sorting O(N log N); updates may
+                                                       binary search                   need reinsertion.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                              20
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Deque example for learning, not the production job store:
+
+ CONTRACT EXAMPLE / PYTHON
+
+  from collections import deque
+  pending = deque(["operation-A", "operation-B"])
+  operation_id = pending.popleft()
+  pending.append("operation-C")
+
+
+ Python's deque supports efficient operations at both ends [R15]. list.pop(0) shifts the remainder
+ and is O(N); use it only if the list is tiny and not on a repeated hot path. Neither structure
+ survives process death without persistent backing. Map/set lesson: collecting independent
+ reporter IDs with a set is cleaner than repeatedly scanning a list. But 'independent account' is
+ not proof of an independent witness, especially with anonymous/shared devices. Data structure
+ uniqueness cannot solve identity governance.
+
+
+
+ 20. Finite state machines and transition tables
+ What: a finite set of states plus allowed transitions and guards. Where: cases/state.py,
+ media/state.py and frontend sync state. BUILD. Why: a case should not jump from received to
+ closed through an arbitrary generic update. Guards can require reviewed evidence and an
+ independent approver. This is both a DSA/automata concept and a backend integrity technique.
+ Represent allowed edges as a map from current state to a set of next states. Membership check
+ is expected O(1) with hash-backed maps/sets. A richer table maps (state, command) to next
+ state and guard function. Keep guard functions explicit and testable.
+
+ CONTRACT EXAMPLE / PYTHON
+
+  TRANSITIONS = {
+      ("received", "start_review"): "under_review",
+      ("under_review", "assign"): "assigned",
+      ("assigned", "record_inspection"): "inspected",
+      ("closure_review", "approve"): "closed",
+  }
+
+  def next_state(current, command):
+      key = (current, command)
+      if key not in TRANSITIONS:
+          raise InvalidTransition(current, command)
+      return TRANSITIONS[key]
+
+
+ This table is a teaching subset; the full case transitions remain in document 03. Authorization,
+ required fields, version checks and database commit are additional guards. Client state is not
+ trusted as the current server state. Separate machines: outbox
+ draft/queued/sending/acked/blocked; media reserved/quarantined/ready/rejected; case
+ received/review/assigned/inspected/closure. A report can be received while media is pending
+ and inspection has not started. Avoid one giant cross-product state machine unless a particular
+ invariant demands it. Test every allowed edge and representative illegal edges. Test reopening
+ and self-approval restrictions. A state diagram is useful only if server behavior actually rejects
+ unsupported transitions.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                         21
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                     BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 21. Sorting, ranking, top-K and heaps
+ What: order the inspection queue by an explainable policy. Where: priority service plus reviewer
+ read query. BUILD ordinary bounded sorting/SQL; LATER heap optimizations. SHIELD's prior
+ heuristic is P=30V+25N+20R+15A+10C, inputs 0..1. It is an inspection-priority aid, not a
+ health-risk probability. Unknown values remain unknown/intervals and need review.
+ Time-dependent age means a stored score can become stale; calculate against a declared as_of
+ time or recompute on a scheduled cadence. Use deterministic tie-breakers: priority band,
+ overdue status, received_at and id. If score changes between pages, a refreshable queue
+ snapshot is more honest than promising a fixed global order. Define whether older or newer
+ cases win ties; a stable algorithm alone does not choose a fair policy. Full sorting N candidates
+ is O(N log N), followed by first K. A bounded min-heap retaining best K can be O(N log K) time
+ and O(K) space when scanning all candidates; output sorting adds O(K log K). This is useful for a
+ large batch top-20 calculation, but unnecessary for a small indexed SQL queue [R16].
+
+ CONTRACT EXAMPLE / PYTHON
+
+  from heapq import nlargest
+
+  def top_cases(cases, k, score_at_snapshot):
+      # Numeric toy example. Unknown priorities must be separated first.
+      return nlargest(k, cases, key=lambda c: (
+          score_at_snapshot(c), -c.received_epoch,
+      ))
+
+
+ The example deliberately favours older reports on equal score. Add a deterministic unique
+ tie-breaker for a real cross-client contract. nlargest has implementation choices; the complexity
+ statement describes the bounded-heap approach, not every input path of the library function. A
+ heap is not a durable queue or permission system. A Python heap disappears on restart and
+ becomes stale when priorities change. Persist cases and versions; rebuild a derived heap if
+ needed. Age-based promotion and reviewer override prevent perpetual starvation of
+ lower-priority areas, but must be explicit policy. Use SQL ORDER BY/LIMIT for the demo. Let the
+ database use an appropriate index or bounded sort. Do not move every row to Python just to
+ demonstrate a heap to judges.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                               22
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                        BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 22. Deduplication, hashing and set-based
+ counting
+ What: distinguish retried commands, identical files and potentially related observations. These
+ are three different deduplication problems. BUILD report/operation uniqueness; PILOT similarity
+ candidates. Command deduplication uses operation ID and a unique DB key. Exact-photo reuse
+ uses SHA-256 of B bytes, costing O(B) hashing time plus stored-hash lookup. Incident similarity
+ uses location/time/source context and human review; it is not solved by SHA-256. A set of
+ reporter IDs can count capped contributions in a group/window. The underlying input may need
+ preprocessing to collapse repeated submissions from one enrolled actor. Never delete a report
+ just because it did not increase the priority count. Preserve observations and link candidates
+ separately. Same bytes do not prove fraud: facilitators may upload the same photo for a
+ legitimate follow-up. Different bytes do not prove independence: resizing or recompression
+ changes the checksum. Perceptual hashes can suggest visual similarity but have false
+ positives/negatives and need thresholds; do not auto-reject environmental complaints with
+ them.
+
+
+  Duplicate type                Detection                               Correct action
+
+
+  Same command retried          Same scoped operation_id + same         Replay previous receipt.
+                                canonical payload
+
+
+  Same report ID, conflicting   Unique client_report_id with mismatch   409 and a deliberate correction path.
+  payload
+
+
+  Exact same image bytes        File SHA-256 match                      Show reuse candidate; protect private
+                                                                        cross-tenant data.
+
+
+  Nearby observations           Spatial/time candidate query            Link for review; retain independent
+                                                                        records.
+
+
+  Similar-looking image         Optional perceptual similarity          Advisory candidate only, no automatic
+                                                                        accusation.
+
+
+
+ Do not globally deduplicate private evidence across tenants with a response that reveals that
+ another organization has the same image. Scope access and metadata carefully. A single global
+ 'already exists' message can leak information.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                      23
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                 BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 23. Sliding windows, aggregation and binary
+ search
+ What: calculate recent activity over a bounded time interval. Where: independent observations
+ in the last 24h, repeat-event context and simple rate limits. BUILD SQL aggregation; LATER
+ streaming optimization. For SHIELD, event time observed_at and ingestion time received_at
+ differ. Late offline submissions should not automatically become current observations. Define
+ whether grouping uses the observed time or receipt time and how clock-quality flags affect
+ eligibility. Store both; never silently substitute one for the other. A sorted deque can maintain a
+ moving window for an ordered in-memory stream: drop expired entries from the left, add new
+ entry on the right. Each ordered entry enters/exits once, giving amortized O(1) queue
+ maintenance, plus counting-map updates. This assumes events arrive in nondecreasing chosen
+ time order. Offline event-time data breaks that assumption. The practical demo solution is a
+ scoped SQL query over a bounded time range with appropriate indexes. It handles late reports
+ through stored timestamps and recalculation. A streaming implementation needs an explicit
+ lateness/watermark policy, correction handling and durable state; that is later work. Binary
+ search can locate time-window boundaries in a sorted in-memory sequence in O(log N). Python
+ bisect locates insertion points, but inserting into a normal list still shifts elements in O(N) [R17].
+ Binary search does not turn all updates into O(log N). Example: given 10,000 cached report
+ timestamps sorted ascending, find the first timestamp >= cutoff, then examine relevant
+ records. Finding the boundary is O(log N); iterating W matching reports costs O(W). The
+ complete operation is not merely O(log N). Aggregation rule: repeated submissions from one
+ actor should not increase the 'independent recent reports' term without bounds. A daily
+ precomputed count cannot answer every rolling 24h query exactly. Use correct query semantics
+ before optimizing into coarse buckets.
+
+
+
+ 24. Geospatial algorithms, candidate filtering
+ and graph traps
+ What: find observations near a location and sensitive places near a report. Where: PostGIS
+ queries and reviewed hotspot candidate links. BUILD radius search; PILOT grouping validation.
+ Naive approach: compare every pair of N reports, approximately N(N-1)/2 distances, O(N^2). At
+ N=10,000 that is 49,995,000 pair comparisons. This arithmetic illustrates growth, not measured
+ runtime. Repeating it on every API request is wasteful. Practical approach: restrict tenant/site
+ and time, use spatial index bounding candidates, then exact distance predicate. ST_DWithin on
+ geography uses meter-based distance and can use relevant indexes [R19]. Candidate count and
+ actual data distribution determine performance; do not promise a universal O(log N) bound for
+ spatial queries.
+
+ CONTRACT EXAMPLE / SQL
+
+  SELECT id
+  FROM reports
+  WHERE tenant_id = :tenant AND site_id = :site
+    AND observed_at >= :window_start
+    AND observed_at < :window_end
+    AND ST_DWithin(location, :anchor_geography, 250);
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                            24
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 250m and 24h are proposed parameters from the prior blueprint, not scientifically validated
+ dust-plume boundaries. Use longitude/latitude in the correct order; geographic degrees are not
+ meters. Poor GPS may make a precise-looking point misleading; show the accuracy and exclude
+ unusable location from automatic grouping. Spatial hashing/geohash is an optional coarse grid
+ shortcut: nearby grid cells produce candidates, followed by exact distance checks. Checking
+ only the same cell misses neighbors across a border. Grid dimensions vary by latitude for
+ common coordinate grids. PostGIS already solves the needed query well enough; do not build a
+ grid engine for the demo. Graph interpretation: reports are vertices, candidate-nearby
+ relationships are edges. Connected components via BFS/DFS cost O(V+E) once edges exist;
+ generating all edges can still dominate. Union-find supports efficient component merging, but
+ connected components can create misleading long chains. Example: A is 200m from B, B is
+ 200m from C, A is 400m from C. A 250m neighbor graph connects all three even though A and C
+ exceed the radius. Road corridors may chain across a very large area. The proposed
+ anchor-based review groups avoid treating arbitrary transitive connectivity as one verified dust
+ incident. BFS, DFS and union-find are useful to understand future analytics. They are not
+ required for SHIELD's first release. Dijkstra/A* route optimization is excluded; the app does not
+ have validated safe mining-road travel data or a dispatch optimization requirement.
+
+
+
+ 25. DAGs, job dependencies and AI
+ orchestration
+ What: a directed acyclic graph represents dependent tasks without circular prerequisites.
+ Where: reserve/upload -> validate -> derivative -> inference -> priority refresh. BUILD fixed
+ stages; LATER generic orchestration. Each arrow means 'requires accepted output from', not
+ necessarily 'call this service synchronously'. AI inference depends on accepted media; ordinary
+ review can proceed without AI. Notification depends on a committed case event, not on a model
+ successfully running. Keep the required path separate from optional analysis. Topological
+ sorting of an explicit dependency graph is O(V+E) and can detect a cycle. Useful learning
+ example: a config that says derive requires infer and infer requires derive can never finish. For
+ five fixed job types, explicit dependency fields and guard checks are enough; do not implement
+ a workflow engine just to show topological sorting. Inference is an adapter: immutable image
+ reference + pinned model/preprocessing version -> structured result + provenance or
+ unavailable state. Output never carries authority to change a case. The worker cannot create an
+ enforcement notice or approve its own suggestion. Memoization/caching can reuse a result for
+ the same permitted input hash, model and preprocessing configuration. Changing model
+ weights, preprocessing or threshold interpretation requires a new version/key. Saved inference
+ output is not a label or a measured concentration. Human feedback remains separate from
+ training ground truth. No multi-agent runtime is necessary. MCP tools belong to development
+ assistance, outside citizen requests. A later LLM summary would need an approved data/privacy
+ policy and human review, but it adds no required capability to the current vertical slice.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        25
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                            BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 26. Capacity, latency, scaling and availability
+ What: estimate the load, measure it, and change only the part that is actually constrained.
+ Where: deployment plan, worker settings, query design and monitoring. BUILD simple budgets;
+ PILOT measurements. Planning load is not demonstrated demand. Assume 1,000
+ reports/month, two 0.4MB derivatives each: about 800MB/month before originals/backups.
+ Average intake is only about 33 reports/day. Average requests/second will hide bursts; test a
+ reconnect burst of multiple devices rather than sizing only from the average. Illustrative
+ bandwidth: a 0.4MB photo is about 3.2 megabits. At a sustained 100 kilobits/second, raw
+ transmission alone takes roughly 32 seconds, before protocol overhead, contention and retries.
+ This is why metadata gets its own acknowledgment and why the app must not depend on an
+ instant photo upload. Little's Law can relate stable averages: concurrent work L = arrival rate
+ lambda x average time W. If 2 image jobs/second arrive and each spends 3 seconds in
+ processing, average processing concurrency is about 6 when those assumptions hold. It is not a
+ guarantee under bursts, retries or an unstable overloaded queue. Measure arrival and service
+ rates separately. Vertical scaling gives a host more CPU/RAM. Horizontal scaling adds
+ processes/hosts and requires shared durable state and correct concurrency. A load balancer
+ spreads traffic; it does not make a single database highly available. A reverse proxy can
+ terminate TLS and enforce body/time limits for one deployment without a multi-host cluster.
+ Replication is not a backup. A mistaken delete can be replicated. Backups require a restore
+ procedure, protected keys and evidence-object recovery [R21]. A proposed RPO of 24h and RTO
+ of 8h from the prior blueprint are future targets to prove, not current SLAs. Measure restore
+ time in staging. Do not introduce sharding, multi-region writes, a service mesh or consistent
+ hashing now. If one indexed PostgreSQL database cannot handle the measured small workload,
+ first investigate query mistakes, synchronous media work, oversized payloads and resource
+ limits.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                      26
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                   BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 27. Rate limiting, retries and graceful
+ degradation
+ What: protect intake from abuse and avoid making an outage worse with retry storms. Where:
+ API edge/service, client sync and worker retry scheduler. BUILD basic limits; PILOT multi-process
+ coordination. Token-bucket model: a bucket holds at most C tokens and refills at r/second; one
+ accepted action consumes a token. Update tokens=min(C, previous_tokens + elapsed*r); reject
+ or defer if insufficient. Expected O(1) arithmetic per check. Use a monotonic clock for local
+ elapsed time. A process-local bucket does not enforce a global limit across several API workers.
+ Demo can use conservative local limits plus server upload size/count limits. Pilot needs
+ shared/atomic enforcement or a trusted edge limiter, with an explicit policy during limiter
+ failure. Do not reject legitimate shared-phone/community reporting just because many people
+ share one IP. Separate anonymous abuse limits from authenticated staff synchronization
+ quotas. Backoff with jitter spreads retries: choose a delay from a bounded randomized range
+ that grows with attempt count. Do not retry authorization denial or invalid payload forever.
+ Retry-After is an instruction to wait when supplied. Retries must retain the same command
+ identity. Graceful degradation examples: map tiles fail -> show landmark/list; AI fails -> human
+ review remains; photo upload stalls -> preserve received metadata plus pending attachment;
+ login expires -> keep local draft and ask to reauthenticate; DB unavailable -> local capture
+ continues, but no server-success receipt. Circuit breaker is a later optional pattern for a
+ repeated failing external dependency. At this scope a timeout, bounded retry and disabled
+ optional feature can be enough. Never configure a breaker to hide accepted evidence loss
+ behind a generic green status.
+
+
+
+ 28. Testing, observability and invariants
+ What: prove behavior under failures, not just successful clicks. Where: service tests, API
+ integration tests and physical-phone checks. BUILD critical invariants; PILOT fault injection and
+ recovery.
+
+
+  Invariant                 Deliberate failure                     Expected proof
+
+
+  One logical report        Drop response after commit; replay 3   Same report/case IDs; one initial event.
+                            times
+
+
+  Local acknowledgment is   Force IndexedDB quota/transaction      No false saved receipt; entered data
+  truthful                  failure                                recovery path.
+
+
+  State/event/job agree     Fail one DB insert before commit       Complete rollback; no half-created case.
+
+
+  No stale overwrite        Two requests use the same              One wins; other conflicts without
+                            expected_version                       destroying local intent.
+
+
+  Tenant boundary holds     Valid user requests another            Denied, including image download and
+                            site's/tenant's IDs                    export.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                    27
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                         BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Invariant                    Deliberate failure                        Expected proof
+
+
+  Only current worker          Expire A's lease, let B reclaim, resume   A cannot publish authoritative result.
+  finalizes                    A
+
+
+  Sync cursor never skips a    Delay transaction A while B attempts      Ordered revision protocol or snapshot
+  commit                       another revision                          refresh loses no change.
+
+
+  Closure has accountability   Contractor attempts to approve their      Rejected with recorded reason.
+                               own proof
+
+
+  AI is optional               Remove model or time it out               Report review/assignment still works.
+
+
+  Backups are usable           Restore DB and referenced photos          Known cases and evidence readable with
+                               into staging                              permissions intact.
+
+
+
+ Observability uses logs, metrics and traces with distinct roles. Structured logs explain a specific
+ request/job; metrics show rates and backlog; trace IDs connect steps across API/worker. Carry
+ request_id, operation_id, case_id and job_id without logging raw private notes, contact data,
+ cookies or signed URLs. Key measures: metadata success/error rate; p50/p95 latency on
+ declared test load; oldest unsent item age; metadata-received/media-pending count; job
+ backlog and failure age; authorization denials; stale-version conflicts; restore duration.
+ Averages alone can hide the slowest users. Repeated logs without an owner/runbook do not
+ create reliability. Use integration tests for uniqueness, transactions and scoped queries; use
+ browser/device tests for actual storage/reconnect behavior. An in-memory mock cannot prove
+ database lock behavior or browser persistence. These tests are needed because evidence loss
+ and private-data exposure are material failures.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                        28
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 29. A failure walkthrough your team must be
+ able to explain
+ Scenario A: facilitator saves offline. Phone restarts. The record still exists because the local
+ transaction completed, not because React state survived. It remains local-only; clearing browser
+ data can still destroy unsynced records. Browser persistence requests reduce some eviction risk
+ but cannot promise universal recovery [R23]. Scenario B: metadata reaches server; response is
+ lost. A retry carries the same IDs. Database uniqueness and the transactional replay receipt
+ return the original result. A second case is not created. A photo can still be pending. Scenario C:
+ worker crashes after generating a derivative but before final DB update. The lease expires.
+ Another attempt may process again; versioned input keys and guarded publication prevent
+ conflicting authoritative results. Unreferenced temporary files are cleaned later. Scenario D: two
+ reviewers edit the case. Current-version checks reject the stale command. The UI refreshes
+ current facts and asks for an appropriate decision; it does not auto-merge contradictory
+ assignments or approvals. Scenario E: a model predicts a dust cue in a fog image. The result
+ remains an advisory visual cue, human review can reject it, and the original is preserved. No
+ AQI reading, legal violation or exposure diagnosis is emitted. Scenario F: reporter asks 'Why is
+ this closed?'. The system can show the permitted disposition, inspection/action time and
+ reviewed evidence status. An audit event and provenance explain the workflow. They do not
+ prove that pollution permanently disappeared. These six cases demonstrate more real
+ engineering than a long list of unused algorithms. Rehearse them, including one intentional
+ failure, before the hackathon.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                         29
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                           BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 30. Complexity and implementation ownership
+ cheat sheet
+  Operation              Conceptual cost             What your team                  What a library/database
+                                                     implements                      supplies
+
+
+  Find receipt by        Expected O(1) in map        Correct ID scope and            Hash-map mechanics.
+  client ID                                          recovery handling
+
+
+  Scan a UI page         O(K)                        Render limited fields and       Browser layout/rendering.
+                                                     proper state
+
+
+  Sort N candidate       O(N log N)                  Rank key, unknown               Python/JS sort or SQL planner.
+  cases                                              policy, tie-breaker
+
+
+  Top K using            O(N log K), plus output     Only if batch need exists       heapq primitives.
+  bounded heap           sort
+
+
+  Exact file checksum    O(B) bytes read             Stream/hash validated           SHA-256 implementation.
+                                                     bytes and scope result
+
+
+  State transition       Expected O(1) map           Allowed commands and            Map/set mechanics.
+  lookup                 lookup                      guards
+
+
+  Ordered                Amortized O(1) queue        Correct                         Deque and map operations.
+  moving-window          maintenance/event           clock/order/lateness
+  queue                                              policy
+
+
+  Binary-search          O(log N), plus O(W) reads   Sorted-input invariant and      bisect.
+  window boundary                                    boundary semantics
+
+
+  Selective indexed      Often O(log N + K),         Query/index choice and          PostgreSQL B-tree machinery.
+  page                   subject to plan             pagination contract
+
+
+  Radius-neighbor        Distribution/candidate      Scope, units, window,           PostGIS predicate and spatial
+  search                 dependent                   quality rules                   indexing.
+
+
+  All-pairs geographic   O(N^2)                      Avoid on request path           No library changes the pair
+  comparison                                                                         count by itself.
+
+
+  BFS/DFS                O(V+E) after edges exist    Defer unless reviewed           Optional graph library.
+  components                                         clustering needs it
+
+
+  Dependency DAG         O(V+E)                      Fixed guards now; generic       Topological-sort implementation
+  order                                              DAG later                       if later needed.
+
+
+
+ State complexity assumptions out loud. A heap does not avoid scanning all candidates, a SQL
+ LIMIT does not always avoid a full sort, and a spatial index does not guarantee constant
+ candidate counts. Choose based on operation and measured load, not the prestige of the
+ algorithm.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                            30
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                      BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 31. What to build now and what to leave out
+  Build for hackathon           Harden before pilot                    Defer unless evidence justifies it
+
+
+  One backend language and      Current-version checks across all      Go/Rust rewrite.
+  modular services              mutation paths
+
+
+  Local save, explicit          Device matrix, recovery/export and     Guaranteed unattended background sync
+  foreground retry              scoped cache purge                     on all browsers.
+
+
+  Permanent report identity     Concurrent idempotency/lease failure   Kafka and distributed event mesh.
+  and DB uniqueness             tests
+
+
+  Core case FSM and             Independent access/security review     Full event sourcing and general workflow
+  reviewed closure                                                     engine.
+
+
+  SQL queue/list and a few      Query plans, realistic burst/media     Hand-written trees and custom spatial
+  indexes                       benchmarks                             engine.
+
+
+  Private media and worker      Quarantine hardening and orphan        Custom sensor fleet or autonomous
+  stage labels                  cleanup                                suppression.
+
+
+  Rule-based priority with      Calibration with actual field review   Photo-derived AQI or legal source
+  visible unknowns                                                     attribution.
+
+
+  Simple bounded full refresh   Ordered committed revision feed        Multi-region synchronization and custom
+  if needed                                                            CRDT framework.
+
+
+  Critical replay/permissions   Restore drill, monitoring owner and    Kubernetes, sharding and multi-region
+  tests                         runbooks                               active-active.
+
+
+
+ Other algorithms deliberately excluded: tries are unnecessary without a large prefix-search
+ requirement; dynamic programming has no defined optimization recurrence in the core
+ workflow; a custom undo stack cannot replace an auditable correction event. BFS/DFS and
+ union-find remain later analysis tools. Using built-in call stacks or a library sort does not mean
+ the team must implement those internals. CRDTs are not a useful default for SHIELD case
+ approval. Some collaborative fields can be merged, but conflicting authorization/closure
+ decisions need deliberate server policy. Last-write-wins can erase valid work and device clocks
+ are untrusted. Preserve independent observations and reconcile command conflicts explicitly.
+
+
+
+ 32. Learning and implementation plan for five
+ beginners
+ There are eight full preparation days from 4 through 11 December before the 12-13 December
+ event. Follow the hackathon's actual prebuild/AI-assistance rules; they were not supplied. If
+ prior implementation is prohibited, use preparation for learning/design and shrink the official
+ build to report -> review -> closure. Do not split into five unfamiliar microservices. Pair on a
+ common vertical slice. Roles below are accountability assignments, not claims that anyone
+ already has expertise.
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                        31
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                          BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Member                Learn first                 Build/prove                     Must explain in judging
+
+
+  A: client/offline     JS promises, forms,         Save/reopen offline,            Local receipt versus server
+                        IndexedDB transaction,      explicit sync states            receipt.
+                        outbox
+
+
+  B: API/domain         HTTP/JSON, Python           Create/report/review/assi       Validation vs permission vs
+                        validation, service         gn endpoints                    allowed transition.
+                        function, FSM
+
+
+  C: database/jobs      SQL keys, transaction,      Report integrity, durable       Why retries/crashes do not
+                        unique constraint, worker   job and private media           create duplicate business
+                        lease                       metadata                        effects.
+
+
+  D: testing/security   Reproduce network           Replay, wrong-site              What was actually tested and
+                        failure, roles, negative    access, stale update,           what remains unproven.
+                        tests                       phone restart
+
+
+  E: integration/demo   Read contracts, follow      Seed data, request              Full workflow and why no AQI
+                        logs, explain product       tracing, integrated             claim is made.
+                        boundary                    rehearsal
+
+
+
+ Days 4-5: everyone runs the same skeleton; create one report online; persist and reopen one
+ offline report. Learn HTTP and transaction concepts through that exact path. Days 6-7:
+ replay-safe server creation, received/pending-photo states, reviewer queue and scoped task
+ assignment. Every day ends with an integrated demonstration, not five disconnected branch
+ demos. Days 8-9: inspection and independent closure review, stable ordering and basic spatial
+ candidates if time remains. Test dropped response, repeated submit and wrong account. Use
+ full refresh rather than rushing an unsafe incremental feed. Days 10-11: fix failures, freeze
+ features, rehearse explanation and capture a fallback recording of real behavior. Optional AI is
+ the first feature removed if integration suffers. Do not rewrite the stack or introduce a new
+ queue broker at the last minute. Minimum team exercise: each person explains one report's
+ journey through the local queue, HTTP request, DB transaction, worker and case lifecycle. If
+ only one member can run or explain the system, the team has a serious delivery dependency to
+ fix.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                         32
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                       BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 33. Questions judges may ask, and defensible
+ answers
+  Question                    Defensible answer                        Claim to avoid
+
+
+  Why not microservices?      One small team and linked invariants;    'Microservices are always slower/bad.'
+                              modular monolith keeps transactions
+                              and deployment understandable.
+
+
+  What happens without        Previously prepared app saves a local    'Everything works identically offline.'
+  internet?                   draft/outbox; it is not received until
+                              authenticated server sync.
+
+
+  What prevents duplicate     Stable report/command IDs, scoped        'The button is disabled, so duplicates
+  reports?                    uniqueness and transactional replay      cannot happen.'
+                              handling.
+
+
+  Where is DSA used?          State maps, sorting, bounded queues,     Naming Dijkstra/DP without a feature
+                              dedup sets and spatial/indexed           requiring it.
+                              retrieval.
+
+
+  How do two reviewers edit   expected_version check and guarded       Device time decides the winner.
+  safely?                     transaction; stale intent conflicts.
+
+
+  Why PostgreSQL/PostGIS?     Relational transactions plus             Every query is O(log N) or it is
+                              location/time queries in one operated    automatically infinitely scalable.
+                              system.
+
+
+  How is AI orchestrated?     Optional durable CPU job with pinned     An agent 'verifies pollution' from any
+                              input/model version and human            photo.
+                              review.
+
+
+  Is the app                  We can describe tested demo              A polished dashboard proves production
+  production-ready?           guarantees and list pilot gates; no      readiness.
+                              unsupported SLA or validation claim.
+
+
+  Why Python rather than      Shared API/model ecosystem reduces       Python is always faster or Go/Rust cannot
+  Go/Rust?                    integration burden for the current       do this.
+                              team.
+
+
+  What is your biggest        Field ownership/data/model validation    Software alone guarantees mitigation or
+  limitation?                 and operational response remain          community trust.
+                              unproven.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                       33
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                                 BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 34. Final implementation decisions
+ Build the smallest version that preserves the important invariants: truthful local/server receipt,
+ one logical accepted report per ID, scoped access, recorded state transitions, replay-safe
+ effects and accountable closure. These are the system-design concepts most likely to make
+ SHIELD useful. Use standard data structures and the database's indexing machinery. Explain
+ their role and cost honestly. Defer algorithms with no corresponding user requirement. The
+ production path is measurement, failure recovery and field validation, not accumulating more
+ languages and infrastructure. This guide refines the prior blueprint's synchronization detail:
+ sequence allocation alone is not a sufficient commit-order feed. It does not replace the original
+ API catalogue or claim that a full application was implemented. No current demand, model
+ accuracy, device durability, operational SLA or measured performance is asserted by the
+ illustrative arithmetic.
+
+
+
+ Reference register and reading path
+ Official documentation and primary pattern/theory sources checked 4 December 2026.
+ Examples, implementation choices and planning arithmetic are SHIELD-specific proposals, not
+ measured deployment results. The earlier PRD and technical blueprint are the project baseline;
+ this companion adds concept explanations and the explicit cursor-order refinement. No new
+ field/user validation is claimed. Read first: R8 for local storage; R4 for DB integrity; R11 for retry
+ reasoning; R10 for authorization. Then study R1-R3, R5-R7 and the optional algorithm
+ references while implementing the corresponding feature. Do not try to memorize every source
+ before building one complete report.
+
+ [R1] PostgreSQL: Transaction Isolation. Statement/transaction visibility and Serializable
+ behavior. Official documentation.
+
+ [R2] PostgreSQL: Explicit Locking. Row locks, lock duration and deadlocks. Official
+ documentation.
+
+ [R3] PostgreSQL: SELECT, including row locking and SKIP LOCKED. Official documentation.
+
+ [R4] PostgreSQL: Constraints. Keys, checks, uniqueness and null behavior. Official
+ documentation.
+
+ [R5] PostgreSQL: Index Types. B-tree, GiST and other supported index families. Official
+ documentation.
+
+ [R6] PostgreSQL: Using EXPLAIN. Query plans and ANALYZE execution caveats. Official
+ documentation.
+
+ [R7] PostgreSQL: Sequence Manipulation Functions. Sequence allocation is not a transactional
+ commit-order protocol; the delayed-commit example is this guide's engineering inference.
+ Official documentation.
+
+ [R8] MDN: IndexedDB API. Transactional browser storage. Platform documentation.
+
+ [R9] MDN: Background Synchronization API. Support and execution constraints. Platform
+ documentation.
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                            34
+SHIELD / SYSTEM DESIGN / BACKEND / DSA                             BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ [R10] OWASP: Authorization Cheat Sheet. Least privilege, default deny and checking each
+ request. Official project guidance.
+
+ [R11] Amazon Builders' Library: Making retries safe with idempotent APIs. Retry identity and
+ business intent. Primary engineering guidance.
+
+ [R12] Chris Richardson: Transactional Outbox pattern. Atomic state and pending-message
+ recording. Pattern author's reference.
+
+ [R13] FastAPI: Concurrency and async/await. I/O concurrency versus parallel work. Official
+ framework documentation.
+
+ [R14] FastAPI: Dependencies. Request dependencies and testable organization. Official
+ framework documentation.
+
+ [R15] Python: collections, including deque. Official language documentation.
+
+ [R16] Python: heapq. Heap primitives and top-result helpers. Official language documentation.
+
+ [R17] Python: bisect. Search versus insertion complexity. Official language documentation.
+
+ [R18] PostgreSQL: Row Security Policies. Policies, default deny and bypass/owner behavior.
+ Official documentation.
+
+ [R19] PostGIS: ST_DWithin. Geography distance in meters and index-aware filtering. Official
+ spatial function documentation.
+
+ [R20] Gilbert and Lynch: Brewer's Conjecture and the Feasibility of Consistent, Available,
+ Partition-Tolerant Web Services. Original CAP proof and model assumptions. Primary paper
+ hosted by MIT.
+
+ [R21] PostgreSQL: Backup and Restore. Dump, filesystem and continuous-archive recovery
+ approaches. Official documentation.
+
+ [R22] IETF RFC 9110: HTTP Semantics. Methods, response semantics and conditional
+ operations. Normative specification.
+
+ [R23] MDN: Storage quotas and eviction criteria. Persistence requests and browser storage
+ limitations. Platform documentation.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                       35
+

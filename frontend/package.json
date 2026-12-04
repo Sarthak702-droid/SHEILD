@@ -1,0 +1,25 @@
+{
+  "name": "shield-field",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "dexie": "4.4.7",
+    "lucide-react": "1.87.0"
+  },
+  "devDependencies": {
+    "vite": "8.4.1",
+    "typescript": "7.0.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@playwright/test": "1.65.2"
+  }
+}

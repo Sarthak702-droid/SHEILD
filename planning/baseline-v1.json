@@ -1,0 +1,669 @@
+{
+  "title": "SHIELD delivery plan",
+  "as_of": "2026-12-04",
+  "event": "12–13 December 2026",
+  "purpose": "Offline dust reporting and accountable response in the Joda–Barbil belt.",
+  "boundary": "Reports guide inspection. Photos do not establish AQI, legal violations or health outcomes.",
+  "capacity": {
+    "days": 8,
+    "people": 5,
+    "hours_per_day": 4,
+    "gross": 160,
+    "reserve": 64,
+    "focused": 96
+  },
+  "sources": [
+    {
+      "id": 1,
+      "title": "Product requirements",
+      "file": "01_SHIELD_Product_PRD.pdf",
+      "pages": 20,
+      "summary": "Product boundary, FR01–FR16, response workflow, acceptance, capacity and pilot economics."
+    },
+    {
+      "id": 2,
+      "title": "Brand & field UX",
+      "file": "02_SHIELD_Brand_and_UX.pdf",
+      "pages": 19,
+      "summary": "Identity, exact palette, role journeys, honest receipts, accessible components and device research."
+    },
+    {
+      "id": 3,
+      "title": "Technical blueprint",
+      "file": "03_SHIELD_Technical_Blueprint.pdf",
+      "pages": 32,
+      "summary": "Schema, API contracts, offline outbox, private media, roles, worker and release gates."
+    },
+    {
+      "id": 4,
+      "title": "System design & DSA",
+      "file": "04_SHIELD_System_Design_Backend_DSA.pdf",
+      "pages": 35,
+      "summary": "Implementation concepts; refines sync commit ordering, worker fencing and the eight-day preparation plan."
+    }
+  ],
+  "epics": [
+    {
+      "id": "E01",
+      "title": "Foundation & access",
+      "phase": "Build now",
+      "owner": "B + C",
+      "hours": 10,
+      "start": 4,
+      "end": 5,
+      "dependencies": [],
+      "outcome": "One runnable skeleton with real site-scoped identities and an agreed domain contract.",
+      "stories": [
+        "Create React/TypeScript PWA, FastAPI, PostgreSQL/PostGIS and Compose skeleton; pin tested versions.",
+        "Add migrations for tenant/site/user/membership, report/case/events, task, media, jobs and replay records.",
+        "Seed five fictional role accounts and two fictional sites; use secure sessions and server-side policy checks.",
+        "Agree API types, separate case/sync/media states, UTC timestamps and global lock order."
+      ],
+      "acceptance": [
+        "Every member can run the skeleton and create/read one online report.",
+        "Wrong-tenant, wrong-site and other-reporter reads are denied, including media.",
+        "Domain writes and audit events share a transaction; tenant-owned links cannot cross scope."
+      ],
+      "sources": [
+        {
+          "doc": 3,
+          "page": 3,
+          "section": "Architecture decision"
+        },
+        {
+          "doc": 3,
+          "page": 25,
+          "section": "Authentication and authorization model"
+        },
+        {
+          "doc": 4,
+          "page": 18,
+          "section": "Backend request pipeline"
+        }
+      ]
+    },
+    {
+      "id": "E02",
+      "title": "Field intake & durable drafts",
+      "phase": "Build now",
+      "owner": "A + D",
+      "hours": 14,
+      "start": 5,
+      "end": 6,
+      "dependencies": [
+        "E01"
+      ],
+      "outcome": "A safe, low-effort report survives a supported phone restart without connectivity.",
+      "stories": [
+        "Build report home, optional photo, category, GPS or landmark, note and local receipt.",
+        "Commit draft, photo blob references and outbox operation in one IndexedDB transaction.",
+        "Cache shell/config; show offline readiness only after preparation; handle quota failure.",
+        "Create English/Odia phrase keys, labelled 48px controls, safe-capture copy and permission fallbacks."
+      ],
+      "acceptance": [
+        "Airplane save → close browser → reopen preserves photo, location and note on a named Android phone.",
+        "No success receipt appears before the local transaction commits; quota failure preserves entered text.",
+        "GPS/camera denial still permits landmark/text reporting; local receipt says not received yet."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 9,
+          "section": "FR01"
+        },
+        {
+          "doc": 2,
+          "page": 8,
+          "section": "Reporter workflow:"
+        },
+        {
+          "doc": 2,
+          "page": 9,
+          "section": "Offline UX is a state model"
+        },
+        {
+          "doc": 4,
+          "page": 14,
+          "section": "Offline sync, ordered logs"
+        }
+      ]
+    },
+    {
+      "id": "E03",
+      "title": "Retry-safe ingestion & sync",
+      "phase": "Build now",
+      "owner": "B + A",
+      "hours": 16,
+      "start": 5,
+      "end": 7,
+      "dependencies": [
+        "E01",
+        "E02"
+      ],
+      "outcome": "Reconnect sends one logical report with truthful metadata and attachment receipts.",
+      "stories": [
+        "Generate stable client_report_id and operation_id; permanently enforce report uniqueness.",
+        "Atomically persist report, initial case/event, replay response and pending work.",
+        "Implement foreground Sync now/reconnect, bounded backoff, per-operation results and dependency order.",
+        "Preserve queue on expired login/conflict; use bounded scoped full refresh after push for the demo."
+      ],
+      "acceptance": [
+        "Drop response after commit and replay three times: same report/case IDs and one initial event, even after API restart.",
+        "Same operation key with changed payload returns 409; stale mutation preserves local intent.",
+        "401 pauses for sign-in; 403 stops automatic retry; pending media is never shown as received."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 9,
+          "section": "FR04"
+        },
+        {
+          "doc": 3,
+          "page": 9,
+          "section": "Core API conventions"
+        },
+        {
+          "doc": 4,
+          "page": 13,
+          "section": "Idempotency: one logical"
+        },
+        {
+          "doc": 4,
+          "page": 14,
+          "section": "Offline sync, ordered logs"
+        }
+      ]
+    },
+    {
+      "id": "E04",
+      "title": "Private evidence & durable worker",
+      "phase": "Build now",
+      "owner": "C + B",
+      "hours": 12,
+      "start": 6,
+      "end": 7,
+      "dependencies": [
+        "E01",
+        "E03"
+      ],
+      "outcome": "Evidence stays private and its processing state remains visible through retries and crashes.",
+      "stories": [
+        "Reserve/upload/complete media separately; quarantine private bytes and validate actual file type, size and pixel limits.",
+        "Publish ready derivatives or visible rejection without deleting the report; retain provenance and hashes.",
+        "Run a PostgreSQL worker with dedupe keys, retry limits, lease tokens and guarded finalization.",
+        "Use attempt-specific temporary objects; issue fresh scoped short-lived URLs and clean orphan uploads."
+      ],
+      "acceptance": [
+        "Received metadata with pending/rejected photo remains reviewable and visibly incomplete.",
+        "Wrong-scope download is denied; invalid/corrupt/oversized image is rejected safely.",
+        "After lease expiry and reclaim, the old worker cannot publish DB state or overwrite selected evidence."
+      ],
+      "sources": [
+        {
+          "doc": 3,
+          "page": 13,
+          "section": "Reserve, upload and finalize media"
+        },
+        {
+          "doc": 4,
+          "page": 15,
+          "section": "Durable queue, leases"
+        },
+        {
+          "doc": 4,
+          "page": 16,
+          "section": "Relational modeling, normalization"
+        }
+      ]
+    },
+    {
+      "id": "E05",
+      "title": "Review queue & assignment",
+      "phase": "Build now",
+      "owner": "B + A",
+      "hours": 10,
+      "start": 7,
+      "end": 8,
+      "dependencies": [
+        "E03",
+        "E04"
+      ],
+      "outcome": "A reviewer can inspect evidence and assign a named, authorized inspector with a due time.",
+      "stories": [
+        "Build list-first queue with state, site, evidence and date filters; show observation/receipt time and location quality.",
+        "Build evidence/detail timeline with original access, media status and next action.",
+        "Implement human relevance, needs information, unsupported and reviewed duplicate linking with reasons.",
+        "Create inspection task with permitted assignee, due time and expected_version checks."
+      ],
+      "acceptance": [
+        "Reviewer can review → assign; only the permitted inspector sees the task.",
+        "Two version-matched concurrent assignments produce one winner and one 409.",
+        "Duplicate links retain original reports; queue remains usable with maps and AI unavailable."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 9,
+          "section": "FR05"
+        },
+        {
+          "doc": 2,
+          "page": 10,
+          "section": "Reviewer workflow and desktop screen"
+        },
+        {
+          "doc": 3,
+          "page": 14,
+          "section": "Review and assignment"
+        }
+      ]
+    },
+    {
+      "id": "E06",
+      "title": "Inspection, action & reviewed closure",
+      "phase": "Build now",
+      "owner": "B + C",
+      "hours": 12,
+      "start": 8,
+      "end": 9,
+      "dependencies": [
+        "E05"
+      ],
+      "outcome": "Every disposition has evidence, an accountable owner and a preserved history.",
+      "stories": [
+        "Build own-task list and inspection form with finding, visit time, note and appropriate evidence.",
+        "Use separate inspection and mitigation tasks with locally approved action types.",
+        "Implement closure request, evidence or reviewed exception, independent approval, rework and reopen.",
+        "Return understandable own-report disposition without exposing staff contacts or other reporters."
+      ],
+      "acceptance": [
+        "Run assigned → inspected → mitigation_pending → closure_review → closed with ready evidence.",
+        "Contractor/author cannot approve their own proof; illegal/stale transitions are rejected.",
+        "Not observed is a timed finding, not a safe-air claim; reopen preserves earlier closure events."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 9,
+          "section": "FR07"
+        },
+        {
+          "doc": 2,
+          "page": 10,
+          "section": "Inspector and mitigation workflow"
+        },
+        {
+          "doc": 3,
+          "page": 16,
+          "section": "Case and task transition contract"
+        },
+        {
+          "doc": 4,
+          "page": 21,
+          "section": "Finite state machines"
+        }
+      ]
+    },
+    {
+      "id": "E07",
+      "title": "Explainable inspection priority",
+      "phase": "Build now",
+      "owner": "B + E",
+      "hours": 6,
+      "start": 9,
+      "end": 9,
+      "dependencies": [
+        "E05",
+        "E06"
+      ],
+      "outcome": "Reviewers understand why a case is ahead in the queue, including missing information.",
+      "stories": [
+        "Implement versioned 30V + 25N + 20R + 15A + 10C rule with source/quality flags and as-of time.",
+        "Keep unknowns as score intervals; show Needs review until relevance and location are usable.",
+        "Query 250m / 24h anchor candidates within authorized scope using PostGIS; cap repeated actor contributions.",
+        "Order by band, overdue state, received time and ID; record reviewer overrides with reasons."
+      ],
+      "acceptance": [
+        "The PRD worked example produces 71; missing sensitive-place data remains unknown.",
+        "A–B–C chained neighbors do not automatically merge into one incident; reports remain distinct.",
+        "No score or report density is labelled AQI, harm probability or proof of a violation."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 10,
+          "section": "Lifecycle, priority and responsible action"
+        },
+        {
+          "doc": 3,
+          "page": 20,
+          "section": "Spatial grouping and priority"
+        },
+        {
+          "doc": 4,
+          "page": 22,
+          "section": "Sorting, ranking, top-K"
+        }
+      ]
+    },
+    {
+      "id": "E08",
+      "title": "Evidence summary & export",
+      "phase": "Build now",
+      "owner": "E + B",
+      "hours": 4,
+      "start": 9,
+      "end": 10,
+      "dependencies": [
+        "E06"
+      ],
+      "outcome": "An authorized reviewer can take away a useful, privacy-safe action record.",
+      "stories": [
+        "Export scoped CSV and a browser-printable case summary with timeline, outcome, provenance and limitations.",
+        "Exclude reporter identity by default, escape formula-leading cells and separately authorize export.",
+        "Recheck access at generation/download, audit export and expire stored download links."
+      ],
+      "acceptance": [
+        "CSV/printed summary matches the case trail and labels fixtures plus measurement limitations.",
+        "Formula-leading notes are escaped; reporter identity is absent by default.",
+        "Revoked/wrong-scope users cannot generate or download exports."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 9,
+          "section": "FR12"
+        },
+        {
+          "doc": 3,
+          "page": 15,
+          "section": "Export and hotspot contracts"
+        }
+      ]
+    },
+    {
+      "id": "E09",
+      "title": "Failure testing & demo release",
+      "phase": "Build now",
+      "owner": "D + E",
+      "hours": 12,
+      "start": 10,
+      "end": 11,
+      "dependencies": [
+        "E02",
+        "E03",
+        "E04",
+        "E05",
+        "E06",
+        "E07",
+        "E08"
+      ],
+      "outcome": "A repeatable physical-phone demonstration proves the core loop and states its limits.",
+      "stories": [
+        "Run replay, quota, restart, wrong-account, stale-version, self-approval, upload and AI-off checks.",
+        "Exercise staging restore of database and referenced media; record failures and environment.",
+        "Check 360px phone flow, keyboard/zoom, honest status wording and Odia key strings.",
+        "Freeze features, seed 100 labelled cases, exercise 20 offline submissions, rehearse and record actual behavior."
+      ],
+      "acceptance": [
+        "Full offline report-to-disposition loop works twice on a physical Android phone.",
+        "Access, replay, invalid transition and pending-attachment checks pass with recorded evidence.",
+        "Fallback video matches real behavior; all five members can explain one complete report journey."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 15,
+          "section": "Hackathon acceptance and judging script"
+        },
+        {
+          "doc": 3,
+          "page": 28,
+          "section": "Deployment, observability and release"
+        },
+        {
+          "doc": 4,
+          "page": 27,
+          "section": "Testing, observability and invariants"
+        }
+      ]
+    },
+    {
+      "id": "E10",
+      "title": "Optional map & visual cues",
+      "phase": "Stretch",
+      "owner": "A + C",
+      "hours": null,
+      "start": null,
+      "end": null,
+      "dependencies": [
+        "E09"
+      ],
+      "outcome": "Add spatial context or CPU image suggestions only after core acceptance passes.",
+      "stories": [
+        "Add a linked secondary map using licensed tiles, approximate locations and location uncertainty.",
+        "Optionally add OpenCV quality checks or a pretrained truck cue behind a feature flag.",
+        "Show model provenance, unavailable/abstention states and Not a concentration measurement."
+      ],
+      "acceptance": [
+        "Turning off AI and tiles leaves the complete core loop usable.",
+        "No invented dust accuracy, source attribution or offline tile entitlement."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 8,
+          "section": "Scope: build, defer, exclude"
+        },
+        {
+          "doc": 3,
+          "page": 21,
+          "section": "AI module: actual role and boundaries"
+        }
+      ]
+    },
+    {
+      "id": "E11",
+      "title": "Pilot governance & field validation",
+      "phase": "Pilot",
+      "owner": "E + D",
+      "hours": null,
+      "start": null,
+      "end": null,
+      "dependencies": [
+        "E09"
+      ],
+      "outcome": "A named sponsor and trusted participants agree how real reports will receive a response.",
+      "stories": [
+        "Weeks 1–2: interview 5 officers/EHS staff, 5 residents/workers and 2 budget owners; map existing process.",
+        "Agree corridor, response owner, staffed window, reporter-identity access, consent, retention and grievance process.",
+        "Weeks 3–4: train about 10 participants; baseline intake/review time and response quality.",
+        "Weeks 5–8: operate supervised queue, investigate failures and drop-offs, review costs and funding decision."
+      ],
+      "acceptance": [
+        "No public intake without a named responder, agreed governance and safe reporting process.",
+        "Report measured baseline/outcomes and actual support cost; do not present proposed targets as results."
+      ],
+      "sources": [
+        {
+          "doc": 1,
+          "page": 16,
+          "section": "Eight-week controlled pilot"
+        },
+        {
+          "doc": 1,
+          "page": 18,
+          "section": "Business and operational failure tests"
+        },
+        {
+          "doc": 3,
+          "page": 26,
+          "section": "Privacy, legal readiness"
+        }
+      ]
+    },
+    {
+      "id": "E12",
+      "title": "Pilot hardening & model evaluation",
+      "phase": "Pilot",
+      "owner": "C + D",
+      "hours": null,
+      "start": null,
+      "end": null,
+      "dependencies": [
+        "E09",
+        "E11"
+      ],
+      "outcome": "Real-use reliability and any AI claims are earned through device, recovery and field evidence.",
+      "stories": [
+        "Add mature identity/MFA, revocation, bounded offline grants, safe shared-device recovery and scoped cache purge.",
+        "Replace full refresh only when needed with serialized per-tenant committed revisions and consistent snapshots.",
+        "Validate device matrix, upload hardening, burst load, off-host backup/restore, monitoring owner and incident runbooks.",
+        "If justified: consented local labelling, grouped held-out evaluation and human-only versus AI-assisted review comparison."
+      ],
+      "acceptance": [
+        "Delayed transaction cannot be skipped by sync; pagination handles multi-change revisions and scope changes.",
+        "Recovery, privacy and security gates pass before supervised real use; targets remain unclaimed until measured.",
+        "AI stays disabled unless locally evaluated, licensed and useful; no concentration estimation."
+      ],
+      "sources": [
+        {
+          "doc": 3,
+          "page": 28,
+          "section": "Deployment, observability and release"
+        },
+        {
+          "doc": 4,
+          "page": 14,
+          "section": "Offline sync, ordered logs"
+        },
+        {
+          "doc": 4,
+          "page": 15,
+          "section": "Durable queue, leases"
+        },
+        {
+          "doc": 3,
+          "page": 23,
+          "section": "AI ER model and evaluation data"
+        }
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "title": "Event rules and availability",
+      "why": "Prebuild and AI-assistance rules were not supplied. Five people × four focused hours/day is still an assumption.",
+      "action": "E checks rules and confirms availability before product coding. If prebuild is prohibited, prepare learning/design and implement report → review → closure only in the official window.",
+      "owner": "E",
+      "gate": "Before product coding"
+    },
+    {
+      "title": "Who responds, and where?",
+      "why": "Software cannot make an unstaffed reporting channel accountable.",
+      "action": "Choose one demonstration corridor and fictional scope now; obtain a named operational sponsor and response window before real intake.",
+      "owner": "E",
+      "gate": "Before pilot"
+    },
+    {
+      "title": "Reporter identity and closure authority",
+      "why": "A badge cannot guarantee confidentiality, and contractors must not approve their own work.",
+      "action": "Agree role/site access, identity exceptions, private receipts and an independent closure reviewer.",
+      "owner": "B + E",
+      "gate": "Before pilot"
+    },
+    {
+      "title": "Translations and reference locations",
+      "why": "Odia strings and sensitive-place layers have not been validated.",
+      "action": "Use reviewed key strings; mark reference layers illustrative until source, licence and field verification are recorded.",
+      "owner": "D + E",
+      "gate": "Before community use"
+    }
+  ],
+  "scope": [
+    {
+      "kind": "Build now",
+      "title": "The accountable response loop",
+      "items": [
+        "One PWA with optional photo and GPS/landmark fallback",
+        "Durable local drafts and explicit foreground sync",
+        "Scoped staff sessions, private evidence and separate media status",
+        "Human review, named assignment and due time",
+        "Inspection, approved action evidence and independent closure",
+        "Versioned priority with unknowns; CSV/print summary",
+        "English/Odia key flow, phone tests and fallback demo"
+      ]
+    },
+    {
+      "kind": "Stretch",
+      "title": "Only after the core is proven",
+      "items": [
+        "Linked optional map; licensed tiles and approximate locations",
+        "CPU image quality or truck cue, feature flagged",
+        "No extra capacity allocated; remove these first if the loop is unstable"
+      ]
+    },
+    {
+      "kind": "Pilot",
+      "title": "Validate before real-world use",
+      "items": [
+        "Named response owner, consent and reporter-identity governance",
+        "Interviews, supervised corridor and actual operational baselines",
+        "MFA, managed identity, recovery, retention and shared-device policy",
+        "Ordered incremental feed, off-host recovery and burst measurements",
+        "Locally evaluated dust cues or sensor context only if useful"
+      ]
+    },
+    {
+      "kind": "Exclude",
+      "title": "Keep out of this release",
+      "items": [
+        "Photo-based AQI, disease prediction, legal guilt or source attribution",
+        "Public unmoderated allegation feed or bulk closure",
+        "WhatsApp plus native apps alongside the first PWA",
+        "Aadhaar, continuous worker tracking or face recognition",
+        "Autonomous pumps/vehicles, drone fleet or custom sensor hardware",
+        "Go/Rust rewrite, Kafka, Kubernetes, vector DB or runtime agents",
+        "Hand-built trees, route optimization, CRDT approval or general workflow engine"
+      ]
+    }
+  ],
+  "team": [
+    {
+      "id": "A",
+      "role": "Client & offline",
+      "learn": "Forms, promises, IndexedDB transactions, receipts and reconnect."
+    },
+    {
+      "id": "B",
+      "role": "API & domain",
+      "learn": "HTTP, validation, permissions, state transitions and concurrency."
+    },
+    {
+      "id": "C",
+      "role": "Database & jobs",
+      "learn": "Keys, transactions, uniqueness, private media and fenced leases."
+    },
+    {
+      "id": "D",
+      "role": "Testing & security",
+      "learn": "Physical-phone persistence, fault cases, scoped access and language QA."
+    },
+    {
+      "id": "E",
+      "role": "Integration & demo",
+      "learn": "Product scope, source labels, daily integration, rules and rehearsal."
+    }
+  ],
+  "gates": [
+    "Event prebuild/AI rules and availability confirmed",
+    "Offline save survives a physical-phone browser restart",
+    "Dropped-response replay returns one logical report",
+    "Wrong-scope access and self-approved closure are denied",
+    "Full loop succeeds twice, with AI disabled",
+    "Database and referenced evidence restored in staging",
+    "Fixture labels, pending media, language and keyboard checks pass",
+    "Fallback recording and five-person explanation are ready"
+  ]
+}

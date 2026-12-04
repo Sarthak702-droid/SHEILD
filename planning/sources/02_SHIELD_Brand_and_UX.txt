@@ -1,0 +1,746 @@
+FIELD EVIDENCE / ACCOUNTABLE RESPONSE
+
+
+
+
+SHIELD
+Identity, colour system & field
+UX
+Logo concept, contrast-checked palette, role-specific journeys and offline
+interaction specifications.
+
+
+
+
+DOCUMENT 02 OF 03 / VERSION 1.0
+
+Prepared for Sarthak Tripathy and team Sammarth
+3 December 2026 | Hackathon: 12-13 December 2026
+
+
+
+IDENTITY
+SHIELD retained from the supplied presentation; a visual concept, not a cleared trademark.
+
+EXPERIENCE
+Readable outdoors, low typing effort, clear local and server receipts, evidence-first review.
+
+RESEARCH
+Pattern studies from field tools and accessibility standards; real-user validation is still required.
+
+
+
+Evidence-led desk research. Proposed targets are labelled. No field validation, live deployment or production
+certification is claimed.
+Contents
+
+1. The design problem                                            3
+
+2. Product name and identity decision                            3
+
+3. Logo concept and rationale                                    3
+
+4. Research translated into design decisions                     5
+
+5. Colour palette and exact use                                  5
+
+6. Typography, layout and motion                                 7
+
+7. User roles and information architecture                       7
+
+8. Reporter workflow: minimum effort with honest confirmation    8
+
+9. Offline UX is a state model                                   9
+
+10. Reviewer workflow and desktop screen                        10
+
+11. Inspector and mitigation workflow                           10
+
+12. Authentication with low friction                            11
+
+13. Screen inventory and component specifications               12
+
+14. Psychology, retention and trust                             13
+
+15. Usability research plan and test cases                      13
+
+16. Low-fidelity layout references                              14
+
+17. Implementation priorities for the beginner team             16
+
+Sources and boundaries                                          17
+
+Reference register                                              18
+1. The design problem
+The biggest design failure would be a premium-looking dashboard that makes field reporting
+slow, hides failed uploads or gives false confidence about pollution measurements. Mining-area
+users need readable controls, safe capture, low typing effort and truthful feedback. Visual polish
+comes after those needs. This document combines the requested name/logo document with the
+requested palette and deep UI/UX study so the total handover remains three documents. It
+includes an actual logo concept, usage rules, screen specifications, interaction rationale, case
+studies and a validation plan. Research is desk research; personas, targets and wireframes are
+design hypotheses, not observations from field users. Product scope: suspected mining-dust
+report -> review -> inspection -> mitigation evidence -> closure review. Do not introduce a
+general mine ERP, worker attendance tracker or public AQI service into this interface.
+
+
+
+2. Product name and identity decision
+Retain SHIELD from the supplied presentation. Descriptor: 'Mining dust reports. Verified action.'
+In product descriptions use 'Dust reporting and response coordination'. The descriptor explains
+the workflow and does not promise complete protection, regulatory approval or measured
+health improvement. Strengths: short, easy to place on a phone home screen, compatible with
+the protection theme. Weaknesses: highly generic, widely used across industries and likely
+difficult to distinguish in search and trademark registration. The name is a working hackathon
+identity, not a legally cleared commercial mark. No assertion of domain, trademark or
+company-name availability is made. For a later launch, commission a formal relevant-class
+trademark and domain search before investing in signage or registration. Adding 'AI' or 'Odisha'
+does not automatically resolve confusion. No renaming is needed before this hackathon unless
+event rules require it.
+
+
+
+3. Logo concept and rationale
+
+
+
+
+SHIELD generated identity concept
+
+
+Concept: an enclosing shield shape containing contour-like layers, with a small teal evidence
+marker. The outline suggests stewardship; the layers suggest terrain without identifying a
+particular mine; the marker represents a recorded observation. The wordmark is restrained and
+readable. These meanings are design rationale, not experimentally proven psychological
+responses. This page contains a generated visual concept for review. It is a raster master, not a
+trademark-cleared vector identity or an exact production construction file. Before commercial
+use, redraw approved geometry as SVG/PDF, verify optical balance at small sizes, and obtain
+rights review. Do not claim the generated font outlines are a licensed editable typeface. Primary
+lockup: symbol left, SHIELD right, on white. Secondary: symbol alone for app icon, with the
+product name provided in the accessible label. No medical cross, official seal, national emblem,
+hardhat or pickaxe. Those would imply the wrong function or look like generic mining clipart.
+
+
+ Property                           Production specification
+
+
+ Colours                            Ink #142B3B, teal #006B64; one-colour ink version mandatory.
+
+
+ Clear space                        At least one evidence-marker width around symbol; at least the wordmark
+                                    cap-height/2 around full lockup.
+
+
+ Small use                          Target symbol >=24px; at 16px omit internal fine detail in a separately
+                                    drawn optical variant. Test actual rasterization.
+
+
+ Full lockup minimum                Target 140px wide on screen; increase if wordmark loses definition.
+
+
+ Background                         Prefer white or paper #F4F7F8. Reverse version requires a separate
+                                    approved white artwork.
+
+
+ App icon                           Solid ink field with white simplified mark; no tiny descriptor or baked-in
+                                    notification badge.
+
+
+ Forbidden treatment                Stretching, shadows, glossy bevel, particles, gradient fills, enclosing
+                                    official-looking seals, red/green logo variants.
+
+
+ File handoff later                 SVG full lockup, SVG symbol, monochrome PDF, PNG sizes, favicon and font
+                                    licence notes.
+
+
+
+Identity is for trust and recognition. A shield must not be presented as proof that the
+environment is safe or that complaints are confidential by default.
+4. Research translated into design decisions
+ Evidence / precedent          What it supports                          Shield implementation
+
+
+ ODK Collect documentation     Deliberate offline collection and field   Prepare device online, save locally, visible
+ [S6,S8]                       form patterns                             queued records, simple task-oriented
+                                                                         forms.
+
+
+ Kobo offline web forms [S7]   Cached forms, queues and practical        Show readiness before leaving
+                               limitations                               connectivity; warn against clearing local
+                                                                         data while unsynced.
+
+
+ WCAG 2.2 [S10]                Contrast, focus, accessible targets and   Contrast-checked pairs; 48px product
+                               error recovery                            targets; text plus icon states; keyboard
+                                                                         support.
+
+
+ Envirosuite dust tooling      Environmental operations involve          Pair each important case with an owner
+ [S9]                          monitoring and actions                    and next action; do not copy its
+                                                                         sensor-based predictions.
+
+
+ Browser storage and sync      Storage can be evicted; background        Honest local/server receipts; foreground
+ docs [S15,S16]                sync support varies                       Sync now; request persistence; recovery
+                                                                         path.
+
+
+ OSPCB advisory [S4]           Operational responses include site        Evidence-first inspection task, approved
+                               identification and mitigation             response checklist, closure review.
+
+
+
+These are pattern studies, not original usability case studies with Shield participants. No
+invented conversion lift, retention rate or 'users preferred this' claim is included.
+
+
+
+5. Colour palette and exact use
+Colour choices prioritize legibility and status meaning. There is no evidence that a specific teal
+automatically creates trust among Odisha mining communities. Test comfort, comprehension
+and local associations in the pilot. Avoid red/green-only signals and excessive alarm colouring.
+
+
+ Token                         Hex                                       Use
+
+
+ Ink                           #142B3B                                   Main text, logo, headings and navigation.
+
+
+ Teal / primary                #006B64                                   Main action button, focus accents, selected
+                                                                         control.
+
+
+ Paper                         #F4F7F8                                   App background and workspace surround.
+
+
+ Surface                       #FFFFFF                                   Forms, case details, dialogs.
+
+
+ Muted text                    #52616B                                   Secondary descriptions; never
+                                                                         lower-opacity essential text.
+ Token                     Hex                                Use
+
+
+ Border                    #C6D0D5                            Decorative boundaries only; interactive
+                                                              outlines may need darker contrast.
+
+
+ Information               #1D4ED8 on #EFF6FF                 Server received / information panel.
+
+
+ Attention                 #9A3412 on #FFF3E8                 Pending sync, needs review and blocked
+                                                              states.
+
+
+ Urgent                    #A61B29 on #FFF1F2                 Overdue task, failed upload needing action;
+                                                              always labelled.
+
+
+ Complete                  #067647 on #ECFDF3                 Recorded completion or approved closure,
+                                                              never 'air is safe'.
+
+
+
+Calculated contrast using WCAG relative-luminance math for opaque sRGB pairs:
+
+
+ Foreground /              Ratio                              Intended use
+ background
+
+
+ #142B3B / #FFFFFF         14.60:1                            All text sizes.
+
+
+ #006B64 / #FFFFFF         6.39:1                             Primary button white label, links.
+
+
+ #52616B / #FFFFFF         6.40:1                             Secondary body text.
+
+
+ #9A3412 / #FFF3E8         6.69:1                             Attention labels.
+
+
+ #A61B29 / #FFF1F2         6.80:1                             Error / urgent labels.
+
+
+ #1D4ED8 / #EFF6FF         6.16:1                             Information labels.
+
+
+ #067647 / #ECFDF3         5.40:1                             Completion labels.
+
+
+ #142B3B / #F4F7F8         13.56:1                            Workspace text.
+
+
+
+Ratios were calculated during document preparation; they do not establish full WCAG
+conformance. Re-test hover, disabled, focus, charts and actual rendered controls. WCAG's
+general normal-text threshold is 4.5:1 and large-text threshold 3:1; relevant non-text UI
+indicators generally need 3:1. WCAG 2.2 AA target minimum is 24x24 CSS pixels with
+exceptions, not a universal 48px rule. Shield's 48px control target is a stronger product choice
+for field use. Do not put white normal text on light orange, use pale borders as the only input
+boundary, or encode unreviewed reports as red pollution zones. Avoid rainbow heatmaps.
+Cluster markers need counts and labels; unresolved report density is not atmospheric
+concentration.
+6. Typography, layout and motion
+Use Noto Sans for Latin text and Noto Sans Oriya for Odia text where supported and licensed.
+Use system fallback during hackathon if font loading is unreliable. Subset and cache only
+needed files; avoid large external font requests during offline startup. Native Odia reviewers
+must check actual strings and wrapping. Phone body 16-18px; field labels 16px; screen title
+24px; queue title 18px; supporting metadata 14px minimum where readable. 1.45-1.6 line
+height. Do not shrink required evidence text to fit cards. Use an 8px spacing rhythm, 16px
+phone gutters, 12px internal group gaps and >=48px tap rows. A 360px wide phone must
+support the core flow without horizontal scrolling. Visual style: matte surfaces, clear borders,
+strong hierarchy and limited elevation. Avoid glassmorphism: translucent panels reduce
+legibility over maps and photos. Avoid animated dust, parallax, shimmering counters, 3D
+terrain, decorative charts and carousel navigation. They consume battery, bandwidth and
+attention without helping a field decision. Motion: 120-180ms for local button feedback; respect
+reduced-motion preferences. No continuous animation on maps. Upload progress must use real
+byte progress where measurable; otherwise use a static stage label. A false 99% progress bar
+destroys trust. Light mode first because outdoor readability matters. Dark mode can follow real
+night-shift tests; it is not automatically more readable or battery-efficient across all displays.
+
+
+
+7. User roles and information architecture
+ User                   Default home               Navigation                  Restricted data
+
+
+ Reporter               Report dust + own          Report, My reports, Help    Other reporters, assignees'
+                        receipts                                               personal details, confidential
+                                                                               map layers.
+
+
+ Assisted facilitator   New report + local queue   Report, Pending sync,       Community identities only when
+                                                   Receipts                    necessary and authorized.
+
+
+ Inspector              My tasks sorted by due     Tasks, Saved evidence,      Other sites and reporter identity
+                        status                     Sync, Help                  unless explicitly permitted.
+
+
+ Reviewer               Needs review queue         Queue, Map, Cases,          Identity available only through
+                                                   Exports                     exceptional authorized access.
+
+
+ Site supervisor        Open and overdue actions   Actions, Team, Trends       Cannot alter source evidence or
+                                                                               approve own contractor proof.
+
+
+ Tenant admin           Membership/site            Access, Sites, Retention,   Admin status does not
+                        configuration              Audit                       automatically justify
+                                                                               unrestricted identity exports.
+
+
+
+Avoid a role chooser on every login. Role and site come from membership. If an officer has
+several sites, show the current site and a simple switch; never infer authorization from a
+client-selected label. The field home should not start with eight KPI cards. Reporter gets one
+obvious action and pending receipts; inspector gets the next task; reviewer gets a sorted
+evidence queue. The map is a secondary spatial tool and never blocks intake.
+8. Reporter workflow: minimum effort with
+honest confirmation
+First use requires loading the app while connected. Explain offline readiness before a field trip.
+Install prompt is optional and never interrupts a report. No compulsory promotional onboarding,
+social login, profile picture, date of birth or Aadhaar. Returning user flow: home -> capture / skip
+photo -> confirm category and location -> save. This is three task stages; camera permission,
+shutter and OS prompts add taps. Do not market it as a literal universal three-tap flow.
+
+
+ Stage                Visible UI                   Default / rationale           Failure recovery
+
+
+ Start                Large 'Report dust'          One primary job reduces       App unavailable offline: show
+                      button; language;            choice burden                 preloading instructions; cannot
+                      unsynced counter                                           promise first-ever offline install.
+
+
+ Capture              Camera or upload; 'No        Photo useful but never        Camera denied: allow gallery or
+                      photo / unsafe to capture'   worth unsafe roadside         text-only report.
+                      option                       behavior
+
+
+ Confirm              Category chips;              Auto-fill time; GPS           GPS denied: select saved
+                      location/landmark;           requested only when           landmark or manual pin, mark
+                      optional short note          needed                        location quality.
+
+
+ Privacy              Brief notice; identity       Explain what data leaves      User can cancel without losing
+                      optional in permitted        device and who reviews it     local draft.
+                      assisted mode
+
+
+ Save                 'Save report' action         Local transaction first; no   Storage full: explicit failure,
+                                                   network wait                  keep current screen and allow
+                                                                                 photo removal.
+
+
+ Receipt              'Saved on this device.       Honest local proof, case      Sync now; retain the receipt and
+                      Waiting to send.'            not yet received              photo until server
+                                                                                 acknowledgment.
+
+
+ Server               'Received by the review      Distinct server proof;        Show 'Photo still uploading'
+ acknowledgment       team' with time              accepted metadata may         separately.
+                                                   still have pending photo
+
+
+
+Default fields: category defaults to dust; event time defaults to now but editable for older
+observations; GPS is acquired with timeout rather than indefinite spinner. Store accuracy radius.
+Do not require severity self-rating or a disease description. Reporters should not be asked to
+diagnose environmental conditions. For sensitive complaints, assisted intake with a trusted
+facilitator may be safer than mandatory phone registration. Hackathon uses seeded reporter
+identities; anonymous public intake needs abuse protection and governance before launch.
+9. Offline UX is a state model
+ State                User-facing text            Available action             Never say
+
+
+ Draft                Draft on this device        Continue / remove            Sent
+
+
+ Local queued         Saved on this device; not   Sync now / inspect details   Authorities notified
+                      received yet
+
+
+ Uploading metadata   Sending report              Keep using app; no           Complete
+                                                  duplicate submit
+
+
+ Received, media      Report received; photo      Retry photo                  Evidence fully received
+ pending              still waiting
+
+
+ Synced               Report and photo            View status                  Action completed
+                      received at [time]
+
+
+ Auth expired         Saved safely; connect and   Reauthenticate; preserve     Report failed / start over
+                      sign in to send             queue
+
+
+ Conflict             A newer update exists;      Compare server and local     Silently overwritten
+                      review before saving        update
+
+
+ Storage failure      Could not save on this      Remove photo or free         Saved successfully
+                      phone                       space; retain entered text
+
+
+ Rejected file        Report received; this       Replace file / contact       Delete entire report
+                      photo could not be          support
+                      accepted
+
+
+
+Global sync indicator: a small persistent label with pending count, oldest queued age and last
+successful sync. It should not cover the form or rely on colour. Display 'Offline ready' only after
+required shell and configuration are cached. Request persistent storage if supported; explain
+that clearing browser data can still remove unsent reports [S15]. Foreground reconnect
+attempts are mandatory. Background sync is an enhancement; do not claim it works when a
+browser is closed on every device [S16]. Include a user-triggered Sync now. Staff preparing for
+a shift should see offline readiness, login validity, saved tasks and storage headroom in a short
+checklist.
+10. Reviewer workflow and desktop screen
+Review home: top bar with site scope and freshness; left navigation; central sortable queue;
+evidence pane. On narrow screens, list -> case detail. Do not squeeze three columns into a
+phone. Queue fields: case ID, approximate location/landmark, observed/received age, visual
+preview, review status, priority band, why prioritized, assignee and due state. Default to needs
+review or overdue actions, not highest photo count. Provide filters for date, area, evidence
+completeness, state and assigned team. Case detail: original image plus privacy-safe
+derivative; location quality; event timeline; contextual layers; AI suggestion separated from
+human findings; next action fixed near bottom. AI panel reads 'Suggested visual cue - not a
+concentration measurement'. Show model/version and an unassessable state. Do not display a
+confidence number as if it were probability of environmental harm. Triage flow: open case ->
+review evidence and location -> select disposition -> assign or request more information.
+Pre-fill known context and show any missing requirement inline. Bulk assign may be allowed
+after selecting cases; bulk closure is excluded because each closure needs evidence and
+review. Map and queue stay linked by selected case ID. A weak connection can load the list
+while postponing tiles. An empty map means 'No reports in this view', not 'No pollution'. Show
+period, coverage limitations and last update.
+
+
+
+11. Inspector and mitigation workflow
+Inspector flow: open assigned task -> inspect when safe -> choose result -> attach
+optional/required evidence by result -> submit. A cached task includes instructions, a landmark
+and last-known case facts. Navigation deep link is optional; Shield is not a route-safety tool. Do
+not encourage driving while using the app. Inspection options: visible dust observed, not
+observed during visit, access not possible, wrong location, referred elsewhere. 'Not observed'
+requires visit time and note; it does not invalidate an earlier event. No automatic punishments
+for inability to access a site. Mitigation flow: task -> approved action type -> after-evidence and
+short note -> send for review. Action types must be approved by the site owner, such as
+inspection completed, road cleaning recorded, suppression activity recorded, monitoring
+requested. Do not prescribe water volumes or operate sprinklers autonomously. Closure review:
+compare before/after and event times, check any exceptions, then approve, request rework or
+reopen. Same-angle photos are useful where safe, but lighting differences and transient
+conditions limit comparison. The system records proof of action, not proof of permanent
+environmental recovery. Reporter update: show disposition and an understandable next step;
+hide staff personal contacts. If a case is linked as a duplicate, show the linked case status
+without revealing another resident's identity. Provide a simple 'This is still happening' follow-up
+that creates a new observation rather than silently modifying old evidence.
+12. Authentication with low friction
+Staff: invitation-based sign-in; one role-aware destination. For the demo, seeded accounts with
+distinct roles and passwords are enough if the deployment is private. For pilot, use an OIDC
+identity provider where feasible, MFA for reviewers/admins, session revocation and site scoping.
+Avoid custom crypto or a home-made OTP delivery service. Offline unlock allows an already
+enrolled staff device to access approved cached work for a bounded period. It is not a fresh
+server login. Online access revocation cannot instantly affect a disconnected phone; the policy
+must acknowledge that limit. Expired identity blocks server mutation but must not destroy
+unsynced drafts. On reconnect, reauthenticate and reconcile permission before upload.
+Resident reporting should not force OTP on every event. Options are assisted pseudonymous
+intake or a lightweight account with an optional contact channel; select based on pilot
+governance and abuse risk. A receipt code must be high entropy and private, not a sequential
+public case number that exposes others' reports.
+13. Screen inventory and component
+specifications
+ Screen              Required blocks               Primary action            Key accessibility behavior
+
+
+ F01 Reporter home   Language, report action,      Report dust               Logical focus order; pending
+                     local/received receipts,                                count announced.
+                     help
+
+
+ F02 Capture         Photo preview, retake,        Continue                  Text label on camera icon;
+                     skip safely                                             orientation changes preserve
+                                                                             draft.
+
+
+ F03 Confirm         Category, location            Save report               Persistent labels; error summary
+                     accuracy/landmark, note,                                links to fields.
+                     notice
+
+
+ F04 Receipt         Receipt ID, local/server      Sync now or view status   Status announced once, no
+                     state, media state                                      flashing alert.
+
+
+ F05 Sync centre     Per-item progress, retry      Retry pending             No accidental delete next to
+                     and auth state                                          retry; explicit confirmation for
+                                                                             deletion.
+
+
+ O01 My tasks        Due grouping, site, offline   Open task                 Full row button target, text
+                     freshness                                               status.
+
+
+ O02 Inspection      Task facts, finding, photo,   Save inspection           Required fields vary by finding;
+                     note                                                    error text explains why.
+
+
+ R01 Review queue    Filters, list, selected       Review case               Keyboard selection and visible
+                     evidence                                                focus.
+
+
+ R02 Case detail     Timeline, original, model     Assign / request info     Readable linear layout without
+                     suggestion, location                                    hover-only facts.
+
+
+ R03 Closure         Before/after, exception,      Approve / reopen          Separate clearly labelled
+                     result                                                  actions; reason required for
+                                                                             rejection.
+
+
+ A01 Access          Membership, site role,        Invite                    Destructive actions confirmed;
+                     revoke                                                  no identity bulk export default.
+
+
+
+Component rules: buttons describe actions ('Save report', 'Assign inspector'), not vague
+'Proceed'; input labels never disappear into placeholders; chips have text and state; disabled
+actions explain the prerequisite; dialogs have one clear primary action and a keyboard escape
+path; destructive operations preserve audit history. Image viewer supports pinch/zoom and a
+labelled 'View original'; do not hide key evidence behind a decorative crop. Upload controls list
+format/size rules before selection and preserve the case if a file is rejected. Show map location
+uncertainty as a radius where meaningful.
+14. Psychology, retention and trust
+The request that users should not leave must be translated into utility and trust, not coercion.
+Ethical retention comes from reliable saves, visible response, fewer repeated fields, predictable
+task lists and easy export. There is no basis to promise psychological lock-in from a colour
+palette. Reduce working-memory demands by showing one next action and pre-filling
+non-sensitive known facts. Recognition beats recall: clear category labels and landmarks
+instead of requiring coordinates. Feedback must be immediate for local save and honest for
+server receipt. Keep system actions reversible when possible and preserve an event trail where
+they cannot be undone. Avoid report-count leaderboards, streaks and rewards that encourage
+dangerous photography or spam. Avoid hiding export, making account deletion difficult,
+nagging notifications or inventing urgency. Do not use shame copy such as 'Your village needs
+you' to force location access. Explain a denied permission's consequence and offer an
+alternative. The strongest retention hypothesis: users return because they can see what
+happened to a report and do less follow-up work. Validate it through interviews and actual task
+records; do not optimize time-in-app as a goal for field workers.
+
+
+
+15. Usability research plan and test cases
+Round 1 is formative: 5 prospective reporters/facilitators plus 5 officers/reviewers, with a mix of
+language comfort and smartphone experience. This size can reveal common issues but does not
+establish population-level performance. If field recruitment is unavailable before the hackathon,
+classmates can test mechanics; label that limitation explicitly.
+
+
+ Task                       Test condition                          Measurement / success target
+
+
+ Report event               360px Android phone, English or Odia,   >=80% unassisted task success; median
+                            location denied                         <=60s excluding deliberate observation
+                                                                    time.
+
+
+ Offline restart            Airplane mode, saved photo,             All test reports recover intact; users
+                            close/reopen                            understand local-only status.
+
+
+ Slow upload                Intermittent network, media larger      No duplicate reports; user can explain what
+                            than metadata                           has reached server.
+
+
+ Officer triage             Five cases including poor GPS and AI    Correct next action for >=4/5 tasks; no
+                            unavailable                             assumed AQI interpretation.
+
+
+ Closure review             Incomplete after-evidence and           Reject unsupported closure with reason.
+                            contradictory notes
+
+
+ Shared device              One user logs out with pending          No cross-user exposure; clear
+                            records                                 handover/recovery policy.
+
+
+ Outdoor readability        Safe supervised daylight location       Users read status and press actions
+                                                                    without repeated mistaps.
+ Task                      Test condition                       Measurement / success target
+
+
+ Accessibility             Keyboard, screen reader, 200% zoom   No blocked core task; record issues instead
+                           and reduced motion                   of claiming conformance.
+
+
+
+Record task completion, assistance, elapsed time, lost data, error recovery and participants'
+own description of status. Ask 'What do you think has happened to this report?' rather than
+'Was the interface easy?' Track failures by language and device, not just averages. Do not
+expose testers to active haul roads. Use safe simulated capture tasks. Do not collect health
+records, worker IDs or mine-security information for usability testing.
+
+
+
+16. Low-fidelity layout references
+Reporter interface specification
+
+
+Concept wireframe: form hierarchy and truthful sync feedback, not a live product screenshot.
+Keep photo optional when capture is unsafe. The UI shown is an English baseline; Odia requires
+reviewed content and layout checks.
+Reviewer interface specification
+
+
+Concept wireframe: queue first, evidence second, action last. Approximate location and
+observed/received times remain visible. The example case and figures are fictional and are not
+air-quality observations.
+
+
+
+17. Implementation priorities for the beginner
+team
+Day one design output should be these six reusable pieces: labelled field, primary/secondary
+button, status tag, report card, evidence viewer and timeline row. Build real states before
+decoration. Use semantic HTML controls and a small established component library only if the
+team can operate it. Freeze type scale and palette early. Review every screen on a physical
+phone. Confirm Odia font fallback works offline. Keep a written phrase map for
+local/server/closed states so different screens do not use conflicting words. The most important
+design QA is not the logo: it is whether a person knows what has been saved, sent, assigned
+and verified. Logo concept is sufficient for the hackathon. Do not spend half the preparation
+period perfecting a symbol while report persistence is broken. Before pilot, review identity
+confidentiality, navigation vocabulary, permission-denied paths, storage-full handling and
+closure honesty with actual users.
+Sources and boundaries
+Research register follows. All screen specifications, palette usage, personas and quantitative
+targets are proposed. Contrast ratios are calculations, not field-test outcomes. The logo is an
+actual generated concept included for review; final vector artwork and legal clearance remain
+future production tasks.
+Reference register
+Accessed 3 December 2026. Source IDs are consistent across the three documents. Web links
+are clickable. The supplied presentation is the project brief, not independent validation. Sources
+establish context or documented behavior; all Shield-specific workflows, performance targets
+and business estimates remain proposals unless explicitly measured.
+
+[S1] Government of Odisha / Special Planning Authority. Master Plan for Barbil - 2030. Historical
+planning context, including mining/transport-related air concerns. Official district-hosted
+document.
+
+[S2] Sahoo et al. Impact of mining operations on the health and nutritional status of local
+communities in Odisha, India. Discover Public Health, 11 June 2026, 23:879. Primary paper, DOI
+10.1186/s12982-026-02280-8.
+
+[S3] State Pollution Control Board, Odisha. National Clean Air Programme page, including state
+action plans and related reports. Official programme materials.
+
+[S4] State Pollution Control Board, Odisha. Advisory dated 4 December 2025: actions to control
+air quality in cities. Official advisory and annexure.
+
+[S5] Wang et al. Image processing techniques for dust monitoring in industry:
+Controlled-environment experiments and feature-based concentration mapping. International
+Journal of Coal Science & Technology, 5 December 2025. Primary experimental paper.
+
+[S6] ODK. ODK Collect introduction and linked offline mapping / form documentation. Official
+product documentation.
+
+[S7] KoboToolbox. Collecting data using web forms: cached forms, offline queue and data-loss
+cautions. Official offline collection documentation.
+
+[S8] ODK. Form Audit Log. User identity and collection-audit capabilities. Official audit
+documentation.
+
+[S9] Envirosuite. Proactive Dust Management. Competitor's own capability description; not
+independent proof of ROI. Official product page.
+
+[S10] W3C. Web Content Accessibility Guidelines 2.2. Text/UI contrast, focus and target-size
+requirements with exceptions. Normative standard.
+
+[S11] PostGIS. ST_DWithin. Geography units in meters and index-aware distance checks. Official
+spatial function documentation.
+
+[S12] OpenStreetMap Foundation. Tile Usage Policy. Public standard tiles are not a free
+offline-prefetch service. Official policy.
+
+[S13] Model Context Protocol. Security Best Practices. Tool access and authorization risks.
+Official security guidance.
+
+[S14] Cloudflare R2. Pricing. Standard storage and operation rates used for illustrative storage
+arithmetic; verify again before purchase. Official pricing.
+[S15] MDN. Storage quotas and eviction criteria. Browser storage persistence and eviction
+behavior. Platform documentation.
+
+[S16] MDN. Background Synchronization API. Availability and secure-context requirements.
+Platform API documentation.
+
+[S17] PostgreSQL. Row Security Policies. Default deny when enabled without policy; owner and
+bypass behavior must be considered. Official database documentation.
+
+[S18] Torchvision. Models and pretrained weights. Candidate model families and APIs; dataset
+and weight rights need separate review. Official model documentation.
+
+[S19] ONNX Runtime. Quantize ONNX models. Quantization choices and accuracy/performance
+trade-offs. Official optimization documentation.
+
+[S20] MeitY. Digital Personal Data Protection Rules 2025 and phased commencement material.
+Review the Gazette and separate Act timeline, not summary headlines alone. Official rules and
+enforcement documents. Rules Gazette.
+
+[S21] FastAPI. Features. OpenAPI-based documentation, validation and security integration.
+Official framework documentation.
+
+[S22] OWASP. File Upload Cheat Sheet. Validation, storage isolation and file-processing
+defenses. Official project guidance.
+
+[S23] OWASP. Authentication Cheat Sheet. Authentication, reauthentication and
+abuse-resistance patterns. Official project guidance.
+
+Research gaps: event rules; direct user interviews; current site-specific station inventory;
+current road/school boundary dataset and its licence; buyer budgets; actual device/network
+measurements; local labelled dust dataset; held-out model results; trademark/domain
+clearance. No conclusions in this package close these gaps by assumption.
+

@@ -1,0 +1,74 @@
+name: shield-m0
+services:
+  postgres:
+    restart: unless-stopped
+    image: postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5
+    environment:
+      POSTGRES_USER: shield_owner
+      POSTGRES_PASSWORD: ${SHIELD_DB_PASSWORD:?Set SHIELD_DB_PASSWORD}
+      POSTGRES_DB: shield
+    ports:
+      - "127.0.0.1:55439:5432"
+    volumes:
+      - shield_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shield_owner -d shield"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    profiles: [app]
+    image: shield-m0-app:local
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: [python, scripts/setup.py]
+    user: "1000:1000"
+    environment:
+      ADMIN_DATABASE_URL: postgresql://shield_owner:${SHIELD_DB_PASSWORD}@postgres:5432/shield
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+    volumes:
+      - ../.runtime:/app/.runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+  api:
+    restart: unless-stopped
+    profiles: [app]
+    image: shield-m0-app:local
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://shield_app:${APP_DB_PASSWORD}@postgres:5432/shield
+      MEDIA_SIGNING_KEY: ${MEDIA_SIGNING_KEY:?Set MEDIA_SIGNING_KEY}
+      SHIELD_LOCAL_DEMO: "1"
+    ports:
+      - "127.0.0.1:4180:4180"
+    volumes:
+      - ../.runtime/media:/var/lib/shield/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:4180/api/v1/health/ready')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+  worker:
+    restart: unless-stopped
+    profiles: [app]
+    image: shield-m0-app:local
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: [python, -m, backend.app.worker]
+    environment:
+      DATABASE_URL: postgresql://shield_worker:${APP_DB_PASSWORD}@postgres:5432/shield
+    volumes:
+      - ../.runtime/media:/var/lib/shield/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+volumes:
+  shield_db:

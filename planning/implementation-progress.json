@@ -1,0 +1,474 @@
+{
+  "schema": 1,
+  "application_url": "http://127.0.0.1:4180",
+  "epics": {
+    "E01": {
+      "state": "awaiting_manual",
+      "checks": {
+        "0": {
+          "passed": false,
+          "evidence": "Reproducible Docker setup and online report tested; every team member must still run and explain it."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    "E02": {
+      "state": "awaiting_manual",
+      "checks": {
+        "0": {
+          "passed": false,
+          "evidence": "Desktop Chromium actual browser restart preserves photo/location/note. Physical named Android test is pending."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    "E03": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    "E04": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    "E05": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    "E06": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "4": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    "E09": {
+      "state": "awaiting_manual",
+      "checks": {
+        "0": {
+          "passed": false,
+          "evidence": "Complete UI loop verified on desktop Chromium. Twice on a physical Android phone remains pending."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": false,
+          "evidence": "Actual role-flow browser recordings captured; five-member explanation/rehearsal is pending."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    "E13": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    "E14": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+        }
+      },
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    }
+  },
+  "journeys": {
+    "AC-01": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-02": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-03": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-04": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-05": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-06": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-07": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-08": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-09": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-10": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-11": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    },
+    "AC-12": {
+      "passed": true,
+      "evidence": "Verified on desktop Chromium and real PostgreSQL. Physical Android release gates are separate."
+    }
+  },
+  "gates": {
+    "0": {
+      "passed": false,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "1": {
+      "passed": false,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "2": {
+      "passed": true,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "3": {
+      "passed": true,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "4": {
+      "passed": false,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "5": {
+      "passed": true,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "6": {
+      "passed": true,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    },
+    "7": {
+      "passed": false,
+      "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
+    }
+  },
+  "log": [
+    {
+      "at": "2026-12-04T06:35:47.652083+00:00",
+      "epic": "E01",
+      "state": "in_progress",
+      "note": "Schema, real PostgreSQL/PostGIS, RLS, ten synthetic role/scope accounts and session/API foundation implemented. Running integration verification."
+    },
+    {
+      "at": "2026-12-04T06:38:21.510873+00:00",
+      "epic": "E13",
+      "state": "in_progress",
+      "note": "Responsive field/review shells, server-resolved destinations and cached Help/Privacy implemented. Browser acceptance checks underway."
+    },
+    {
+      "at": "2026-12-04T06:38:21.557234+00:00",
+      "epic": "E02",
+      "state": "in_progress",
+      "note": "IndexedDB transactional drafts/outbox, optional photo, GPS/landmark fallback and versioned service worker implemented. Testing interruption and quota failures."
+    },
+    {
+      "at": "2026-12-04T06:38:21.612543+00:00",
+      "epic": "E03",
+      "state": "in_progress",
+      "note": "Database-backed idempotency, stable receipt lookup, staged metadata/media sync and preserved conflicting intent implemented. Integration tests running."
+    },
+    {
+      "at": "2026-12-04T06:46:49.055317+00:00",
+      "epic": "E04",
+      "state": "in_progress",
+      "note": "Private staged uploads, byte/size/hash validation and fenced PostgreSQL worker pass integration tests. Restore drill passed; finishing browser burst regression."
+    },
+    {
+      "at": "2026-12-04T06:46:49.145607+00:00",
+      "epic": "E14",
+      "state": "in_progress",
+      "note": "Own receipts and recovery screens work across browser restart. A 20-save burst exposed a draft-loading race; fixing and retesting before acceptance."
+    },
+    {
+      "at": "2026-12-04T06:46:49.259345+00:00",
+      "epic": "E05",
+      "state": "in_progress",
+      "note": "Review queue, evidence detail and named assignment work through the browser. Concurrency and scope integration checks passed."
+    },
+    {
+      "at": "2026-12-04T06:46:49.601817+00:00",
+      "epic": "E06",
+      "state": "in_progress",
+      "note": "Four-role UI completed inspection, mitigation proof and independent closure. Replay, self-approval and reopen integration checks passed; regression verification continues."
+    },
+    {
+      "at": "2026-12-04T06:48:31.138099+00:00",
+      "epic": "E09",
+      "state": "in_progress",
+      "note": "Automated failure suite, 100 synthetic fixtures, 20-offline-save burst and restore drill in progress. Physical Android, event eligibility and team rehearsal remain manual gates."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E01",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E02",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E03",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E04",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E05",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E06",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E09",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E13",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:17:41.350044+00:00",
+      "epic": "E14",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E01",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E02",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E03",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E04",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E05",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E06",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E09",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E13",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:19:30.504297+00:00",
+      "epic": "E14",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    }
+  ],
+  "updated_at": "2026-12-04T07:19:30.504297+00:00",
+  "summary": {
+    "backend_tests": 14,
+    "browser_scenarios": 5,
+    "physical_android": "pending",
+    "event_rules": "not supplied",
+    "team_rehearsal": "pending",
+    "restore": {
+      "status": "passed",
+      "scope": "Disposable local demo restore; no RPO/RTO promise",
+      "counts": {
+        "reports": 262,
+        "cases": 262,
+        "case_events": 384,
+        "tasks": 36,
+        "media_assets": 54
+      },
+      "ready_media_verified": 31,
+      "rls_policies": 13,
+      "duration_seconds": 2.75,
+      "backup": ".runtime/backups/20261204-124927"
+    },
+    "api_restart_replay": "passed",
+    "synthetic_fixture_count": 100,
+    "offline_burst_submissions": 20
+  }
+}

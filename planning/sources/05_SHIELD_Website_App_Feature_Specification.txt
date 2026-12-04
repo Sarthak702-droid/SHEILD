@@ -1,0 +1,1888 @@
+ FIELD EVIDENCE / ACCOUNTABLE RESPONSE
+
+
+
+
+ SHIELD
+ Website, app & feature
+ contract
+ A problem-linked implementation specification: exact users, screens, fields,
+ behavior, permissions and release boundaries.
+
+
+
+
+ COMPANION VOLUME 05 / VERSION 1.0
+
+ Prepared for Sarthak Tripathy and team Sammarth
+ 4 December 2026 | Hackathon: 12-13 December 2026
+
+
+
+ PRODUCT DECISION
+ One responsive product: mobile field PWA + desktop reviewer console. No separate native app
+ now.
+
+ TRACEABILITY
+ Every feature has a problem ID, screen placement, release phase and acceptance condition.
+
+ AI HANDOFF
+ Explicit exclusions, API gap extensions, copy-ready build instructions and a machine-readable
+ release manifest.
+
+
+
+ Concept-to-feature guide. Examples and capacity numbers are illustrative; this is not a delivered backend or a
+ measured production benchmark.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                        01
+SHIELD / WEBSITE / APP / FEATURES                                  BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Contents
+ 1. Product decision: one product, two workspaces                                                3
+
+ 2. Source of truth and conflict rules                                                           4
+
+ 3. Exact problem statement and user benefit                                                     4
+
+ 4. Roles and default navigation                                                                 5
+
+ 5. Exact route and screen registry                                                              6
+
+ 6. Layout and exact feature placement                                                           7
+
+ 7. Feature traceability and release manifest                                                    8
+
+ 8. Field intake feature contracts                                                              10
+
+ 9. Reviewer-console feature contracts                                                          12
+
+ 10. Inspection, mitigation and accountability contracts                                        14
+
+ 11. Optional enhancements tied to the problem                                                  15
+
+ 12. Language, exports, governance and public explanation                                       17
+
+ 13. Exact fields, statuses and vocabulary                                                      18
+
+ 14. Permissions and visible actions                                                            19
+
+ 15. Required empty, offline, blocked and error states                                          20
+
+ 16. Backend mapping and explicit contract extensions                                           21
+
+ 17. Exact acceptance journeys                                                                  23
+
+ 18. Native app decision and reassessment gates                                                 24
+
+ 19. Features explicitly rejected and why                                                       26
+
+ 20. Build order and scope cuts for the team                                                    26
+
+ 21. Copy-ready instruction for an AI coding agent                                              27
+
+ 22. Machine-readable release contract                                                          28
+
+ 23. Ambiguity resolution and product questions already answered                                30
+
+ Reference and evidence register                                                                31
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                       02
+SHIELD / WEBSITE / APP / FEATURES                                            BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 1. Product decision: one product, two
+ workspaces
+ The biggest failure risk is building a website and a separate app with duplicate forms, separate
+ data and inconsistent statuses. That would increase work without solving the mining-dust
+ response problem. For five beginners preparing for 12-13 December, the correct default is one
+ responsive web product with an installable field PWA, one backend and one database. Build two
+ role-specific workspaces in the same React/TypeScript frontend: a mobile-first field workspace
+ for reporters/facilitators, inspectors and assigned mitigation workers; a desktop-first console for
+ reviewers and authorized supervisors. Both use the existing FastAPI API and PostgreSQL/PostGIS
+ backend. Installability changes how the same field UI is launched, not who owns the data. No
+ separate Android APK, iOS application, React Native project or Flutter project in this release. No
+ separate 'website reports' and 'app reports' tables. No public AQI service. No chatbot landing
+ page pretending to be the operational product. This is a feature contract, not a record of
+ implemented software. Every feature below maps to a problem, a user, an exact location and a
+ test. The words MUST, MUST NOT and MAY are implementation instructions. Proposed pilot
+ features are not automatically part of the hackathon build.
+
+
+  Surface               Build now?                User and job                   Reason
+
+
+  Minimal public        Optional small page, M1   Explain SHIELD and reach       Useful for orientation; cannot
+  website                                         login/help                     take priority over working
+                                                                                 reporting.
+
+
+  Authenticated         Yes, M0                   Safe evidence capture,         Field work needs low effort and
+  mobile web/PWA                                  local save, task execution,    intermittent-connectivity
+                                                  own status                     support.
+
+
+  Authenticated         Yes, M0                   Review, assign and check       Evidence and case comparison
+  desktop console                                 closure evidence               need a larger working area.
+
+
+  Separate Android      No; evaluate later        Managed field use if PWA       Adds a build/test/distribution
+  native app                                      fails validated device         burden without a proven current
+                                                  requirements                   need.
+
+
+  Separate iOS native   No                        Only after confirmed           No evidence that it is required
+  app                                             users and requirements         for this hackathon.
+
+
+
+ Important distinction: a PWA can be installed through supported browser/platform flows [W1],
+ but installability alone does not implement offline storage. First online preparation is required
+ for SHIELD's cached experience. Background sync cannot be assumed on all devices [W2];
+ browser data can be removed or evicted [W3].
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                         03
+SHIELD / WEBSITE / APP / FEATURES                                       BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 2. Source of truth and conflict rules
+ This document operationalizes the existing SHIELD product PRD, brand/UX guide, technical
+ blueprint and system-design companion. It defines exact interface placement and a narrowed
+ release manifest. It does not rename the product, change the domain into general mine
+ management, or replace API semantics. Precedence: this document controls screen routes,
+ feature placement and release inclusion; document 03 controls existing API/data contracts;
+ document 04 controls reliability refinements, including the sync cursor warning. If
+ implementation discovers a contradiction, record the conflict and use the smallest behavior
+ consistent with accepted evidence, authorization and truthful state. Do not silently invent new
+ business rules. A route described as 'reserved' is not a request to build a placeholder page. Do
+ not show dead navigation or a card saying 'coming soon'. Keep disabled features out of normal
+ navigation. Separate fixture/demo labels from real operation. Scope labels: M0 = mandatory
+ demo loop; M1 = optional demo enhancement only after M0 passes; P1 = before/for supervised
+ pilot, not required for the hackathon; LATER = needs evidence and separate approval of scope.
+ All feature IDs, problem IDs and screen IDs in this document are canonical references.
+
+
+
+ 3. Exact problem statement and user benefit
+ SHIELD helps an authorized team collect suspected mining-dust observations around
+ roads/settlements, review location-specific evidence, decide where to inspect and document the
+ response. Connectivity may be intermittent, evidence may be uncertain, and residents need a
+ truthful way to know what happened to their report.
+
+
+  Problem ID                Specific failure in the current       Benefit the product must provide
+                            workflow
+
+
+  P01                       An observation is lost or delayed     Local durable capture with explicit later
+                            because internet is absent            sending.
+
+
+  P02                       A complaint lacks usable              Structured facts with quality/provenance
+                            location/time/evidence                and a safe fallback.
+
+
+  P03                       Reports are scattered and nobody      One scoped review queue with explainable
+                            knows which need review               ordering.
+
+
+  P04                       No named person owns the next field   Named task, due time and visible
+                            action                                disposition.
+
+
+  P05                       Work is marked done without           Recorded finding, action evidence and
+                            adequate review/history               independent closure decision.
+
+
+  P06                       Reporter has no feedback and          Private receipt and understandable case
+                            repeatedly follows up                 disposition.
+
+
+  P07                       Workers/residents face identity       Minimal personal data, restricted evidence
+                            exposure or retaliation risk          access and scoped roles.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                    04
+SHIELD / WEBSITE / APP / FEATURES                                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Problem ID                 Specific failure in the current            Benefit the product must provide
+                             workflow
+
+
+  P08                        Language, typing and device friction       Short field flow, reviewed Odia/English
+                             discourage reporting                       labels and clear recovery.
+
+
+  P09                        Photos/report counts are mistaken for      Separate observations, human findings and
+                             measured pollution                         optional model suggestions.
+
+
+  P10                        Retries and concurrent edits create        Stable IDs, replay-safe mutation, versions
+                             duplicates or overwrite work               and durable event history.
+
+
+
+ A feature without at least one P01-P10 link MUST NOT be added to this release. The app can
+ improve coordination; it cannot promise that the organization will act, that dust exposure will
+ fall, or that a photo establishes legal culpability.
+
+
+
+ 4. Roles and default navigation
+  Canonical role      Who this represents           Default route                  Navigation shown
+
+
+  reporter            Invited reporter or trusted   /app/report                    Report, My reports, Sync, Help.
+                      facilitator in demo/pilot
+
+
+  inspector           Authorized field officer      /app/tasks                     My tasks, Report, Sync, Help.
+
+
+  contractor          Assigned mitigation           /app/tasks                     My tasks, Sync, Help; Report
+                      worker/supervisor                                            only if policy permits.
+
+
+  reviewer            Case reviewer /               /console/review                Review queue; optional Map;
+                      operational supervisor                                       authorized Exports in pilot.
+
+
+  tenant_admin        Access/configuration          /console/access in pilot       Access and Settings; operational
+                      administrator                                                pages only with an additional
+                                                                                   operational role.
+
+
+
+ For M0, seed users with fixed distinct roles and site memberships. Seeded admin configuration
+ may be managed through reviewed setup commands; do not build a full admin product before
+ core flow works. In the demo, access is invited only: public self-registration and anonymous
+ intake are disabled. Do not ask 'Who are you?' on every login. The server resolves
+ role/membership. Multiple legitimate roles may show one workspace switcher after login;
+ switching UI never grants additional permissions. At /app, redirect a single-role user to the
+ correct default. A tenant admin is not automatically a closure reviewer or identity-export
+ operator. Community benefit still matters when intake is facilitated: the trusted person records
+ an observation with minimal personal data. Open public intake requires abuse controls,
+ operating ownership and privacy arrangements; it is a later pilot decision, not an unrequested
+ shortcut for the demo.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                         05
+SHIELD / WEBSITE / APP / FEATURES                                  BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 5. Exact route and screen registry
+ The notation :id below is a route parameter, not a literal colon in an actual URL. Local report
+ URLs use client_report_id so a receipt remains addressable before the server assigns canonical
+ IDs.
+
+
+  Screen ID / route      Surface               Scope                   Exact content
+
+
+  PUB-01 /               Public                M1                      Product purpose, honest
+                                                                       limitations, three-step workflow
+                                                                       explanation, Sign in, Help and
+                                                                       Privacy links.
+
+
+  PUB-02 /privacy        Public                M0                      What is collected, access
+                                                                       boundaries, local/server
+                                                                       distinction and demo-data
+                                                                       notice.
+
+
+  PUB-03 /help           Public/cached field   M0                      Safe capture, location/camera
+                                                                       denial, pending sync, expired
+                                                                       login and getting help.
+
+
+  AUTH-01 /login         Shared                M0                      Invited staff/reporter sign-in;
+                                                                       error feedback; no public
+                                                                       signup.
+
+
+  NAV-01 /app            Shared                M0                      Server-authorized workspace
+                                                                       resolution and safe redirect; no
+                                                                       dashboard.
+
+
+  FIELD-01               Field                 M0                      One staged form: capture
+  /app/report                                                          safely, confirm
+                                                                       location/category, save locally.
+
+
+  FIELD-02               Field                 M0                      Own local/received reports with
+  /app/reports                                                         separately labelled delivery and
+                                                                       case states.
+
+
+  FIELD-03 /app/repor    Field                 M0                      Own receipt, media state,
+  ts/:client_report_id                                                 allowed case disposition and
+                                                                       pending action.
+
+
+  SYNC-01 /app/sync      Field                 M0                      Pending local operations,
+                                                                       attachment state, retry, auth
+                                                                       and readiness.
+
+
+  TASK-01 /app/tasks     Field                 M0                      Assigned authorized tasks, due
+                                                                       grouping, freshness and
+                                                                       cached-work status.
+
+
+  TASK-02                Field                 M0                      Task detail and finding/action
+  /app/tasks/:task_id                                                  form chosen by server
+                                                                       task.kind.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                               06
+SHIELD / WEBSITE / APP / FEATURES                                           BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Screen ID / route     Surface                    Scope                        Exact content
+
+
+  REVIEW-01             Console                    M0                           Scoped list, filters, evidence
+  /console/review                                                               completeness, review band and
+                                                                                next action.
+
+
+  CASE-01 /console/c    Console                    M0                           Source evidence, location
+  ases/:case_id                                                                 quality, event history and
+                                                                                role/state-allowed action panels.
+
+
+  MAP-01                Console                    M1                           Report groups with time
+  /console/map                                                                  window, uncertainty and no AQI
+                                                                                colouring.
+
+
+  EXPORT-01             Console                    P1                           Authorized redacted CSV job
+  /console/exports                                                              creation/download/history.
+
+
+  ACCESS-01             Console                    P1                           Invites, roles, site membership
+  /console/access                                                               and revocation; audit.
+
+
+  SETTINGS-01           Console                    P1                           Approved categories/action
+  /console/settings                                                             types, site response settings
+                                                                                and versioned policy.
+
+
+
+ No /dashboard with invented KPI cards. If an existing scaffold already has /dashboard, redirect it
+ to the authorized default. No separate /ai-chat, /marketplace, /payments, /patients,
+ /attendance, /fleet or /sensors routes. Query parameters MAY select a permitted panel/filter;
+ they must not bypass case state or permission checks.
+
+
+
+ 6. Layout and exact feature placement
+ Mobile field shell: top row logo/product name and language, current site label if relevant, a
+ small persistent connectivity/pending indicator, main task area, bottom navigation with no more
+ than four items. Use text labels with icons. Place the primary action near the bottom of the
+ form, above navigation; do not float it over important fields. Desktop console shell: top bar
+ current site scope and account; left navigation Review queue then enabled Map/Exports; centre
+ main list/detail; evidence and action panel in the case view. Do not copy the field bottom
+ navigation into the desktop workspace.
+
+
+  Location              Show                       Why it belongs there         Do not show
+
+
+  FIELD-01 top          'Report dust' and 'Only    Establish one job and        Global pollution score or
+                        capture when safe'         avoid unsafe photography     promotional carousel.
+
+
+  FIELD-01 photo step   Camera, gallery, skip      Evidence helps, but safety   Mandatory face/number-plate
+                        unsafe/no photo            and access vary              capture.
+
+
+  FIELD-01 confirm      Location/landmark,         Make event usable            Health diagnosis, Aadhaar,
+  step                  category, time, optional   without long typing          company accusation dropdown.
+                        note
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                      07
+SHIELD / WEBSITE / APP / FEATURES                                                BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Location               Show                        Why it belongs there            Do not show
+
+
+  FIELD-03 first block   Local/server receipt and    Prevent false belief that       One ambiguous green 'success'
+                         photo status                authorities were notified       banner.
+
+
+  REVIEW-01 first        Needs-review queue          The reviewer needs the          Total users, revenue, report
+  content                                            next decision, not vanity       streaks.
+                                                     numbers
+
+
+  CASE-01 first          Source image and            Check facts before              AI score as the headline truth.
+  content                observation/location        reading model
+                         quality                     suggestions
+
+
+  CASE-01 action area    One next permitted action   Avoid unsupported state         Always-active Approve/Close
+                         plus supporting             jumps                           buttons.
+                         alternatives
+
+
+  TASK-02 first          Assigned job, landmark,     Let the field user act          Other teams' private
+  content                due time and instructions   without searching               complaints.
+
+
+  TASK-02 result area    Finding/action, time,       Record observed work            A universal 'Mark safe' button.
+                         evidence, short note        and exceptions
+
+
+
+ Use the existing SHIELD ink/teal palette and accessible typography from document 02. Required
+ fields have persistent labels. Colour never stands alone for status. The interface is optimized for
+ task completion and trustworthy follow-up; do not use addictive streaks, dark patterns or forced
+ engagement.
+
+
+
+ 7. Feature traceability and release manifest
+ Every row below has a detailed contract in sections 8-12. M0 is the whole required vertical slice,
+ not a promise that the team has already implemented it.
+
+
+  Feature ID             Problem link                Screen / primary                Phase
+                                                     location
+
+
+  FEAT-01 Invited        P07,P08                     AUTH-01, NAV-01                 M0
+  sign-in and role
+  routing
+
+
+  FEAT-02 Contextual     P02,P07,P08                 FIELD-01, PUB-03                M0
+  capture guidance
+
+
+  FEAT-03 Structured     P02,P08                     FIELD-01                        M0
+  report with safe
+  photo option
+
+
+  FEAT-04 Local          P01,P10                     FIELD-01, SYNC-01               M0
+  durable save and
+  explicit sync
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                             08
+SHIELD / WEBSITE / APP / FEATURES                                     BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Feature ID              Problem link       Screen / primary             Phase
+                                             location
+
+
+  FEAT-05 Own             P06,P09            FIELD-02, FIELD-03           M0
+  receipt and status
+
+
+  FEAT-06                 P01,P02,P08        FIELD-01, SYNC-01            M0
+  Denied-permission
+  and
+  interrupted-work
+  recovery
+
+
+  FEAT-07 Scoped          P03,P07            REVIEW-01                    M0
+  review queue
+
+
+  FEAT-08                 P02,P05,P09        CASE-01                      M0
+  Evidence-first case
+  detail
+
+
+  FEAT-09 Human           P02,P03,P09        CASE-01 review panel         M0
+  review and location
+  clarification
+
+
+  FEAT-10 Named           P04,P10            CASE-01 assignment           M0
+  inspection                                 panel
+  assignment
+
+
+  FEAT-11 Inspector       P01,P04,P05        TASK-01, TASK-02             M0
+  task list and finding
+
+
+  FEAT-12 Mitigation      P04,P05            CASE-01 task panel;          M0
+  task and proof                             TASK-02
+
+
+  FEAT-13                 P05,P06,P10        CASE-01 closure panel        M0
+  Independent
+  closure
+  review/reopen
+
+
+  FEAT-14 History,        P05,P07,P10        All protected screens;       M0
+  access and                                 CASE-01 timeline
+  concurrency
+  integrity
+
+
+  FEAT-15 Explainable     P03,P09            REVIEW-01, CASE-01           M1
+  rule priority                              reasons
+
+
+  FEAT-16 Candidate       P02,P03,P10        CASE-01 related              M1
+  report links                               observations
+
+
+  FEAT-17 Optional        P02,P03,P09        MAP-01                       M1
+  observation map
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                          09
+SHIELD / WEBSITE / APP / FEATURES                                         BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Feature ID            Problem link           Screen / primary               Phase
+                                               location
+
+
+  FEAT-18 Optional      P03,P09                CASE-01 secondary AI           M1
+  visual-cue                                   panel
+  suggestion
+
+
+  FEAT-19               P08                    Shared language control,       M0 English; P1 reviewed Odia
+  English/Odia                                 PUB-03
+  interface and field
+  assistance
+
+
+  FEAT-20 Private       P05,P07                EXPORT-01                      P1
+  exports
+
+
+  FEAT-21 Access and    P04,P07                ACCESS-01, SETTINGS-01         P1
+  approved
+  configuration
+
+
+  FEAT-22 Minimal       P08,P09                PUB-01                         M1
+  public explanation
+
+
+
+ FEAT-19 clarifies earlier planning: English core mechanics are required for demo; do not present
+ unreviewed machine-translated Odia as field-ready accessibility. Reviewed Odia labels MAY be
+ included in the demo when a fluent reviewer checks them; supervised community use requires
+ appropriate reviewed language support. M1 features MUST NOT delay M0 completion. If a coded
+ M1 component fails, the required loop must still work. P1 features stay out of hackathon
+ navigation unless implemented and explicitly demonstrated as additional scope. No feature
+ exists merely because a component template includes it.
+
+
+
+ 8. Field intake feature contracts
+ FEAT-01: Invited sign-in and role routing
+ Problem P07/P08. User all invited actors. Location AUTH-01 then NAV-01. Purpose: connect
+ actions to the right permitted person without forcing users to choose their authority. MUST show
+ identifier/password inputs for seeded demo accounts and one Sign in action. Use existing
+ secure session handling; GET /api/v1/session resolves identity/memberships. Public
+ self-registration is disabled. The exact credential-verification route was not defined in document
+ 03; section 16 defines the required explicit extension. On success route reporter to FIELD-01,
+ inspector/contractor to TASK-01, reviewer to REVIEW-01. A missing site membership shows a
+ blocking 'Access not configured' state with Help and sign-out, not an empty operational
+ dashboard. First login/enrollment needs connectivity. Offline users may access only previously
+ permitted cached work under policy; no simulated new server login. Acceptance: seeded
+ reviewer cannot become inspector/admin by changing a URL/body role. Expired login preserves
+ pending drafts and blocks unauthorized server mutation. MUST NOT implement Aadhaar, public
+ signup, social login or a role selector that grants access.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                   10
+SHIELD / WEBSITE / APP / FEATURES                                   BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ FEAT-02: Contextual capture guidance
+ Problem P02/P07/P08. User reporter/facilitator and field staff. Location two short lines near
+ FIELD-01 photo/location controls; full instructions in cached PUB-03. MUST explain that evidence
+ is optional if capturing is unsafe, location can use a landmark, and a saved offline report is not
+ received yet. Avoid a multi-slide onboarding tour before each report. A brief privacy notice links
+ to PUB-02; no compulsory name/phone field in the seeded/assisted demo flow. Acceptance:
+ camera/GPS denial does not block reporting with permitted alternatives; user can reach help
+ without losing draft. MUST NOT encourage entry into mine property, photographing drivers
+ closely, recording while driving or collecting medical symptoms.
+
+
+ FEAT-03: Structured report with safe photo option
+ Problem P02/P08. Location FIELD-01. User reporter or permitted staff. Three task stages on one
+ route: capture/skip -> confirm -> local receipt. Stages are form state, not separate products or
+ hidden mandatory signup steps. Fields: category enum dust_event/road_condition/other, default
+ dust_event; observed_at default now and editable; location GPS/pin or nonempty landmark;
+ accuracy/source shown when available; description optional, max 2,000 characters; source
+ photos optional, max three accepted JPEG/PNG files at configured limit. Server validates actual
+ bytes. GPS timeout exposes fallback instead of an indefinite spinner. On Save generate stable
+ client_report_id once, persist through FEAT-04, and open FIELD-03 using that ID. No internet
+ wait is required to acknowledge a successful local transaction. Server acceptance uses POST
+ /reports; photo upload uses report media reservation then upload/complete, separate from
+ source metadata. Acceptance: photo-less report plus landmark can be saved; missing location
+ AND blank landmark fails with an inline error; repeated save/retry does not create a second
+ logical report. MUST NOT request severity as if it were clinical risk, estimated PM2.5 or alleged
+ offender identity.
+
+
+ FEAT-04: Local durable save and explicit synchronization
+ Problem P01/P10. Location FIELD-01 save, shared pending label and SYNC-01. Users permitted
+ field roles. MUST persist draft, blob references and command in one IndexedDB transaction.
+ Show 'Saved on this device; not received yet' only after it completes. Show pending count and
+ per-item retry/auth state. Sync now explicitly processes the same operation IDs; reconnect
+ attempts are foreground-safe. Background sync is an enhancement only. Server receipt and
+ media readiness are separate. Once source metadata is accepted, show 'Report received; photo
+ still waiting' where applicable. A worker validation failure shows which photo needs replacement
+ without deleting the report. Newer case conflicts show current state and retain local intent.
+ Acceptance: save offline, close/reopen on the declared test phone, reconnect, retry three times:
+ one report/case survives, photo state remains honest. Simulate quota failure: no false saved
+ toast. MUST NOT promise survival after the user clears site data, loses the device or every
+ browser's background process is stopped.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        11
+SHIELD / WEBSITE / APP / FEATURES                                    BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ FEAT-05: Own receipts and case disposition
+ Problem P06/P09. Location FIELD-02 list and FIELD-03 detail. Reporter sees only own permitted
+ observations, including local-only ones. List row: short display ID, observed time, landmark,
+ delivery label, attachment label and case disposition if received. Detail top: local receipt
+ ID/client_report_id; received_at only if acknowledged; media readiness; last successful refresh;
+ next safe action. Case timeline uses resident-readable labels and a closure reason without
+ private staff contacts. Reporter receipt lookup maps own client_report_id to canonical
+ report/case IDs. Do not expose another reporter's record through a sequential receipt URL. A
+ public bearer-receipt endpoint is NOT included in M0. If a future public system uses secret
+ receipt tokens, define security/expiry separately. Acceptance: own local receipt opens offline;
+ received status never appears before server acknowledgment; another seeded reporter cannot
+ read it. 'Closed' means reviewed disposition, not 'air is safe'. A later renewed-observation action
+ must create a new report instead of rewriting old evidence.
+
+
+ FEAT-06: Permission denial and interrupted-work recovery
+ Problem P01/P02/P08. Location inline on FIELD-01; recovery list in SYNC-01. User field roles.
+ Camera denied -> gallery or no-photo path. GPS denied/inaccurate -> landmark/manual pin
+ with source/quality. Login expired -> preserve queue and sign in. Photo rejected -> retain
+ metadata and replace attachment through supported endpoint. Storage full -> explicit
+ cannot-save state, preserve entered text in current view where possible, allow photo removal
+ and retry. MUST autosave meaningful draft edits only when local storage actually succeeds. On
+ navigation away with unsaved changes or logout with queued items, explain the consequence;
+ do not silently expose one actor's drafts to the next actor on a shared device. Define clear
+ single-actor demo device scope; pilot shared-device recovery requires further policy.
+ Acceptance: each listed failure has a visible next action and no fake success. MUST NOT silently
+ discard failed records or automatically reassign their ownership to whichever user next logs in.
+
+
+
+ 9. Reviewer-console feature contracts
+ FEAT-07: Scoped review queue
+ Problem P03/P07. Location REVIEW-01; default reviewer destination. MUST load cases for the
+ server-authorized site scope, not every organization. Columns on desktop: display ID,
+ landmark/approximate location, observed/received age, delivery/evidence completeness,
+ review status, assignee/due state and next action. On narrow screens convert to readable
+ rows/cards; do not hide state behind hover. M0 ordering is needs-review first, then received
+ time/id with deterministic tie-breaking; do not fabricate priority scores if FEAT-15 is off. M0
+ filters: case state and received date; site switch only when the user has several memberships.
+ Load a bounded page, with loading/error/empty states. Selecting a row opens CASE-01. A
+ pending photo is visibly different from no photo and rejected photo. Acceptance: new synced
+ metadata appears once; unseen site cases do not appear; filters have real query behavior.
+ MUST NOT build a dashboard of users, revenue, health scores or total pollution estimates.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                         12
+SHIELD / WEBSITE / APP / FEATURES                                    BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ FEAT-08: Evidence-first case detail
+ Problem P02/P05/P09. Location CASE-01, central evidence area above optional AI panel. User
+ authorized reviewer and scoped staff where policy allows. MUST show original report metadata,
+ permitted photo/derivative, observed_at, received_at, location source/accuracy, landmark,
+ current case state/version, tasks and immutable timeline. Lazy-load original/high-resolution
+ media. Public URLs or public bucket listing are forbidden. Show capture/source uncertainty; an
+ image hash is not proof of location. Action panels depend on role and state: review, assignment,
+ create mitigation task, review closure or reopen. A panel is an operation on the same case, not
+ a separate duplicate case. AI suggestions, if enabled, remain secondary and explicitly
+ unavailable when processing fails. Acceptance: case still works with map/AI off; media failure
+ does not blank the whole page; stale data has refresh/conflict behavior. MUST NOT label a
+ model output 'pollution verified', 'safe' or a measured AQI.
+
+
+ FEAT-09: Human review and location clarification
+ Problem P02/P03/P09. Location CASE-01 review panel. Reviewer checks whether evidence is
+ relevant and whether the location is usable for inspection. M0 review fields: decision
+ accept_for_inspection or unsupported, visual relevance relevant/uncertain/not_relevant, review
+ note and expected_version. Location clarification in M0 is an explicit review note/instruction
+ with source uncertainty preserved; it does not silently rewrite the submitted coordinates. If the
+ location is inadequate, record that limitation and do not invent a precise point. A
+ needs_information decision is P1 unless an approved real reply/contact workflow exists. Do not
+ create an unreachable request-for-information state when nobody can answer it. Original source
+ facts remain unchanged. A future corrected-location record requires its own audited contract;
+ arbitrary map dragging MUST NOT modify source evidence. Acceptance: unsupported requires a
+ reason; accepted report can move to assignment; unknown/poor location remains visible and
+ cannot create a precise hotspot. Related-case linking is allowed only if FEAT-16 is enabled, not
+ as an unimplemented button in M0.
+
+
+ FEAT-10: Named inspection assignment
+ Problem P04/P10. Location CASE-01 assignment panel, after permitted review. User
+ reviewer/operational supervisor. Fields: assignee_id from active authorized inspectors, due_at,
+ task_kind='inspection', instructions and expected_version. Show selected case landmark and
+ uncertainty near instructions so the reviewer does not assign a precise-looking but unlocated
+ event. Use POST /cases/{id}/assign from document 03; server creates the task/event
+ transactionally. On success update the case and visible task owner; the same task appears in
+ inspector TASK-01 after refresh/sync. Due time is a plan, not a guarantee of site response.
+ Reassignment requires permission, current version and preserved history; detailed
+ reassignment UI may follow in P1 if not implemented through the supported command.
+ Acceptance: unrelated-site/inactive user is rejected; a stale-version request conflicts; repeated
+ submit with the same operation ID creates one task. MUST NOT assign every task to an AI
+ agent, dispatch vehicles or automatically operate dust-suppression hardware.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                           13
+SHIELD / WEBSITE / APP / FEATURES                                   BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 10. Inspection, mitigation and accountability
+ contracts
+ FEAT-11: Inspector tasks and findings
+ Problem P01/P04/P05. Location TASK-01 list and TASK-02 inspection view. Inspector sees
+ assigned, permitted tasks with last refreshed time. Cached tasks may be opened offline after
+ preparation. TASK-01 groups overdue/open then completed/submitted tasks without hiding
+ blocked work. TASK-02 shows task.kind, case link/facts, landmark, due time and instructions.
+ Inspection form fields: finding, visited_at, short note, ready/pending evidence references and
+ expected_version. Findings match document 03: visible_dust_observed,
+ not_observed_during_visit, unable_to_access, wrong_location or referred. Offline save creates a
+ pending command; the task is not server-submitted until accepted. No 'mark safe' option. Not
+ observed at visit time does not erase an earlier event. Unable to access requires a reason and
+ does not automatically approve closure. Acceptance: visit evidence survives declared offline
+ tests; worker cannot submit to another inspector's task; stale task state is reconciled. MUST
+ NOT include attendance, payroll, driver ranking, route optimization or continuous worker GPS
+ tracking.
+
+
+ FEAT-12: Mitigation task and action proof
+ Problem P04/P05. Exact split: reviewer creates an approved mitigation task in CASE-01 after
+ inspection; assigned contractor/inspector records proof in TASK-02 when task.kind='mitigation'.
+ Reuse task shell, not inspection finding fields. Create-task fields: assignee_id, action_type from
+ approved allowlist, due_at, instructions and expected_version for the case. Action-proof fields:
+ action_type, occurred_at, note, evidence_media_ids and expected_version for the task.
+ Illustrative action types: road_cleaning_recorded, suppression_activity_recorded,
+ monitoring_requested, referral_recorded. Site owner must approve actionable categories before
+ real use; the app does not choose water volumes or engineering controls autonomously. Action
+ evidence links to the same case with role-appropriate upload permissions. Section 16 explicitly
+ defines the missing create-mitigation-task route and generalizes media purpose; do not
+ repurpose an inspection submission as an undocumented workaround. After proof is accepted,
+ the actor requests closure review through the existing closure-request command. If proof is
+ required and media is still pending, keep the request blocked with the reason. A documented
+ exception can be sent for reviewer consideration; it cannot approve itself. Acceptance:
+ contractor receives only their permitted task facts; after-evidence appears in CASE-01; the case
+ stays unclosed until independent review. MUST NOT let a completion checkbox imply measured
+ pollution reduction.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        14
+SHIELD / WEBSITE / APP / FEATURES                                   BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ FEAT-13: Independent closure decision and reopen
+ Problem P05/P06/P10. Location CASE-01 closure panel; summary propagates to FIELD-03. User
+ authorized reviewer who did not submit the proof being approved. MUST show relevant
+ finding/action, visit/action times, proof readiness, exceptions and prior events. Decision fields:
+ approve or request_rework, reason and expected_version. Approve transitions the case to
+ closed with a specific disposition, not 'environment safe'. Rework returns it to the appropriate
+ pending task workflow with reason. Reopen creates a new event and preserves the earlier
+ closure. For an inspected non-mitigation disposition, such as referral or not-observed-at-visit,
+ closure still needs a truthful reason and reviewer decision. Do not demand a fictional
+ after-photo of mitigation that never happened. A blocked/inaccessible visit is not an automatic
+ closure. Acceptance: same actor cannot approve their own proof even if holding several roles;
+ stale decision is rejected; resident sees permitted outcome after refresh. MUST NOT enable bulk
+ closure, silent deletion of uncomfortable evidence or automatic AI approval.
+
+
+ FEAT-14: Timeline, access and concurrent-edit integrity
+ Problem P05/P07/P10. Location all protected routes; visible timeline in CASE-01. This is required
+ behavior, not a decorative audit page. MUST record accepted review, assignment, finding,
+ action, closure and reopen with actor, server time and relevant version. Verify scope on every
+ read/mutation/download/export; a hidden navigation item is not an authorization control.
+ Mutations use stable operation IDs and expected versions where relevant; conflicts preserve the
+ local user's unsent intent. Operational timeline excludes raw passwords, tokens and
+ unnecessary reporter contact. Separate privileged security logs from resident-readable events.
+ No generic 'edit history' action that rewrites old events. Demo uses distinct seeded actors so
+ closure separation can be demonstrated. Acceptance: wrong-tenant direct URL/API request fails;
+ duplicate retry does not duplicate logical records/events; two reviewers cannot silently
+ overwrite accepted decisions. MUST NOT call this a court-certified immutable evidence system
+ or blockchain.
+
+
+
+ 11. Optional enhancements tied to the problem
+ FEAT-15: Explainable rule-based priority
+ Problem P03/P09. M1. Location REVIEW-01 band/reasons and CASE-01 priority explanation. If
+ off, use the honest M0 queue order; do not leave dummy scores. Use the versioned heuristic
+ from documents 01/03: P=30V+25N+20R+15A+10C, with missing inputs as unknown
+ intervals/needs-review. Show why a case is prioritized, rule version and calculation time. This is
+ inspection order, not a probability of harm or a pollutant reading. Sensitive-place sources and
+ location quality must be known before a precise proximity term is shown. Acceptance: equal
+ inputs yield repeatable result; missing sensor data does not imply safety; reviewer override
+ keeps a reason and source score history. Do not invent a live data feed to populate the score for
+ judging.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        15
+SHIELD / WEBSITE / APP / FEATURES                                    BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ FEAT-16: Candidate related observations
+ Problem P02/P03/P10. M1. Location CASE-01 'Related observations'. Candidate query uses
+ authorized site, usable location, proposed 250m radius and 24h observation window.
+ Parameters are design hypotheses, not plume boundaries. Reviewer may link reports to a case
+ with reason. Retain every source report and its own receipt; do not auto-delete 'duplicates'. Cap
+ repeated contributions for priority logic without hiding evidence. Same image hash suggests
+ exact byte reuse, not fraud or an independent witness. Acceptance: no cross-tenant leakage, no
+ silent merging, no chain of nearby reports automatically declared one proven source. Use
+ existing review/link semantics; if the link behavior is not implemented, omit the panel.
+
+
+ FEAT-17: Observation map
+ Problem P02/P03/P09. M1. Location MAP-01 and optional small context view in CASE-01.
+ Reviewer-only, scoped by site/time. Map displays reported observation groups and location
+ uncertainty with a linked case list. Required legend: 'Reported observations; not a measured
+ pollution surface'. Filter window and last refresh remain visible. No red AQI heatmap inferred
+ from complaint count; no public pins on residents' homes. Acceptance: tile failure leaves the
+ queue and intake functional; no unlicensed offline bulk tile download; empty results say 'No
+ reports in this view', not 'No pollution'. A static demo fixture map must be labelled synthetic
+ rather than live.
+
+
+ FEAT-18: Optional visual-cue assistance
+ Problem P03/P09. M1 and default disabled. Location secondary collapsible panel inside CASE-01
+ only. There is no standalone AI chat page or AI-first home. Show accepted-image processing
+ state and versioned suggestion such as 'truck-like object present' only when an actual model
+ ran. Distinguish pending, unavailable, unassessable and completed. Human review remains
+ required and every core operation works without AI. A generic truck detector cannot establish
+ ore cargo, mine ownership or emission mass. Acceptance: missing model yields unavailable, not
+ a fake result; synthetic sample output is labelled an illustrative fixture if used for explanation;
+ no AQI, concentration, diagnosis, legal violation or auto-closure is emitted. Do not call a
+ language-model API merely to satisfy an 'AI' label.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                         16
+SHIELD / WEBSITE / APP / FEATURES                                   BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 12. Language, exports, governance and public
+ explanation
+ FEAT-19: Language and assisted-use support
+ Problem P08. M0 English; P1 reviewed Odia. Location shared language control and cached
+ PUB-03. Use stable translation keys rather than translating stored source evidence
+ automatically. MUST provide understandable English labels/errors in demo. Odia support
+ requires a fluent check of primary reporting, status, error and help strings plus
+ font/layout/offline checks before field claims. Remember preferred language locally. Permission
+ and sync messages are translated along with button labels; otherwise the user still cannot
+ recover. Acceptance: language change does not erase form input or resubmit a report.
+ Unknown translation falls back visibly to tested English rather than blank labels. Voice notes,
+ speech recognition and automatic translation of complaints are excluded from M0.
+
+
+ FEAT-20: Private evidence exports
+ Problem P05/P07. P1. Location EXPORT-01 and permitted case print/download action only after
+ real export support exists. Fields: authorized site, received date range, allowed case states and
+ format CSV initially. Export excludes reporter identity by default, includes limitations and
+ appropriate timestamps, and escapes spreadsheet formula-leading values. Job is private,
+ audited and expires; permissions are rechecked at generation/download. Acceptance: another
+ actor cannot download by changing export ID; pending/error states are honest; no raw public
+ storage URLs. A button returning static sample CSV is not a completed live export feature.
+
+
+ FEAT-21: Access and approved configuration
+ Problem P04/P07. P1. Location ACCESS-01 and SETTINGS-01. Tenant admin manages
+ invitations, role/site membership and revocation; site owner approves categories, action types
+ and response settings. M0 uses seeded configuration. P1 writes must be audited and versioned.
+ A revoked online identity cannot mutate new server data; already cached data on a
+ disconnected phone follows device policy and cannot be instantly recalled. Do not imply a
+ universal remote-wipe guarantee. Acceptance: site scope cannot be widened by a
+ caller-supplied role; category changes do not invalidate unsynced old-client input without a
+ compatibility path. Security admin cannot silently become proof approver.
+
+
+ FEAT-22: Minimal public explanation
+ Problem P08/P09. M1. Location PUB-01. Exact sections: one-sentence purpose, who uses it,
+ report -> review -> action workflow, limitations, Sign in, Help and Privacy. Use the SHIELD
+ identity from document 02. MUST NOT include fabricated partners, government
+ emblems/endorsement, accuracy percentages, live village health statistics, testimonials, pricing
+ checkout, a fake funding request form or claims that the product is production-certified. If a
+ contact channel is shown, it must be one the project actually operates. Acceptance: all links
+ work; the page does not block app access or require promotional onboarding. If M0 is
+ unfinished, skip this page and let / route to login/help rather than building a marketing website.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        17
+SHIELD / WEBSITE / APP / FEATURES                                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 13. Exact fields, statuses and vocabulary
+ Use canonical internal enums and separate human-readable labels. Do not store translated
+ labels as enum values. Do not create one universal status column for all processes.
+
+
+  Concept                      Canonical values / rule                   UI interpretation
+
+
+  Local delivery               draft, queued, sending, received,         Device operation state; received requires
+                               blocked                                   server acknowledgment.
+
+
+  Media lifecycle              reserved, uploading, quarantined,         Attachment delivery/validation, separate
+                               ready, rejected, expired                  from case progress.
+
+
+  Case lifecycle               received, under_review,                   Existing document 03 enum; disabled
+                               needs_information, assigned,              commands remain unavailable in M0.
+                               inspected, mitigation_pending,
+                               closure_review, closed, unsupported,
+                               duplicate_linked
+
+
+  Task kind                    inspection, mitigation                    Chooses TASK-02 form; never inferred from
+                                                                         user's job title alone.
+
+
+  Finding                      visible_dust_observed,                    Time-bound human observation, not legal
+                               not_observed_during_visit,                concentration classification.
+                               unable_to_access, wrong_location,
+                               referred
+
+
+  AI state                     disabled, pending, completed,             Optional analysis; none is a case closure
+                               unassessable, unavailable                 decision.
+
+
+
+ Do not add a generic server task-status enum without mapping the existing
+ assigned/in_progress/submitted/accepted/blocked/rework semantics from document 03. Case
+ state and task state need not be identical. Field navigation may show 'Submitted' for a task
+ while its case is still awaiting independent closure review.
+
+
+  UI context                   Required wording / meaning                Forbidden shortcut
+
+
+  Local transaction complete   'Saved on this device. Not received       'Sent successfully'.
+                               yet.'
+
+
+  Metadata received, photo     'Report received. Photo still waiting.'   'Evidence verified'.
+  pending
+
+
+  Case closed                  'Closed - [reviewed disposition]'         'Air is safe'.
+
+
+  No cases in current filter   'No reports match these filters.'         'No pollution in this area'.
+
+
+  Bad/unknown GPS              'Approximate/unknown location.            A fabricated zero-error point.
+                               Landmark needed.'
+
+
+  AI unavailable               'AI suggestion unavailable. Review        A generated zero-risk score.
+                               evidence manually.'
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                           18
+SHIELD / WEBSITE / APP / FEATURES                                       BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Required source facts: client_report_id, site_id, category, observed_at, either usable coordinates
+ or landmark, location_source, optional accuracy_m, optional description, schema_version and
+ privacy_notice_version. received_at, actor identity and case IDs are server assigned; the
+ browser must not forge them. Server validates coordinates/time and access regardless of UI
+ validation. Display IDs such as SH-014 may be short labels; they are not the secret
+ authorization token or the primary database key. Receipt/detail access remains bound to the
+ authenticated actor and scope.
+
+
+
+ 14. Permissions and visible actions
+  Action             Reporter       Inspector         Contractor        Reviewer          Admin only
+
+
+  Create source      Own            If permitted      If explicitly     If operational    No operational
+  report                                              permitted         policy            entitlement by
+                                                                                          default.
+
+
+  Read source        Own only       Assigned/scope    Assigned task     Authorized site   Only with
+  reports                           d facts           facts                               explicit
+                                                                                          operational
+                                                                                          grant.
+
+
+  Review / assign    No             No                No                Authorized site   Not from admin
+                                                                                          status alone.
+
+
+  Record             No             Assigned          No                Only if           No automatic
+  inspection                        inspection task                     separately        grant.
+                                                                        assigned
+
+
+  Record             No             Assigned          Assigned          Only if           No automatic
+  mitigation proof                  mitigation task   mitigation task   separately        grant.
+                                                                        assigned
+
+
+  Approve own        No             No                No                No, even with     No.
+  proof                                                                 multiple roles
+
+
+  Approve            No             No                No                Authorized        Only with
+  another actor's                                                       reviewer          reviewer role.
+  proof
+
+
+  Export             No             No                No                Explicit export   Separate grant,
+                                                                        grant in pilot    not blanket
+                                                                                          identity access.
+
+
+  Manage             No             No                No                No                Yes in pilot.
+  memberships
+
+
+
+ UI action visibility MUST follow server-confirmed permissions/state. Server must enforce
+ independently. Do not send all cases to the browser and filter them locally. Do not expose
+ reporter identity in task instructions, photo URLs, API responses or CSV by default. Where a role
+ lacks an action, do not show a teasing locked button with an upgrade offer. Show only relevant
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                 19
+SHIELD / WEBSITE / APP / FEATURES                                                 BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ permitted work. An unauthorized direct URL returns a clear access-denied/not-found state
+ without leaking private details.
+
+
+
+ 15. Required empty, offline, blocked and error
+ states
+  Screen               Loading/empty                 Offline behavior                 Error/blocked recovery
+
+
+  AUTH-01              Sign-in in progress; no       No first-ever                    Keep draft cache intact; show
+                       double submit                 enrollment/login                 sign-in failure without role
+                                                                                      escalation.
+
+
+  FIELD-01             Form available once           Local capture/save;              Missing location, camera denial,
+                       prepared                      site/config freshness            quota failure have inline
+                                                     shown                            alternatives.
+
+
+  FIELD-02/03          Own reports or 'No reports    Show local records and           Sync/re-authenticate; never
+                       yet'                          cached received status           fabricate a server receipt.
+                                                     with timestamp
+
+
+  SYNC-01              Pending count, oldest         Queue readable; Sync             Per-item failure/retry; auth
+                       queued age, last success      now explains missing             pauses until sign-in.
+                                                     network
+
+
+  TASK-01/02           Own task list or 'No          Cached task facts and            Stale version/revoked task stops
+                       assigned tasks'               pending result capture           automatic upload; retain local
+                                                                                      evidence safely.
+
+
+  REVIEW-01            Skeleton then scoped          Cached read-only view if         Reconnect before authoritative
+                       list/empty filter             policy allows; label stale       mutations.
+
+
+  CASE-01              Evidence panels load          Read-only cached facts;          Photo/model failure does not
+                       independently                 no offline final approval        blank case; conflict reload and
+                                                                                      deliberate resolution.
+
+
+  MAP-01               Map loading; list available   No undocumented offline          Tile failure falls back to
+                                                     tile archive                     list/landmark.
+
+
+  EXPORT-01            Job pending/ready/failed      Cannot generate a new            Retry authorized job; expired
+                                                     live export offline              URL gets a new authorized
+                                                                                      download.
+
+
+
+ M0 console mutations are online only. This deliberate restriction prevents a beginner
+ implementation from pretending that offline conflicting reviewer decisions are final. Field
+ capture/results can queue offline and are validated when synced. Installing the PWA does not
+ change this policy. No optimistic 'closed' state before server acceptance. Optimistic local UI is
+ allowed for draft/save progress when labelled local. Critical cross-user decisions wait for
+ committed response.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                              20
+SHIELD / WEBSITE / APP / FEATURES                                        BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 16. Backend mapping and explicit contract
+ extensions
+ All existing business endpoints use /api/v1 and document 03 semantics. This document does
+ not replace authorization, idempotency, expected_version or private media checks. Use the
+ existing queue/state-machine behavior from document 04, with bounded refresh as the
+ simplest correct demo synchronization.
+
+
+  Screen / operation        Existing API use                       Data / result
+
+
+  Login resolution          GET /session                           Authoritative actor, memberships and
+                                                                   expiry.
+
+
+  Prepared field app        GET /bootstrap?site_id=                Versioned form/site/config and permitted
+                                                                   task snapshot.
+
+
+  Send source report        POST /reports                          Canonical report_id, case_id, received_at,
+                                                                   version.
+
+
+  Source photo              POST /reports/{id}/media then upload   Independent media state, no fake model
+                            and POST /media/{id}/complete          completion.
+
+
+  Case queue/detail         GET /cases; GET /cases/{id}            Scoped case data and current version.
+
+
+  Review/assignment         POST /cases/{id}/review; POST          Guarded case transition/event/task.
+                            /cases/{id}/assign
+
+
+  Own task list             GET /tasks?mine=true                   Authorized assigned work.
+
+
+  Finding / action          POST /tasks/{id}/inspections; POST     Typed finding/action and ready evidence
+                            /tasks/{id}/actions                    references.
+
+
+  Closure / reopen          POST /cases/{id}/closure-requests;     Guarded independent decision and event.
+                            closure-decision; reopen
+
+
+  Optional map              GET /hotspots?bbox=&since=             Scoped observation groups, not AQI.
+
+
+  Pilot exports             POST /exports; GET /exports/{id}       Private job and authorized expiry-bound
+                                                                   download.
+
+
+
+ The following are explicit additions to fill interface gaps; do not present them as already
+ implemented. They must be included in API schemas/tests before the corresponding UI is called
+ complete.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                      21
+SHIELD / WEBSITE / APP / FEATURES                                          BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Extension E01: credential verification
+ M0 POST /api/v1/session/login. Request fields identifier:string and password:string. Validate
+ against invited seeded accounts with established password hashing; no public registration.
+ Success sets the secure HttpOnly session cookie and returns a safe actor summary; GET
+ /session remains the authoritative membership lookup. Invalid credentials return a generic 401;
+ rate limiting and CSRF/Origin policy follow the chosen session design. No tokens/passwords in
+ browser persistent storage or logs. Logout uses the existing route.
+
+
+ Extension E02: own report lookup
+ M0 GET /api/v1/reports?mine=true&client_report_id=:uuid&cursor=:cursor. Both filters after
+ mine are optional; default bounded page. Server derives actor and returns only own source
+ observations, permitted case disposition, attachment state, canonical IDs and client_report_id.
+ A caller-supplied owner_id MUST NOT widen access. This supports FIELD-02 and mapping
+ FIELD-03 from a local receipt. Existing GET /reports/{id} remains a canonical-ID read with the
+ same access checks.
+
+
+ Extension E03: task detail
+ M0 GET /api/v1/tasks/{task_id}. Return task id/kind/status/version, site, due time, approved
+ instructions, permitted assignee and minimal case/report facts. Include case_id, case_version
+ and primary_report_id needed for allowed result/media/closure operations. Do not return
+ private reporter contact or unrelated site cases. Unauthorized users cannot infer the task's
+ private contents by changing task_id.
+
+
+ Extension E04: create mitigation task
+ M0 POST /api/v1/cases/{case_id}/mitigation-tasks. Reviewer-only, current authorized site, case
+ in an eligible inspected state. Idempotency-Key required. Request:
+
+ CONTRACT EXAMPLE / JSON
+
+  {
+      "expected_version": 4,
+      "assignee_id": "<active-authorized-uuid>",
+      "action_type": "road_cleaning_recorded",
+      "due_at": "2026-12-12T10:00:00Z",
+      "instructions": "Record the approved action when safely completed"
+  }
+
+
+ The expected_version is the CASE version. Server validates action allowlist and assignee,
+ atomically creates one task with kind='mitigation', records event, moves eligible case to
+ mitigation_pending and increments version. Return case_id, case_version, task_id, task_version
+ and task kind. Replay returns the same logical task; stale or ineligible case returns 409. Do not
+ reuse an inspection task as a mitigation task.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                               22
+SHIELD / WEBSITE / APP / FEATURES                                        BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ Extension E05: inspection/action media purpose
+ M0 extends existing POST /reports/{report_id}/media reservation, not a separate app bucket.
+ Accepted purpose values: source, inspection_evidence, action_evidence. The latter two require
+ task_id matching an authorized task and the report's case/site. Task kind must match purpose;
+ only permitted assignee/staff can upload. A reporter cannot attach arbitrary action proof to
+ another person's case. Task-specific media uploads are authorized against task/case scope,
+ even though source report has another owner. Private quarantine/validation/read rules remain
+ unchanged. A proof form references ready media IDs; pending/rejected media are visibly
+ blocked or follow an explicitly reviewed exception, never silently treated as ready.
+
+
+ Extension E06: result versions and sequential proof submission
+ M0 inspection/action command responses include the committed record ID, task_version and
+ case_version when affected. This makes the next command's expected_version unambiguous.
+ /inspections and /actions use TASK expected_version; /assign, /mitigation-tasks and closure
+ commands use CASE expected_version. ' Submit proof for review' can orchestrate two existing
+ commands: save action result, then closure-request using the returned/current case version.
+ Use separate stable operation IDs. If action succeeds but closure-request fails, show 'Action
+ recorded; review request pending' and retry only the remaining step. Do not post the same
+ action as a new record to recover a lost closure response. P1 administration/configuration,
+ replies to needs_information and corrected geolocation need separately specified audited APIs
+ before enabling those UIs. They are not unbounded permission to invent arbitrary PATCH
+ endpoints. All mutation input fields should reject unknown privileged fields rather than silently
+ accepting caller-supplied authority.
+
+
+
+ 17. Exact acceptance journeys
+ These are end-to-end product tests, not isolated component snapshots. Use fictional/consented
+ demo data and distinct role accounts. A screenshot does not prove local durability or
+ authorization.
+
+
+  Test ID                   Given / action                         Required result
+
+
+  AC-01 Offline source      Prepared invited reporter, airplane    One local receipt/draft survives declared
+                            mode, photo or no-photo plus           device test; no server-received claim.
+                            landmark, save then reopen
+
+
+  AC-02 Reconnect replay    Reconnect and send same command        Same report/case IDs; no duplicated initial
+                            three times, including lost-response   case/event.
+                            retry
+
+
+  AC-03 Partial media       Metadata accepted while photo          Own receipt and reviewer show pending
+                            transfer is interrupted                attachment, report remains usable.
+
+
+  AC-04 Scoped review       Reviewer opens queue and direct URL    Own scope visible; wrong scope denied by
+                            for unauthorized site                  server.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                     23
+SHIELD / WEBSITE / APP / FEATURES                                                 BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Test ID                        Given / action                             Required result
+
+
+  AC-05 Assignment               Reviewer reviews then assigns named        One task appears in inspector's own list;
+                                 authorized inspector with due time         current case/event updated.
+
+
+  AC-06 Finding                  Inspector opens assigned task offline,     Pending intent becomes one accepted
+                                 saves visit result, then reconnects        finding; no fabricated safe-air label.
+
+
+  AC-07 Mitigation               Reviewer creates mitigation task;          Correct task kind, ready evidence,
+                                 assigned actor uploads proof and           closure_review pending.
+                                 requests review
+
+
+  AC-08 Closure                  Proof author tries approval; separate      Self-approval denied; separate approved
+  independence                   reviewer then decides                      decision recorded and visible to reporter.
+
+
+  AC-09 Stale edit               Two reviewers submit mutations from        One accepted; other gets conflict and
+                                 same version                               cannot silently overwrite.
+
+
+  AC-10 Permission/quotas        Deny camera/GPS or simulate local          Safe fallback or honest cannot-save state;
+                                 storage failure                            no lost-data success message.
+
+
+  AC-11 Optional AI/map off      Disable both                               AC-01 through AC-09 still complete through
+                                                                            list/landmark/manual review.
+
+
+  AC-12 No real sponsor          Only synthetic demo environment            Clear demo labels; no claim that
+                                 exists                                     government or mine teams are already
+                                                                            responding.
+
+
+
+ M0 release is complete only when AC-01 to AC-12 applicable paths pass on the declared
+ environment. A pilot additionally needs real operating ownership, device/security evaluation,
+ reviewed language support and governance from prior documents. Passing a small demo test
+ does not establish universal reliability.
+
+
+
+ 18. Native app decision and reassessment
+ gates
+ Answer: build the app experience as a mobile PWA now; do not create a separate native
+ application for this hackathon. This is a scope recommendation for this team, not a claim that
+ PWAs always replace native apps.
+
+
+  Option                  Benefit                       Cost / limitation              SHIELD decision
+
+
+  Responsive website      Simplest operational          Does not meet                  Insufficient as the complete
+  only, no durable        desktop UI                    disconnected                   product.
+  field layer                                           field-capture need by
+                                                        itself
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                               24
+SHIELD / WEBSITE / APP / FEATURES                                                  BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Option                 Benefit                       Cost / limitation               SHIELD decision
+
+
+  Responsive product     Shared code/data,             Browser                         Recommended current
+  + installable field    browser launch, testable      storage/background              implementation.
+  PWA                    local queue                   behavior and device
+                                                       security need validation
+
+
+  Android native /       Can offer platform-specific   Separate development,           Evaluate after observed field
+  managed field client   storage/device workflows      native permissions,             failures/requirements.
+                         when engineered               distribution, updates and
+                                                       tests
+
+
+  PWA inside a thin      May help a distribution       Packaging alone does not        No automatic upgrade path
+  store wrapper          requirement                   fix storage/sync                claim.
+                                                       correctness or security
+
+
+  Separate iOS app       Useful if a real user group   Additional platform work        Defer.
+                         requires it                   with unproven need
+
+
+
+ Reconsider Android when a funded pilot demonstrates one or more unmet requirements:
+ repeated unacceptable local-storage loss on target devices; managed-device/hardware-backed
+ credential needs; robust approved peripheral integration; or a verified long-running field
+ workflow the PWA cannot reliably support. Measure the problem before choosing the
+ replacement. Native operating systems also impose background/security constraints; native is
+ not an unlimited offline guarantee. If native is later built, retain API contracts, source report IDs,
+ case lifecycle and one database. Native client gets the same field features, not a new approval
+ system or duplicate backend. Desktop review remains the console unless validated user work
+ requires otherwise.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                             25
+SHIELD / WEBSITE / APP / FEATURES                                           BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 19. Features explicitly rejected and why
+  Do not add                    Why it does not solve the scoped       Reconsider only if
+                                problem
+
+
+  Generic AI chatbot            Does not capture evidence, assign      A specific approved help task has
+                                work or validate action                measurable value and safe data handling.
+
+
+  AQI/PM2.5 from photos         A visual image does not provide a      Separate instrument-calibrated research
+                                validated concentration measurement    and external validation.
+
+
+  ERP attendance/payroll/inv    Unrelated to dust evidence-to-action   A separate product scope is agreed.
+  entory                        loop
+
+
+  Public accusation/social      Exposes people and unverified          Independent governance and clear
+  feed                          allegations; adds moderation burden    public-interest use case.
+
+
+  Blockchain provenance         Does not establish photo truth or      A defined external evidentiary requirement
+                                replace access/operations              justifies it.
+
+
+  Drone/live CCTV               New capture infrastructure, privacy    Field access, funded equipment and
+  integration                   and data-quality burden                validated requirements exist.
+
+
+  Live sensor network           Needs verified devices, calibration,   Real permitted sensor data and a clear
+  dashboard                     units and maintenance                  action workflow exist.
+
+
+  Automatic                     Safety/operational control is beyond   Authorized engineered integration and
+  sprinklers/vehicle dispatch   decision support                       separate risk review.
+
+
+  Gamified reporting/streaks    Can encourage spam and unsafe          No current reason; keep excluded.
+                                capture
+
+
+  Payment checkout and          Not needed to demonstrate field        A validated buyer/payment workflow
+  subscriptions                 coordination                           exists.
+
+
+  Voice/speech/translation      Adds data/privacy/model work before    Actual usability research shows a need and
+  models                        basic form reliability                 tested solution.
+
+
+  Unlimited marketing pages     Consumes deadline without improving    M0 is complete and a specific audience
+                                a case outcome                         needs the information.
+
+
+
+
+ 20. Build order and scope cuts for the team
+ Build by dependency, not by making every navigation item first. One feature slice is finished
+ when UI, server behavior, state/error handling and its acceptance journey work together.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                       26
+SHIELD / WEBSITE / APP / FEATURES                                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Order                        Implement                               Proof before proceeding
+
+
+  1                            Seed identities/site; E01 login; role   Users land in allowed workspace and
+                               routing; static help/privacy            wrong scope is denied.
+
+
+  2                            FIELD-01 + local store + FIELD-03       Offline save/reopen and truthful
+                               local receipt                           cannot-save state.
+
+
+  3                            Idempotent report send + E02 own        Lost response/retry creates one report;
+                               lookup + media stages + SYNC-01         pending photo shown.
+
+
+  4                            REVIEW-01 + CASE-01 + review +          Reviewer-to-inspector handoff works with
+                               assign + E03 task detail                named ownership.
+
+
+  5                            TASK-02 inspection + E04 mitigation     Result reaches correct case, not an
+                               task + E05/E06 proof flow               unrelated task.
+
+
+  6                            Independent closure/reopen +            Different actors complete loop;
+                               reporter disposition + history          self-approval/stale writes fail.
+
+
+  7                            Full acceptance replay and readable     Required journeys pass; no hidden dead
+                               phone/desktop UI                        buttons.
+
+
+  8                            Only then M1                            M0 still works when each optional feature
+                               priority/map/linking/AI/public page     is disabled.
+
+
+
+ If behind, remove optional AI first, then map, related observations, custom priority and public
+ marketing. Do not remove private scope checks, honest receipts, local persistence or reviewed
+ closure to keep a flashy page. Use the 4-11 December learning/build plan from document 04
+ subject to actual event rules. Do not interpret this feature document as permission to violate
+ prebuild or AI-assistance eligibility rules. No codebase was delivered or tested as an application
+ in this document-creation task.
+
+
+
+ 21. Copy-ready instruction for an AI coding
+ agent
+ The following is a build instruction to use when implementation is authorized. It is not a claim
+ that the current document task has built the application.
+
+ CONTRACT EXAMPLE / TEXT
+
+  PROJECT: SHIELD
+  GOAL: Offline-capable suspected mining-dust observation -> human review
+  -> named inspection -> recorded action proof -> independent closure.
+
+  BUILD ONE React + TypeScript responsive frontend with two role-based
+  workspaces: /app/* field PWA and /console/* reviewer console.
+  Use one existing FastAPI backend, PostgreSQL/PostGIS and private media.
+  Do not create separate Android/iOS projects or separate app/web databases.
+
+  IMPLEMENT M0 features and exact routes from this feature specification.
+  Use document 03 for existing APIs and this document's E01-E06 for gaps.
+  Use document 04 for idempotency, versions, durable jobs and sync ordering.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                        27
+SHIELD / WEBSITE / APP / FEATURES                                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+  Use document 02 for visual tokens and accessible component behavior.
+
+  Invited seeded accounts only. Server resolves roles/site membership.
+  No public signup, anonymous intake or caller-selected authority in M0.
+  Field report saves locally with stable IDs before any network receipt.
+  Maintain separate delivery, media, task and case state.
+  Photo is optional for safe source reporting; location or landmark required.
+  Only server commit permits 'received'; only reviewed disposition permits
+  'closed'. Never infer AQI, PM concentration, legal guilt or health diagnosis.
+
+  Reviewer's next action depends on server state, role and version.
+  Inspector and mitigation worker use TASK-02 with different task.kind forms.
+  Creating mitigation work is E04; uploading result evidence uses E05.
+  An actor cannot approve their own proof, even if they have multiple roles.
+
+  M1 flags default false: priority rules, related observations, map,
+  visual-cue AI and the optional public landing page.
+  P1 admin, exports, public intake and information-reply workflows are
+  out of M0. Do not show unfinished navigation/cards/buttons for them.
+  No fabricated live data, dashboards, testimonials or AI results.
+  Synthetic fixtures must be visibly marked and isolated from pilot data.
+
+  For every implemented feature provide: relevant problem/feature ID,
+  exact screen, real action/data binding, permissions, loading/empty/error/
+  offline states, and evidence for its acceptance journey.
+  Use bounded refresh if correct incremental sync is not ready.
+  Do not call browser background sync a universal guarantee.
+
+  Before declaring complete run AC-01 through AC-12 where specified.
+  Resolve actual specification conflicts explicitly; do not invent an
+  unrelated feature. Finish M0 before asking to expand the release.
+
+
+ When handing this to an AI coding tool, include the Markdown companion as the primary
+ feature reference alongside the other SHIELD documents. A PDF is convenient for review;
+ structured text is easier to inspect and cross-reference. Do not ask the agent to 'make a
+ premium mining app' without the specific release manifest.
+
+
+
+ 22. Machine-readable release contract
+ The compact manifest below locks the product/surface/scope decisions. It summarizes the
+ detailed rules rather than replacing authorization, validation or API contracts. Each feature ID
+ resolves to its detailed contract above.
+
+ CONTRACT EXAMPLE / JSON
+
+  {
+      "project": "SHIELD",
+      "spec_version": "features-1.0",
+      "release": "hackathon-M0",
+      "product_goal": "dust_observation_to_reviewed_action",
+      "frontend": "one_responsive_react_typescript_pwa",
+      "workspaces": {
+         "field": "/app/*",
+         "review": "/console/*"
+      },
+      "backend": "shared_fastapi",
+      "database": "shared_postgresql_postgis",
+      "native_android": false,
+      "native_ios": false,
+      "public_signup": false,
+      "anonymous_intake": false,
+      "console_mutations_offline": false,
+      "source_photo_required": false,
+      "location_or_landmark_required": true,
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                    28
+SHIELD / WEBSITE / APP / FEATURES                                              BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+      "server_owns_authorization": true,
+      "proof_author_may_approve_own_closure": false,
+      "core_requires_ai": false,
+      "default_language": "en",
+      "odia_field_readiness_requires_human_review": true,
+      "optional_flags_default": {
+         "priority_rules": false,
+         "related_observations": false,
+         "observation_map": false,
+         "visual_cue_ai": false,
+         "public_landing": false
+      },
+      "required_features": [
+         "FEAT-01", "FEAT-02", "FEAT-03", "FEAT-04",
+         "FEAT-05", "FEAT-06", "FEAT-07", "FEAT-08",
+         "FEAT-09", "FEAT-10", "FEAT-11", "FEAT-12",
+         "FEAT-13", "FEAT-14", "FEAT-19:english"
+      ],
+      "optional_after_required": [
+         "FEAT-15", "FEAT-16", "FEAT-17", "FEAT-18", "FEAT-22"
+      ],
+      "pilot_features": ["FEAT-19:reviewed_odia", "FEAT-20", "FEAT-21"],
+      "api_extensions_required": ["E01", "E02", "E03", "E04", "E05", "E06"],
+      "acceptance_suite": "AC-01..AC-12",
+      "forbidden_outputs": [
+         "photo_derived_aqi", "photo_derived_pm_concentration",
+         "automated_legal_violation", "medical_diagnosis",
+         "automatic_closure", "unlabelled_fake_live_data"
+      ]
+  }
+
+
+ Do not reinterpret 'optional_after_required' as a requirement to implement every optional
+ feature. Do not infer that a role present in a seeded account has all other roles. No hidden
+ default enables public intake or exposes a public case map.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                   29
+SHIELD / WEBSITE / APP / FEATURES                                               BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ 23. Ambiguity resolution and product
+ questions already answered
+  Potential confusion                   Binding interpretation
+
+
+  'Website' versus 'app'                Two experiences in one responsive product; installable field PWA, not two
+                                        independent products.
+
+
+  Who first uses the reporting flow?    Invited seeded actors for demo; trusted facilitated intake for a later
+                                        supervised pilot.
+
+
+  Can a random visitor report without   No in M0. That requires a separate approved public-intake design.
+  login?
+
+
+  Where is the main dashboard?          Reviewer starts at /console/review, field user at report/tasks; no generic KPI
+                                        dashboard.
+
+
+  Does every photo need AI?             No. AI is optional, secondary and default off.
+
+
+  Is a photo mandatory?                 No for source reporting when unsafe/unavailable; result proof follows the
+                                        relevant review policy.
+
+
+  Can a landmark replace GPS?           Yes; retain uncertainty and do not pretend it is a precise coordinate.
+
+
+  Does offline mean no internet ever    No. First preparation and server sync need connectivity; cached local work
+  needed?                               is bounded.
+
+
+  Can reviewer close offline?           No in M0. Server-approved state/version is required.
+
+
+  Does a contractor close their         Can submit proof/request review; independent reviewer decides closure.
+  task/case?
+
+
+  Is map essential?                     No. Queue/list and landmarks preserve the required workflow.
+
+
+  Is Odia already field-ready?          No automatic claim; reviewed strings, fonts and recovery flows are a pilot
+                                        requirement.
+
+
+  What if more information is needed?   M0 records limitation; a real reply workflow is P1, not a dead request button.
+
+
+  What is the phone app store           None for this release; PWA installation is the supported app experience on
+  deliverable?                          tested platforms.
+
+
+  Is this an environment measurement    It organizes suspected observations and response evidence; measurement
+  system?                               needs actual suitable instruments/data.
+
+
+  Can the AI coding tool add useful     Not silently. Every proposed addition needs a problem link, screen, phase
+  extras?                               and acceptance condition.
+
+
+
+ Remaining operational decisions are genuinely external: actual event eligibility rules, pilot
+ sponsor/response owner, approved site/landmark dataset, tested target phones and language
+ review. The coding agent must not fabricate them. Demo fixtures can cover mechanics and
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                                           30
+SHIELD / WEBSITE / APP / FEATURES                                  BUILD SPECIFICATION • 04 DEC 2026
+
+
+
+
+ must stay labelled as such.
+
+
+
+ Reference and evidence register
+ This document is a SHIELD-specific product specification, not new field research. Existing local
+ project references: 01_SHIELD_Product_PRD.pdf; 02_SHIELD_Brand_and_UX.pdf;
+ 03_SHIELD_Technical_Blueprint.pdf; 04_SHIELD_System_Design_Backend_DSA.pdf. Their scope,
+ claims and reliability boundaries informed this contract. Feature choices and phase assignments
+ are recommendations for this team/deadline, not measured user preferences.
+
+ [W1] MDN. Making PWAs installable. Browser/platform installation flows and manifest
+ requirements. Platform documentation.
+
+ [W2] MDN. Background Synchronization API. Availability and execution limitations. Platform API
+ documentation.
+
+ [W3] MDN. Storage quotas and eviction criteria. Browser storage persistence/eviction limits.
+ Platform documentation.
+
+ Checked 4 December 2026. No claim of store approval, device certification, deployed software,
+ government endorsement, security certification or measured field reliability is made. This
+ specification is intended to prevent scope drift and ambiguous implementation.
+
+
+
+
+TEAM SAMMARTH | HACKATHON + PILOT PLANNING                                                        31
+

@@ -1,0 +1,53 @@
+# SHIELD M0
+
+A working local synthetic demonstration: React/TypeScript PWA, FastAPI, real PostgreSQL/PostGIS, private local media and a separately operated PostgreSQL-backed worker. One responsive frontend serves field `/app/*` and reviewer `/console/*` workspaces.
+
+Product: http://127.0.0.1:4180 · Planning: http://127.0.0.1:4173/planning/
+
+## Run
+
+Prerequisites: Docker/Compose, Python 3.12 and Node 24. From this workspace:
+
+```bash
+python3 scripts/init_env.py
+set -a
+source .runtime/env
+set +a
+docker compose -f infra/compose.yaml --profile app build api
+docker compose -f infra/compose.yaml --profile app up -d --no-build --wait
+python3 scripts/serve_planning.py
+```
+
+The migration job applies versioned migrations and seeds isolated invited accounts. Local credentials are generated into `.runtime/demo-accounts.json`, readable by the workspace owner. Use `reporter@shield.demo`, `reviewer@shield.demo`, `inspector@shield.demo`, and `contractor@shield.demo` with the generated password from that file. Additional accounts test wrong-site/tenant, unconfigured and admin-only boundaries. Do not publish these demo accounts. Runtime secrets, credentials, backups and media are excluded from source and from the planning HTTP server.
+
+The current workspace is already running in Compose. `docker compose -f infra/compose.yaml --profile app stop` stops it without deleting data. The database uses a named volume; private media uses `.runtime/media`. Do not remove either while evidence must be retained. `scripts/run-local.sh` is the alternative host-process development mode; stop Compose API/worker before using the same port in that mode.
+
+## Demonstrate the loop
+
+1. Sign in as reporter, prepare for field, capture or skip photo, add location/landmark, and save offline. It is explicitly local-only. Reopen to inspect the receipt; reconnect and Sync now.
+2. Reviewer opens the authorized queue/case, records review and assigns an inspector with due time. Queue pages and filters bind real server data.
+3. Inspector saves a visit result, including offline intent if required, then syncs.
+4. Reviewer creates a distinct approved mitigation task. Contractor submits evidence/result and a separate review request. An interrupted review-request retry does not resubmit the accepted result.
+5. Independent reviewer checks proof/exception and closes or requests rework. Reopen preserves the earlier closure. Reporter refreshes the permitted disposition.
+
+All sites and seeded fixtures are fictional. Source photos are optional. Reports guide inspection, not AQI, legal findings or health outcomes. Optional priority, links, map, AI and marketing remain off; exports, reviewed Odia and configuration/admin UI remain pilot work.
+
+## Checks and evidence
+
+```bash
+set -a
+source .runtime/env
+set +a
+.venv/bin/python -m pytest backend/tests -q
+npm exec --prefix frontend playwright test -- --config frontend/playwright.config.ts
+.venv/bin/python scripts/restore_check.py
+python3 planning/tests/test_plan.py
+```
+
+For a new host, create `.venv` and install `backend/requirements.lock`; run `npm ci --prefix frontend` and `npm exec --prefix frontend playwright install chromium` for browser QA. The runtime image itself needs no Playwright browser. Read `docs/M0_TEST_REPORT.md` for verification scope and manual release gates. The physical Android matrix, actual hackathon eligibility rules and five-member execution/rehearsal cannot be signed off by desktop automation.
+
+API schemas: `/openapi.json`. Local plain HTTP is restricted to loopback; external hosting requires HTTPS and an explicit deployment/privacy/security review. This is not a production release.
+
+Planning status is stored in `planning/implementation-progress.json`, with evidence per criterion. It refreshes every ten seconds after the updated planning page is loaded. Existing browser self-reported checks remain separate. Build the canonical planning data with `python3 planning/build_plan.py`; this does not erase implementation evidence.
+
+E01/E02 implementation details, transaction/lock rules and acceptance procedure: [E01/E02 contract](docs/E01_E02_CONTRACT.md). Automated verification is complete in the declared desktop environment; five-member setup and named physical Android acceptance remain separate manual criteria.

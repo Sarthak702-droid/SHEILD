@@ -1,0 +1,1393 @@
+FIELD EVIDENCE / ACCOUNTABLE RESPONSE
+
+
+
+
+SHIELD
+API, database & AI blueprint
+Architecture, relational schema, contracts, offline synchronization, security and
+AI provenance.
+
+
+
+
+DOCUMENT 03 OF 03 / VERSION 1.0
+
+Prepared for Sarthak Tripathy and team Sammarth
+3 December 2026 | Hackathon: 12-13 December 2026
+
+
+
+ARCHITECTURE
+Modular monolith with a durable Python worker and private evidence storage.
+
+CONTRACTS
+Retry-safe mutations, explicit media state, scoped authorization and reviewed closure.
+
+RELEASE GATES
+Demo, controlled pilot and production readiness are separate milestones.
+
+
+
+Evidence-led desk research. Proposed targets are labelled. No field validation, live deployment or production
+certification is claimed.
+Contents
+
+1. Architecture decision                                3
+
+2. System architecture and trust boundaries             3
+
+3. Logical data model and ER diagram                    4
+
+4. Data conventions and constraints                     7
+
+5. Representative SQL foundation                        7
+
+6. Core API conventions                                 9
+
+7. Endpoint catalogue                                  11
+
+8. Detailed request / response contracts               12
+
+8A. Case and task transition contract                  16
+
+9. Offline data and synchronization design             17
+
+10. Data flow diagrams                                 18
+
+11. Spatial grouping and priority implementation       20
+
+12. AI module: actual role and boundaries              21
+
+13. AI processing DFD and orchestration                21
+
+14. AI ER model and evaluation data                    23
+
+15. Durable worker and orchestration contracts         25
+
+16. Authentication and authorization model             25
+
+17. Privacy, legal readiness and evidence governance   26
+
+18. Threats, misuse and failure handling               27
+
+19. Deployment, observability and release gates        28
+
+20. Cost controls and scaling triggers                 29
+
+21. Developer MCP configuration and skills             30
+
+22. Build handoff and definition of readiness          30
+
+Sources and implementation references                  30
+
+Reference register                                     31
+1. Architecture decision
+The largest technical failure risk is a false success acknowledgment: an app says a report was
+sent when the server has only received metadata, or a retry creates duplicates. The
+architecture must make storage ownership, state transitions and retry behavior explicit before
+adding AI. Recommended software model: a modular monolith with a separate asynchronous
+worker process, one transactional relational database and private object storage. Development
+process: incremental vertical slices, short integration loops and a staged rollout. Do not confuse
+the software architecture with the delivery methodology. Modules: identity/access, intake,
+evidence, case review, task/action, spatial context, priority, audit and exports. API owns
+user-facing transactions. Worker owns media validation, derivatives, model inference and
+export generation. Keep one repository and shared Python domain types. A job queue stored in
+PostgreSQL is enough initially; no Kafka, Kubernetes, vector database or multi-agent runtime.
+Core implementation: React/TypeScript PWA + service worker + IndexedDB/Dexie;
+Python/FastAPI [S21]; PostgreSQL/PostGIS; private S3-compatible storage. Go API plus Python
+worker is a future alternative, not a second simultaneous backend. Rust is reserved for a
+demonstrated future native bottleneck.
+
+
+
+2. System architecture and trust boundaries
+System architecture
+
+
+The phone is an untrusted client. Its clock, claimed GPS and local author identity can be wrong.
+API authentication, tenant/site authorization, schema checks, upload ownership and transition
+rules remain server-side. Private object URLs are bearer capabilities and must be short lived.
+Worker credentials are scoped to necessary buckets and tables. External model vendors, if
+enabled, form an additional privacy boundary. Demo: one host runs API, worker and PostgreSQL
+in Docker Compose, with TLS reverse proxy. Use private local files only if explicitly labelled a
+demo constraint. Pilot: prefer off-host object storage and backups; separate DB/compute or
+managed DB where affordable. One VM remains a single point of failure and cannot justify
+high-availability marketing. A map provider is optional. No report submission depends on map
+tiles. MCP developer tools are outside the runtime boundary. The core system needs no LLM API,
+no runtime agent and no access to the team's coding credentials.
+
+
+
+3. Logical data model and ER diagram
+Core relational model
+
+
+Every tenant-owned relation includes tenant_id. References between tenant-owned records use
+composite foreign keys (tenant_id, id), or equivalent validated constraints, to prevent
+cross-tenant linking. UUID identifiers do not replace authorization. User roles can vary by site;
+never store one global role string and infer all access from it.
+
+
+ Relation                  Key fields                              Purpose / integrity
+
+
+ tenants                   id, name, created_at                    Organization boundary; not the same as a
+                                                                   mine site.
+
+
+ sites                     id, tenant_id, name, boundary, active   Site/corridor scope; boundary may be a
+                                                                   verified polygon.
+
+
+ users                     id, issuer, subject, display_name,      Identity link; unique issuer+subject for
+                           disabled_at                             OIDC.
+Relation            Key fields                                 Purpose / integrity
+
+
+memberships         id, tenant_id, site_id?, user_id, role,    Tenant-wide admin or site-specific
+                    active                                     permissions.
+
+
+devices             id, tenant_id, user_id, revoked_at,        Enrolled staff device; not an infallible
+                    last_seen_at                               hardware identity.
+
+
+reports             id, tenant_id, site_id, reporter_id?,      Immutable source report identity;
+                    client_report_id, observed_at,             corrections are auditable.
+                    received_at, location, accuracy_m,
+                    location_source, category, description,
+                    version
+
+
+reporter_contacts   report_id, tenant_id,                      Optional segregated contact; restricted
+                    encrypted_contact, consent_version         role and retention.
+
+
+media_assets        id, tenant_id, report_id, object_key,      Metadata for private originals / safe
+                    sha256, mime, size_bytes, state,           derivatives.
+                    derivative_key
+
+
+cases               id, tenant_id, site_id,                    Operational lifecycle independent of sync
+                    primary_report_id, status, version,        status.
+                    assignee_id?, created_at
+
+
+case_reports        tenant_id, case_id, report_id,             Preserves separate observations in one
+                    link_reason                                reviewed case.
+
+
+case_events         id, tenant_id, case_id, actor_id,          Append-only case timeline; no silent
+                    event_type, payload, occurred_at           closure rewrite.
+
+
+tasks               id, tenant_id, site_id, case_id,           Inspection or mitigation task and
+                    assignee_id, kind, status, due_at,         assignment history.
+                    version
+
+
+inspections         id, tenant_id, case_id, task_id,           Human observation; not regulatory
+                    observer_id, finding, visited_at, note     concentration proof.
+
+
+actions             id, tenant_id, case_id, task_id,           Recorded approved mitigation / referral.
+                    action_type, occurred_at, note
+
+
+evidence_links      id, tenant_id, media_id, inspection_id?,   Exactly one inspection/action parent;
+                    action_id?                                 report-origin media may be linked.
+
+
+sensitive_places    id, tenant_id, site_id, type, location,    School/clinic/settlement context with
+                    source, verified_at                        provenance.
+
+
+priority_scores     id, tenant_id, case_id, rule_version,      Versioned heuristic with unknown handling.
+                    inputs, lower_score, upper_score,
+                    display_score?, calculated_at
+
+
+report_links        tenant_id, report_a, report_b, reason,     Candidate duplicate/corroboration links; no
+                    reviewed_by?                               destructive merge.
+ Relation                  Key fields                              Purpose / integrity
+
+
+ jobs                      id, tenant_id, kind, aggregate_id,      Durable asynchronous work and retry
+                           status, attempts, available_at,         lease.
+                           locked_until, dedupe_key
+
+
+ sync_operations           tenant_id, device_id, operation_id,     Idempotent push replay; not an analytics
+                           payload_hash, response, expires_at      table.
+
+
+ change_log                sequence, tenant_id, site_id,           Scoped sync cursor, generated by server.
+                           entity_type, entity_id, version,
+                           tombstone
+
+
+ audit_events              id, tenant_id, actor_id, action,        Security-relevant access and mutation
+                           resource_type, resource_id,             trace.
+                           request_id, created_at
+
+
+ export_jobs               id, tenant_id, requested_by, filters,   Scoped asynchronous exports and
+                           state, object_key, expires_at           download audit.
+
+
+
+Not required in the first demo: reporter_contacts with real personal data, sensor ingestion,
+continuous device tracking, broad public map and sophisticated model training tables.
+Model-related relations are specified separately below for the pilot.
+
+
+
+4. Data conventions and constraints
+All server times use timestamptz in UTC; API renders RFC3339. observed_at is device/user
+supplied and received_at is server assigned. Store timezone offset for display if needed; flag
+observations in the future rather than treating the device clock as authoritative. Location is
+geography(Point,4326); input coordinate order is longitude, latitude. accuracy_m is nonnegative
+or unknown, not zero by default. Category values: dust_event, road_condition, other. Location
+source: device_gps, manual_pin, landmark. Manual pin and EXIF are provenance, not proof of
+presence. Case status values match the PRD. Media state is independent: reserved, uploading,
+quarantined, ready, rejected, expired. Client sync state never becomes a server case status.
+Index reports(location) USING GIST; sites(boundary) USING GIST if geometry is used;
+cases(tenant_id, site_id, status, created_at); tasks(tenant_id, assignee_id, status, due_at);
+jobs(status, available_at) with pending-only index. Paginate by stable received_at+id or cursor,
+not unbounded OFFSET for growing tables. Keep original media under tenant/report-scoped
+random object keys; never use client filenames as paths. A cryptographic hash shows whether
+bytes changed after ingestion; it does not prove when/where an image was captured.
+Derivatives strip unnecessary EXIF and redact faces/plates before broader display when
+required. Retain originals only for justified evidence access with audited viewing.
+
+
+
+5. Representative SQL foundation
+This DDL shows the critical integrity pattern and core tables, not a complete migration bundle
+for every relation in the dictionary. Expand remaining tables through reviewed migrations;
+never claim this document alone is a deployed backend.
+CONTRACT EXAMPLE / SQL
+
+ CREATE EXTENSION IF NOT EXISTS postgis;
+ CREATE TABLE tenants (
+    id uuid PRIMARY KEY, name text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+ );
+ CREATE TABLE sites (
+    id uuid PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES tenants(id),
+    name text NOT NULL, active boolean NOT NULL DEFAULT true,
+    UNIQUE (tenant_id, id)
+ );
+ CREATE TABLE reports (
+    id uuid PRIMARY KEY, tenant_id uuid NOT NULL,
+    site_id uuid NOT NULL, reporter_id uuid,
+    client_report_id uuid NOT NULL,
+    category text NOT NULL CHECK
+      (category IN ('dust_event','road_condition','other')),
+    description text NOT NULL DEFAULT '',
+    observed_at timestamptz NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now(),
+    location geography(Point,4326), accuracy_m real,
+    location_source text NOT NULL CHECK
+      (location_source IN ('device_gps','manual_pin','landmark')),
+    landmark_text text,
+    version integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    UNIQUE (tenant_id, id),
+    UNIQUE (tenant_id, client_report_id),
+    CHECK (accuracy_m IS NULL OR accuracy_m >= 0),
+    CHECK (location IS NOT NULL OR
+      length(trim(coalesce(landmark_text,''))) > 0),
+    FOREIGN KEY (tenant_id, site_id) REFERENCES sites(tenant_id,id)
+ );
+ CREATE INDEX reports_geo ON reports USING gist(location);
+ CREATE TABLE cases (
+    id uuid PRIMARY KEY, tenant_id uuid NOT NULL,
+    site_id uuid NOT NULL, primary_report_id uuid NOT NULL,
+    status text NOT NULL DEFAULT 'received' CHECK (status IN
+      ('received','under_review','needs_information','assigned',
+       'inspected','mitigation_pending','closure_review','closed',
+       'unsupported','duplicate_linked')),
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id,id),
+    FOREIGN KEY (tenant_id,site_id) REFERENCES sites(tenant_id,id),
+    FOREIGN KEY (tenant_id,primary_report_id)
+      REFERENCES reports(tenant_id,id)
+ );
+ CREATE TABLE media_assets (
+    id uuid PRIMARY KEY, tenant_id uuid NOT NULL,
+    report_id uuid NOT NULL, object_key text NOT NULL UNIQUE,
+    sha256 text, size_bytes bigint, mime text,
+    state text NOT NULL DEFAULT 'reserved' CHECK (state IN
+      ('reserved','uploading','quarantined','ready','rejected','expired')),
+    UNIQUE (tenant_id,id),
+    CHECK (size_bytes IS NULL OR size_bytes >= 0),
+    FOREIGN KEY (tenant_id,report_id) REFERENCES reports(tenant_id,id)
+ );
+ CREATE TABLE case_events (
+    id uuid PRIMARY KEY, tenant_id uuid NOT NULL,
+    case_id uuid NOT NULL, actor_id uuid NOT NULL,
+    event_type text NOT NULL, payload jsonb NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id,case_id) REFERENCES cases(tenant_id,id)
+ );
+
+
+For authorization defense in depth, enable row-level security on tenant data. Set tenant context
+from the verified server session inside each database transaction, never from arbitrary request
+JSON. Use transaction-local settings so pooled connections do not leak tenant context. The app
+database role must not own tables or have BYPASSRLS. Review FORCE ROW LEVEL SECURITY
+for owner behavior and migration/admin roles. RLS does not replace site-level and
+resource-level API checks [S17].
+
+CONTRACT EXAMPLE / SQL
+
+ ALTER TABLE reports ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE reports FORCE ROW LEVEL SECURITY;
+ CREATE POLICY tenant_reports ON reports
+ USING (tenant_id =
+   nullif(current_setting('app.tenant_id', true),'')::uuid)
+ WITH CHECK (tenant_id =
+   nullif(current_setting('app.tenant_id', true),'')::uuid);
+ -- Execute after authenticated tenant resolution, inside BEGIN:
+ SELECT set_config('app.tenant_id', :verified_tenant_id, true);
+
+
+Use separate least-privilege roles for migrations and application traffic. Make case_events
+append-only with application grants excluding UPDATE/DELETE, and audit administrative
+interventions. DB admins can still alter data; append-only permissions are not a claim of an
+immutable blockchain or court-certified evidence chain.
+
+
+
+6. Core API conventions
+Base path /api/v1. HTTPS only outside local development. JSON UTF-8, snake_case, UUID IDs.
+Tenant and user are derived from session; site_id must be validated against membership. Do
+not let callers switch authorization by changing a tenant_id body field. Authentication: web
+same-origin secure HttpOnly SameSite cookie, CSRF protection on mutations and Origin
+validation. Pilot can use OIDC login through an established provider. No long-lived bearer token
+in localStorage. Staff device enrollment and offline grants are a separate local-access policy, not
+an alternative to server authorization. Responses: item responses use data; lists use data array
+and next_cursor. Mutations expose resulting version and request_id. Dates are RFC3339 strings.
+General error uses application/problem+json with type, title, status, code, detail, request_id and
+optional field_errors. Do not echo secrets, exact private contacts or raw database exceptions.
+
+
+ Code                         Meaning                                Client behavior
+
+
+ 400                          Invalid cursor or request structure    Explain and preserve input.
+
+
+ 401                          Login expired / invalid                Preserve queue; reauthenticate.
+
+
+ 403                          Authenticated but forbidden            Stop automatic retry; show recovery path.
+
+
+ 404                          Missing or not visible resource        Do not reveal other tenants' IDs.
+
+
+ 409                          Stale version or idempotency payload   Show server state; user resolves relevant
+                              mismatch                               conflict.
+
+
+ 413                          Upload size exceeded                   Offer replacement/compression, preserve
+                                                                     report.
+
+
+ 415                          Unsupported media                      Replace file; do not discard metadata.
+ Code                     Meaning                           Client behavior
+
+
+ 422                      Semantic validation failure       Inline correction; preserve local draft.
+
+
+ 429                      Rate limit                        Retry-After with jitter; no busy loop.
+
+
+ 503                      Transient infrastructure issue    Exponential retry and visible pending state.
+
+
+
+Idempotency-Key required for report creation and lifecycle mutations. Scope key to tenant,
+authenticated actor/device and route. Same key+same canonical payload returns original
+result; same key+different payload returns 409. Keep mutation replay records at least 30 days
+for pilot; client_report_id uniqueness is permanent for reports. Do not store presigned URLs in
+durable replay responses; generate fresh upload URLs through the upload reservation endpoint.
+State mutation uses expected_version in body or If-Match; choose one canonical convention.
+This blueprint uses expected_version. All case mutation transactions lock/check version,
+validate role/state, write event, increment version and enqueue change log atomically.
+7. Endpoint catalogue
+Method / path               Access                           Contract / key outcome
+
+
+GET /health/live            Infrastructure                   Process liveness only; no secrets.
+
+
+GET /health/ready           Restricted infrastructure        Database and essential dependencies;
+                                                             worker backlog separately monitored.
+
+
+GET /session                Signed-in actor                  User, memberships, active site scopes and
+                                                             expiry.
+
+
+POST /session/logout        Signed-in actor                  Revoke online session; local unsynced
+                                                             recovery policy enforced.
+
+
+GET /bootstrap?site_id=     Site member                      Form schema version, categories, task
+                                                             snapshot, policy version and config expiry.
+
+
+POST /devices               Signed-in staff                  Enroll installation; returns device_id and
+                                                             approved offline policy metadata.
+
+
+DELETE /devices/{id}        Owner/admin                      Revoke device; disconnected copies expire
+                                                             by local policy, not instant remote wipe.
+
+
+POST /reports               Reporter/facilitator             Create source report and initial case
+                                                             transactionally; 201.
+
+
+GET /reports/{id}           Own or site-scoped staff         Source metadata, allowed media states
+                                                             and receipt.
+
+
+POST /reports/{id}/media    Report owner / permitted staff   Reserve media and return short-lived
+                                                             upload instruction; 201.
+
+
+POST /media/{id}/complete   Same upload owner                Verify upload object, schedule validation;
+                                                             202, not 'ready'.
+
+
+GET /media/{id}/download    Scoped staff/owner               Audited short-lived URL to permitted
+                                                             original or derivative.
+
+
+GET /cases                  Reviewer/site staff              Filters, pagination, no confidential reporter
+                                                             contact default.
+
+
+GET /cases/{id}             Scoped site staff                Case, version, events, links, task, scores
+                                                             and analysis.
+
+
+POST /cases/{id}/review     Reviewer                         Accept relevance / needs info /
+                                                             unsupported / duplicate candidate; event.
+
+
+POST /cases/{id}/assign     Reviewer/supervisor              Named assignee+due time; creates task
+                                                             and assignment event.
+
+
+GET /tasks?mine=true        Inspector/contractor             Own authorized tasks; cursor pagination.
+ Method / path                Access                                 Contract / key outcome
+
+
+ POST                         Assigned inspector                     Record visit finding and observation time;
+ /tasks/{id}/inspections                                             201.
+
+
+ POST /tasks/{id}/actions     Assigned mitigation user               Record approved action and evidence
+                                                                     links; 201.
+
+
+ POST /cases/{id}/closure-r   Assigned actor                         Propose closure with evidence; reviewer
+ equests                                                             decision still needed.
+
+
+ POST /cases/{id}/closure-d   Reviewer                               Approve / request rework; separation of
+ ecision                                                             duties check.
+
+
+ POST /cases/{id}/reopen      Reviewer                               Reason required; event history retained.
+
+
+ GET                          Scoped site staff                      GeoJSON report-group features, freshness
+ /hotspots?bbox=&since=                                              and coverage disclaimer.
+
+
+ POST /sync/push              Enrolled staff / authorized reporter   Ordered per-entity operation processing,
+                                                                     per-operation result.
+
+
+ GET                          Signed-in scoped device                Authorized changes and tombstones,
+ /sync/pull?cursor=&limit=                                           opaque cursor.
+
+
+ POST /exports                Export-authorized reviewer             Whitelisted filters and redaction policy; 202
+                                                                     export job.
+
+
+ GET /exports/{id}            Original requester / authorized role   State and short-lived download when
+                                                                     ready.
+
+
+ GET /audit?resource_id=      Auditor/admin with scope               Access/mutation events; paginated and
+                                                                     logged.
+
+
+
+No public AI inference endpoint is necessary. The worker reads a committed inference job and
+writes structured results; internal health endpoints can be isolated. Fine-grained membership
+administration can be configured manually for the demo and implemented behind admin-only
+routes before pilot.
+
+
+
+8. Detailed request / response contracts
+8.1 Create a report
+CONTRACT EXAMPLE / JSON
+
+ POST /api/v1/reports
+ Idempotency-Key: <uuid>
+ {
+   "client_report_id": "<uuid>",
+   "device_id": "<enrolled-uuid>",
+   "site_id": "<authorized-uuid>",
+   "category": "dust_event",
+   "observed_at": "2026-12-12T04:30:00Z",
+     "location": {
+        "longitude": 85.38, "latitude": 22.10,
+        "accuracy_m": 35, "source": "device_gps"
+     },
+     "landmark_text": "Demonstration road - synthetic example",
+     "description": "Visible dust during vehicle movement",
+     "schema_version": 1,
+     "privacy_notice_version": "pilot-1"
+ }
+
+
+Validation: observed_at parseable; latitude -90..90 and longitude -180..180; location accuracy
+null or >=0; description <=2,000 characters; category allowlist; site scope verified. Permit
+absent coordinates only with a nonempty landmark; flag for location review and exclude from
+geospatial grouping until resolved. Device future times >10 minutes create a time-quality
+warning; do not silently rewrite the observation time. Reject grossly invalid timestamps with a
+correction path.
+
+CONTRACT EXAMPLE / JSON
+
+ 201 Created
+ {
+   "data": {
+      "report_id": "<uuid>", "case_id": "<uuid>",
+      "received_at": "2026-12-12T04:35:00Z",
+      "version": 1, "case_status": "received",
+      "media_status": "none_registered"
+   },
+   "request_id": "<trace-id>"
+ }
+
+
+The transaction creates report, initial case, initial event, change log and optional priority job. It
+does not require an image to accept a report. Replays return the same IDs. Never return 'AI
+verified' here.
+
+
+8.2 Reserve, upload and finalize media
+CONTRACT EXAMPLE / JSON
+
+ POST /api/v1/reports/{report_id}/media
+ Idempotency-Key: <uuid>
+ {
+   "client_media_id": "<uuid>",
+   "mime": "image/jpeg", "size_bytes": 420000,
+   "sha256": "<64-lowercase-hex>", "purpose": "source"
+ }
+
+
+Server returns media_id, upload_url, required_headers and expires_at. Design limit: <=5MB per
+file, <=3 images per source report, JPEG/PNG initially; limits configurable. Browser should target
+approximately 1,600px longest edge and 300-600KB derivatives, without claiming every file
+reaches that size. Preserve original only under the approved policy. Upload goes directly to
+private quarantine storage. Complete request supplies observed uploaded size/checksum where
+available. Server checks object existence/ownership/size and computes or verifies checksum
+through trusted processing; do not trust an arbitrary client checksum or ETag as a universal
+SHA256. Return 202 while queued. Worker validates actual bytes, MIME, decode limits,
+dimensions and malicious payload risk [S22], then marks ready or rejected. AI runs only on
+accepted derivatives. A failed image must not erase the case. Orphan reserved uploads expire
+after 24h; incomplete quarantine objects are swept after 72h unless investigation hold applies.
+Replayed media reservations use client_media_id uniqueness; a new presigned URL can be
+issued after expiry without a new logical asset.
+
+
+8.3 Review and assignment
+CONTRACT EXAMPLE / JSON
+
+ POST /api/v1/cases/{id}/review
+ {
+   "expected_version": 1,
+   "decision": "accept_for_inspection",
+   "visual_relevance": "relevant",
+   "note": "Illustrative finding; human inspection pending"
+ }
+ POST /api/v1/cases/{id}/assign
+ {
+   "expected_version": 2,
+   "assignee_id": "<authorized-inspector-uuid>",
+   "due_at": "2026-12-12T10:00:00Z",
+   "task_kind": "inspection",
+   "instructions": "Inspect from a safe permitted location"
+ }
+
+
+Valid review decisions: accept_for_inspection, needs_information, unsupported, link_duplicate.
+link_duplicate also requires linked_case_id and a reason; both cases remain discoverable in the
+authorized audit trail. Assignment checks active site membership and task-kind permission.
+Return 200 with case.version and task.id. Stale version returns 409 with current_version and a
+safe current-state summary.
+
+
+8.4 Inspection, action and closure
+CONTRACT EXAMPLE / JSON
+
+ POST /api/v1/tasks/{id}/inspections
+ {
+   "expected_version": 1,
+   "finding": "visible_dust_observed",
+   "visited_at": "2026-12-12T07:15:00Z",
+   "note": "Observed safely from public location",
+   "evidence_media_ids": ["<ready-media-uuid>"]
+ }
+ POST /api/v1/tasks/{id}/actions
+ {
+   "expected_version": 2,
+   "action_type": "road_cleaning_recorded",
+   "occurred_at": "2026-12-12T08:10:00Z",
+   "note": "Recorded action, not a concentration measurement",
+   "evidence_media_ids": ["<ready-media-uuid>"]
+ }
+ POST /api/v1/cases/{id}/closure-requests
+ {
+   "expected_version": 5, "outcome": "action_recorded",
+   "note": "Request supervisor evidence review",
+   "evidence_media_ids": ["<ready-media-uuid>"],
+   "exception_reason": null
+ }
+ POST /api/v1/cases/{id}/closure-decision
+ {
+   "expected_version": 6,
+   "decision": "approve", "reason": "Action evidence reviewed"
+ }
+
+
+Only approved action types are accepted. Findings: visible_dust_observed,
+not_observed_during_visit, unable_to_access, wrong_location, referred. Exactly who can close is
+controlled by policy; a worker cannot approve their own mitigation evidence. An exception to
+required media needs a recorded reason and review. Offline clients may save closure intent
+locally, but the server validates actual current state and authority at sync time.
+
+
+8.5 Export and hotspot contracts
+CONTRACT EXAMPLE / JSON
+
+ POST /api/v1/exports
+ {
+   "format": "csv",
+   "filters": {
+      "site_id": "<uuid>",
+      "received_from": "2026-12-01T00:00:00Z",
+      "received_to": "2026-12-14T00:00:00Z",
+      "statuses": ["closed", "closure_review"]
+   },
+   "include_reporter_contact": false
+ }
+
+
+CSV export escapes formula-leading cells and excludes identity by default. PDF summary can
+follow after core CSV. The export job rechecks requester permissions at generation and
+download time. URL expires, export access is audited, and a revocation blocks new downloads.
+Hotspot response uses GeoJSON FeatureCollection with feature properties: group_id,
+report_count, independent_reporter_count_bucket, time_window, review_state, priority_band,
+last_received_at and approximate_location. Exact private home coordinates must not be
+exposed in public/aggregate views. Include metadata label 'Reported observations; not a
+measured pollution surface'. No interpolated AQI raster is generated from complaint counts.
+8A. Case and task transition contract
+ From                 Command / actor             To                   Guard
+
+
+ received             Start review / reviewer     under_review         Scope and current version
+                                                                       match.
+
+
+ under_review         Request information /       needs_information    Reason and requested
+                      reviewer                                         clarification recorded.
+
+
+ needs_information    Add clarification /         under_review         Preserve original and record
+                      reviewer                                         new evidence/event.
+
+
+ under_review         Assign / reviewer           assigned             Relevant evidence decision and
+                                                                       permitted inspector.
+
+
+ assigned             Record visit / assigned     inspected            Finding plus visit time; ready
+                      inspector                                        media if claimed.
+
+
+ inspected            Request mitigation /        mitigation_pending   Approved action type, new
+                      reviewer                                         named mitigation task.
+
+
+ inspected            Propose non-mitigation      closure_review       Reason such as not observed /
+                      disposition / inspector                          referral; not 'safe air'.
+
+
+ mitigation_pending   Submit action proof /       closure_review       Required evidence ready or
+                      assigned actor                                   explicit exception.
+
+
+ closure_review       Approve / independent       closed               Cannot approve own proof;
+                      reviewer                                         disposition and evidence
+                                                                       reviewed.
+
+
+ closure_review       Request rework / reviewer   mitigation_pending   Reason and a new/reopened
+                                                                       task.
+
+
+ under_review         Unsupported or duplicate    unsupported or       Reason; duplicate target in
+                      link / reviewer             duplicate_linked     same authorized scope.
+
+
+ closed /             Reopen / reviewer           under_review         Reason and preserved history.
+ unsupported /
+ duplicate_linked
+
+
+
+Task states: assigned -> in_progress -> submitted -> accepted; reviewer may request rework or
+mark blocked with reason. Case and task updates share a transaction where coupled. Inspection
+and mitigation are distinct task kinds; section 8 examples use placeholder IDs and must
+reference the appropriate task, not reuse an inspection task as a mitigation task. Reassignment
+retains history and invalidates stale offline mutation intent. Unsupported transitions return 409
+with a machine-readable reason.
+9. Offline data and synchronization design
+Local IndexedDB stores: drafts, draft_media blobs, outbox operations, report_receipts,
+cached_tasks, cached_config and sync_metadata. Use schema migrations, quotas and
+transaction boundaries. Do not cache reporter contacts or original high-resolution media
+unnecessarily. A cached shell is not equivalent to a durable report queue. Save transaction
+writes draft, required blob references and outbox item together. Generate stable
+client_report_id and operation_id once at creation. A UI success toast appears only after the
+local transaction resolves. If quota fails, do not show success. Do not enqueue a second report
+when a user presses retry. Client protocol: upload report metadata -> receive canonical
+report/case IDs -> reserve media -> upload file -> finalize media -> poll/pull validation status.
+Media can be incomplete while the case is under initial review; queue must expose this. Case
+updates that require media must wait until that media is ready or have an explicit approved
+exception.
+
+
+ Failure                               Server/client response
+
+
+ Network fails before metadata         Retry with same client_report_id and idempotency key.
+ response
+
+
+ Server commits but response is lost   Replay returns committed IDs; no duplicate.
+
+
+ File upload URL expires               Reserve fresh upload instruction for same media ID.
+
+
+ Upload completes but complete call    Retry complete idempotently; verify existing object.
+ lost
+
+
+ App closes mid-upload                 Blob remains local; resume/retry in foreground; do not assume background
+                                       support.
+
+
+ New task version exists               409; preserve local observation and ask user to reconcile action intent.
+
+
+ Account/device revoked                Stop sync; preserve encrypted/controlled local record for approved
+                                       recovery, not automatic reassignment.
+
+
+ Client is too old                     426 or version-specific error; preserve drafts and provide
+                                       migration/recovery path.
+
+
+ Browser data cleared/device lost      Unsynced data may be irrecoverable; never promise recovery absent
+                                       backup.
+
+
+
+Retry design: exponential backoff with jitter, e.g. 2s, 5s, 15s, 60s, then capped 5min while open.
+Pause on 401/403; obey Retry-After. One in-flight mutation per aggregate maintains order.
+Metadata can precede large media so low bandwidth does not block receipt.
+
+CONTRACT EXAMPLE / JSON
+
+ POST /api/v1/sync/push
+ {
+   "device_id": "<uuid>",
+   "operations": [{
+     "operation_id": "<uuid>",
+       "type": "report.create", "schema_version": 1,
+       "aggregate_client_id": "<client-report-uuid>",
+       "payload": {"client_report_id":"<uuid>","site_id":"<uuid>"}
+     }]
+ }
+
+
+Push payload example is abbreviated: report.create payload must satisfy section 8.1. Max 50
+operations / 256KB JSON; files never inlined. Each operation result: operation_id, status
+(applied, replayed, rejected, conflict, blocked_dependency), canonical_id, version and optional
+problem. Commit independently per operation, preserving dependency order for one aggregate;
+never mark the entire batch successful when only some applied. Pull uses server-issued opaque
+cursor over change_log, tenant/site scope and a high-watermark snapshot. It returns changes,
+next_cursor, has_more and server_time. Cursor is bound to user/device scope and invalidated
+when memberships change. Keep tombstones long enough for supported offline duration; e.g.
+30 days with full resync required beyond that. On scope revocation, purge scoped caches after
+approved handover/recovery; never silently re-upload under another user's identity. Manual
+export/recovery: authorized staff may export unsent drafts into an encrypted package with
+checksums and an audit note. Do not enable plain ZIP export of sensitive complaints on a
+shared phone by default. This recovery feature is a pilot gate, not required to pretend it is built
+at demo time.
+
+
+
+10. Data flow diagrams
+
+
+
+
+DFD context
+
+
+Context DFD: external actors exchange reports, tasks, review decisions and outcome
+summaries with Shield. Context sources may provide verified facility locations or sensor
+readings only under documented data access. Regulators receive exports only if authorized; no
+automatic government integration is assumed.
+DFD level 1
+
+
+Level-1 balance: intake validates and persists source records; evidence processing produces
+accepted derivatives; review and priority create inspection proposals; task management
+records field results; export/notification sends only scoped outputs. Files remain outside the
+relational DB; identities are segregated from routine evidence views. The queue and
+transactional outbox are reliability boundaries: events/jobs are written with their related state
+change, then processed with retry. External notifications never make the original mutation fail
+or disappear. A failed notification is a separate monitored delivery state.
+11. Spatial grouping and priority
+implementation
+Candidate grouping is a design heuristic: same authorized site, usable locations, observations
+within 24h and points within 250m. Use ST_DWithin on geography for meters and a GiST index
+[S11]. This radius/window must be validated against real route geography; two parallel roads or
+different sources can be close without being the same incident.
+
+CONTRACT EXAMPLE / SQL
+
+ SELECT id, observed_at
+ FROM reports
+ WHERE tenant_id = :tenant
+   AND site_id = :site
+   AND observed_at BETWEEN :time_min AND :time_max
+   AND location IS NOT NULL
+   AND ST_DWithin(location, :anchor_geography, 250);
+
+
+This finds anchor-neighbors, not automatically a transitive cluster. Define grouping consistently:
+candidate links around a reviewed anchor avoid unbounded chaining; a later clustering
+algorithm must record parameters and membership history. Never merge rows solely on
+location or reuse a changing cluster ID as case identity. Priority follows PRD version 1:
+P=30V+25N+20R+15A+10C. Scores are inspection-order aids. Inputs are stored with data
+source, quality flags and rule version. UNKNOWN inputs produce a lower/upper interval; a
+reviewed complete score can be displayed. Keep AI confidence separate from relevance and
+from measured concentration. Recalculate on new corroboration, reviewed location or human
+finding; append rather than overwrite history. Independent-report counting must avoid one
+enrolled actor repeatedly increasing R. Anonymous reporting complicates independence; use
+capped contribution and review, never invasive fingerprinting. High counts cannot automatically
+establish high pollution. Different coverage and phone access introduce reporting bias; show
+sampling limitations.
+12. AI module: actual role and boundaries
+AI is optional decision support, not the core product. Start with deterministic image quality
+checks and human review. If time remains, run a generic pretrained vehicle detector to suggest
+'truck-like object present'. This does not identify ore cargo, a mining company or a pollution
+source. A local dust-cue classifier is a later trained/evaluated artifact. Recommended model
+pathway: torchvision lightweight classifier backbone such as MobileNetV3 or EfficientNet-B0,
+fine-tuned on consented local images for clear/visible_dust_cue/ambiguous/unusable. Optional
+truck detector only if it adds review value. Use OpenCV for blur, exposure and resize. Export to
+ONNX Runtime for CPU deployment after equivalence/performance testing [S18,S19].
+Quantization can reduce resource use but may reduce accuracy; benchmark rather than
+promise a speed-up. Check code, pretrained weights and dataset licences separately. A
+permissively licensed framework does not grant rights to every dataset/weight. Do not assume
+a downloaded YOLO checkpoint is unrestricted for a commercial product. Do not train a large
+model from scratch or start with image segmentation unless labelled regions and a real
+operational need exist. A thin Python adapter with infer(image_ref)->structured_result is
+sufficient. No agent orchestration framework, vector store or LLM wrapper is needed. Optional
+later summaries should consume approved case data and require human review; they must not
+create measurements, enforcement decisions or medical advice.
+
+
+
+13. AI processing DFD and orchestration
+AI data flow
+
+
+Worker sequence: claim durable job -> retrieve accepted derivative -> verify pixel/decode
+bounds -> run quality gate -> run versioned CPU model if enabled -> validate output schema ->
+store result with provenance -> enqueue priority recomputation -> expose suggestion to
+reviewer. The model has no tools, shell, database credentials or ability to close a case. Timeout
+or model absence produces analysis state unavailable, not a fake zero-risk score. A poor image
+can still be useful evidence to a human; never reject a valid complaint solely because the model
+cannot assess it. Model output is advisory until a reviewer chooses an action.
+
+CONTRACT EXAMPLE / JSON
+
+ {
+     "analysis_id": "<uuid>", "media_id": "<uuid>",
+     "state": "completed", "model_version": "dust-cue-0.1",
+     "input_sha256": "<hash>",
+     "quality": {"assessable": true, "flags": []},
+     "suggestions": [
+        {"label": "visible_dust_cue", "model_score": 0.78}
+     ],
+     "limitations": ["Not AQI or particulate concentration"],
+     "elapsed_ms": 820, "human_verified": false
+ }
+
+
+The numeric result is an illustrative schema example, not a measured benchmark or calibrated
+probability. Suggested initial review threshold might be >=0.80 and abstention below that, but
+actual threshold must come from validation and harm/cost analysis. No prediction bypasses
+human review in version 1.
+
+
+
+14. AI ER model and evaluation data
+
+
+
+
+AI provenance ER
+
+
+ Relation                       Key fields                              Rule
+
+
+ model_versions                 id, name, artifact_hash, code_commit,   Immutable artifact identity; staged /
+                                licence_notes, preprocessing_version,   approved / retired.
+                                status
+ Relation                   Key fields                                Rule
+
+
+ inference_runs             id, tenant_id, media_id,                  One result per immutable input/model
+                            model_version_id, input_hash, output,     configuration; retries deduplicated.
+                            duration_ms, status
+
+
+ human_labels               id, tenant_id, media_id, annotator_id,    Separate from inference; never overwrite
+                            label, uncertain, rubric_version          to match prediction.
+
+
+ datasets                   id, owner, licence, consent_basis,        Only approved/consented images; version
+                            manifest_hash                             manifests.
+
+
+ dataset_items              dataset_id, tenant_id, media_id, split,   Split by location/time/session to reduce
+                            site_group, capture_session               leakage.
+
+
+ evaluations                id, model_version_id, dataset_id,         Held-out metrics with sample sizes and
+                            metrics, threshold, run_commit            confidence limitations.
+
+
+ review_feedback            id, inference_run_id, reviewer_id,        Review outcome is not automatically
+                            disposition, reason                       scientific ground truth.
+
+
+
+Planning collection target: 600-1,000 consented images across multiple roads, days, weather
+and devices, including fog, smoke, glare, low light and clean roads. This is a starting annotation
+budget, not a scientific guarantee of sufficient data. Do not scrape arbitrary social media or
+photograph identifiable residents without permission. Start with roughly 200 double-labelled
+images to improve the rubric, then expand only if collection is justified. Example evaluation split
+60/20/20 by independent site/day/session groups, not random adjacent frames. Hold out a road
+and later time period to test transfer. Keep near-duplicates and photos from one burst in one
+split. Record reviewer disagreement; use ambiguous rather than forcing certainty. Metrics:
+precision/recall per class, confusion matrix, abstention/coverage, false positives on fog/smoke,
+false negatives on local dust, latency and memory on declared hardware. Include subgroup
+slices for weather, phone, road type and time of day. Accuracy alone is misleading under class
+imbalance. Initial pilot gate may propose >=0.80 precision for surfaced dust cues with reported
+coverage and uncertainty, but a domain owner must approve the threshold. It is a target, not a
+claim. Ablation: compare human review only, rule-based triage and rule+AI on the same blinded
+case set. Measure reviewer time and mistake rate. If AI offers no material operational benefit,
+remove it rather than hide weak results behind a dashboard. Concentration estimation is a
+separate research program requiring collocated reference instruments, calibrated units,
+temporal alignment, external validation and environmental expertise [S5]. It is excluded from
+hackathon and initial pilot claims.
+15. Durable worker and orchestration contracts
+Job types: media.validate, media.derive, ai.infer, priority.recompute, export.generate and
+notification.deliver. A Postgres claim query uses SELECT ... FOR UPDATE SKIP LOCKED in a short
+transaction, sets locked_until and increments attempts. Work occurs outside the transaction;
+completion stores status/results atomically. A lease timeout allows recovery after crash.
+Deduplicate by tenant+job kind+aggregate version/input hash. Use at-least-once delivery and
+idempotent handlers, not an unsupported exactly-once guarantee. Retry transient failures with
+backoff; validation failures are permanent and visible. After e.g. five attempts, move to failed
+and alert reviewer/operator. A watchdog reclaims expired leases and detects stuck backlog.
+During inference, cap image dimensions, process memory, timeout and concurrency. Do not
+load a model for every HTTP request. One model process can start warm and handle a small
+bounded batch. If inference backlog grows, report review continues without AI. No GPU
+autoscaling until measured throughput and funding justify it. External weather or sensor
+context: store provider, units, observation time, location and retrieval time. Stale/missing
+context is visibly absent; never invent or forward-fill as current. Avoid any unofficial scraping
+dependency in the required report flow.
+
+
+
+16. Authentication and authorization model
+Demo: invited seeded users, role-bound sessions, Argon2id if passwords are locally managed,
+and no self-service admin signup. Pilot: prefer a mature OIDC provider, secure session cookies
+and MFA for privileged roles [S23]. The API verifies issuer/audience and uses server-side
+membership, not arbitrary token role claims without local policy.
+
+
+ Action           Reporter        Inspector          Contractor        Reviewer           Admin
+
+
+ Create own       Yes             Yes                Yes if policy     Yes                Yes
+ report
+
+
+ Read other       No              Assigned/site-li   Task facts only   Site scope         Policy-limited
+ reports                          mited
+
+
+ View reporter    Own only        No default         No                Exceptional        Separate
+ contact                                                               grant              privacy grant
+
+
+ Assign           No              No                 No                Yes                If operational
+ inspection                                                                               role
+
+
+ Record           No              Assigned           No                Only if assigned   If assigned
+ inspection
+
+
+ Submit action    No              If assigned        Assigned          If assigned        If assigned
+ proof
+
+
+ Approve own      No              No                 No                No                 No
+ closure proof
+ Action            Reporter        Inspector        Contractor       Reviewer         Admin
+
+
+ Approve           No              No               No               Yes              If reviewer role
+ another actor's
+ closure
+
+
+ Export identity   No              No               No               Separate grant   Separate grant
+
+
+ Manage            No              No               No               No               Yes
+ membership
+
+
+
+Offline access: enrolled device caches minimum authorized work and a bounded validity policy,
+initially one shift up to 24h as a proposed setting. A local unlock is not proof of current server
+membership. A PWA PIN alone is not strong encryption against a compromised device; do not
+claim it is. On shared or high-risk devices, use a managed/native client with hardware-backed
+storage or avoid caching sensitive data. Local access duration and queue behavior require pilot
+security review. Session idle expiry, refresh and offline capture are distinct. Report creation may
+continue as a local draft after online expiry, but upload requires reauthentication and scope
+check. On logout with pending evidence, warn and provide an approved handover path; never
+silently expose drafts to the next user. First-ever enrollment/login cannot work without
+connectivity.
+
+
+
+17. Privacy, legal readiness and evidence
+governance
+Collect the minimum: event, approximate location, time and optional image. Avoid health
+histories, Aadhaar, continuous GPS, exact home addresses, face recognition and worker
+productivity scoring. Encrypt transport, private objects and approved contact storage; separate
+contact access and audit it. Do not send raw complaints to an external model provider without
+an approved agreement and data-handling policy. MeitY's 2025 DPDP Rules and enforcement
+material provide phased commencement [S20]. As of this document date, do not claim all
+obligations have the same start date or that Shield is 'DPDP certified'. Before pilot, review
+applicable Act/Rules commencement, organizational roles, lawful processing basis, notices,
+rights/grievance process, processor contracts, child data and incident obligations with qualified
+advice. Engineering for minimization and controlled access is necessary regardless of timeline.
+Proposed retention, subject to approved policy: unsent local data retained until acknowledged
+or deliberate authorized deletion; local synced derivatives purge after 7 days where tasks allow;
+originals 90 days; operational metadata 12 months; audits 12 months. These are design
+defaults, not legal mandates. Holds, disputes, contracts and valid deletion requests may change
+them; deletion must propagate to derivatives, exports and backups under the approved
+schedule. Public views, if ever enabled, must coarsen location, suppress low-count groups and
+exclude identity and original photos. Do not call pseudonymous records anonymous if the
+operator can relink them. Protect reporters from retaliation through actual governance, access
+controls and trusted facilitation, not just a privacy badge.
+18. Threats, misuse and failure handling
+Threat                        Control                                  Residual limitation
+
+
+GPS spoof or old image        Accuracy/source/time flags, human        Smartphone evidence alone cannot prove
+                              review, independent observations         capture location/time.
+
+
+Coordinated spam              Rate limits, capped contribution,        Avoid excluding
+                              duplicate candidates, moderation         low-connectivity/shared-device users.
+
+
+Cross-tenant access           Composite constraints, API checks,       Admin/service credential misuse still needs
+                              RLS, negative tests                      monitoring.
+
+
+Malicious upload              Quarantine, MIME sniffing, byte/pixel    Decoder vulnerabilities require patching.
+                              limits, sandboxed processing
+
+
+Reporter identity exposure    Segregated encrypted contact, least      Device compromise and unsafe field
+                              privilege, audited views                 practice remain risks.
+
+
+False closure by contractor   Separation of duties, evidence           Two-party collusion needs
+                              requirements and sampling                governance/independent review.
+
+
+Compromised model             Signed/hashed artifact, approved         Provenance alone does not prove model
+artifact                      registry and pinning                     quality.
+
+
+Prompt injection              No runtime tools/LLM in core; sanitize   Developer MCP access is separately scoped
+                              external text if summaries added         [S13].
+
+
+Sensor misleading units       Unit/provenance/quality validation       Low-cost sensors are not automatically
+                                                                       regulatory-grade.
+
+
+Export leakage                Redaction, signed URLs, expiry, audit    Downloaded copies require organizational
+                              and permissions recheck                  controls.
+19. Deployment, observability and release
+gates
+Repository layout: frontend/, backend/app/{identity,intake,cases,tasks,media,priority}, worker/,
+migrations/, tests/, infra/, docs/. Keep credentials in environment/secret store, never repository
+or generated fixtures. Provide .env.example with dummy values only. Avoid copying live data
+into test fixtures. Docker Compose services: proxy, api, worker, postgres; optional object-store
+emulator in local development. Healthchecks distinguish process alive from dependency ready.
+Run migrations as an explicit reviewed release step. Use separate dev/staging/prod secrets and
+buckets; synthetic demo data must not be mixed with pilot records. Observability: request_id
+across API/jobs; structured logs without raw notes or contact data; metrics for metadata
+failures, upload state age, sync conflicts, queue lag, worker failures, rejected authorization and
+export access. Alerts must have an owner and runbook, not just a graph. Record app, schema,
+model and rules versions in support diagnostics. Backup: encrypted daily DB backups off-host
+plus verified object retention/version strategy where approved; test restoration into staging.
+Proposed initial pilot RPO24h/RTO8h must be demonstrated before commitment. Backups on
+the same VM are not adequate disaster recovery. Define rollback for app releases and
+forward-safe schema migrations; destructive changes require backup and restore verification.
+
+
+ Test family                       Minimum meaningful cases
+
+
+ Intake/idempotency                Commit response lost; exact replay; same key/different payload; invalid
+                                   coordinate/time.
+
+
+ Offline                           Airplane save, browser restart, storage quota failure, media retry, expired
+                                   login.
+
+
+ Authorization                     Other tenant/report ID; wrong-site inspector; reporter enumerating receipt;
+                                   revoked export.
+
+
+ Lifecycle                         Illegal transition; stale version; unauthorized assignee; self-approved
+                                   closure.
+
+
+ Worker                            Crash after upload, expired lease, duplicate job, model timeout and
+                                   unavailable weights.
+
+
+ Media                             MIME mismatch, oversized dimensions, corrupted JPEG, orphan cleanup,
+                                   private URL expiry.
+
+
+ Recovery                          Restore DB+media references; old client resync; membership scope
+                                   changes.
+
+
+ UX                                Phone viewport, key Odia strings, keyboard focus and honest receipt
+                                   wording.
+
+
+
+Before hackathon: core end-to-end tests plus replay/security smoke checks. Before pilot:
+physical-device matrix, retention/privacy approval, restore drill, incident owner, field training
+and response ownership. Before scale: independent security review, measured availability/cost,
+validated model if marketed, native/managed offline plan where required and real contracts.
+20. Cost controls and scaling triggers
+Start by measuring monthly reports, image sizes, worker time, media egress, support hours and
+open-case backlog. Compression and retention have more effect than rewriting the API in Rust
+at small volume. Current sourced R2 standard storage price is USD0.015/GB-month; Class A
+USD4.50/million operations and Class B USD0.36/million, with no R2 internet egress charge on
+that price page [S14]. Do not mistake this for a complete application bill. Compute, database,
+logs, maps, transformations, taxes and residency requirements remain separate. Use the PRD's
+explicit INR pilot budget rather than mixing live USD prices with an invented exchange rate.
+Validate region/provider quotes before purchase. An external LLM's cost would be calls x
+input/output tokens x current rates; the recommended baseline makes zero LLM calls. It needs
+no permanent GPU.
+
+
+ Observed bottleneck           First response                            Later option
+
+
+ Slow list/proximity query     Index, pagination, explain plan,          Read replica or dedicated analytics after
+                               bounded geography                         measured need.
+
+
+ Large media transfer          Resize, private direct upload, retry      Separate media processing queue.
+                               and lazy thumbnails
+
+
+ Inference backlog             Bound batch size, cache immutable         Separate worker host / ONNX
+                               results, adjust concurrency               optimizations.
+
+
+ Unreliable unattended field   Improve recovery and foreground UX        Native/managed client, not backend
+ sync                                                                    language rewrite.
+
+
+ Operational response          Staffing / routing / clear jurisdiction   More compute will not fix it.
+ backlog
+
+
+ One-host availability         Off-host backup, managed DB,              Tested redundancy, incident rotation and
+ insufficient                  separate compute                          stronger SLO.
+
+
+
+Go migration threshold is not a particular report count. It is a measured
+operational/performance need plus a team able to own Go. Rust needs an even narrower
+justified component. Keep API contracts stable if implementation changes.
+21. Developer MCP configuration and skills
+Use MCP tooling only to accelerate reviewed development. Suggested capabilities: repo/issue
+inspection, local file editing, official docs lookup, staging browser testing and optional read-only
+staging DB introspection. Pin tool servers and scope secrets. No coding assistant should have
+automatic unrestricted production SQL, broad filesystem or mine operational-control access.
+Useful task instructions for a coding assistant: implement the API contract before adding UI
+variations; persist local drafts transactionally; write negative authorization tests; show
+unavailable AI honestly; keep origin/media provenance; never fabricate metrics or live
+integrations. Every generated change still needs a human owner who can demonstrate it. Avoid
+tool sprawl. Git plus a browser test runner plus official documentation are enough for the first
+build. Figma tools are optional. Deployment tools must target staging until a deliberate release
+step. No MCP server must be installed for residents or inspectors to use Shield.
+
+
+
+22. Build handoff and definition of readiness
+Implement in this dependency order: schema and seeded identities -> report create/read with
+idempotency -> local outbox and recovery -> private media state machine ->
+review/assignment -> inspection/action/closure review -> rules/exports -> optional AI. Integrate
+daily on the same contract. The design can be production-minded while the hackathon artifact
+remains a demonstrator. This blueprint is an engineering specification, not delivered application
+code. Database migrations beyond the representative core, automated tests, model training,
+production vector logo, legal review and operational arrangements remain build tasks. A
+controlled pilot is appropriate only when the release gates pass and a named team actually
+responds to reports.
+
+
+
+Sources and implementation references
+Official sources and primary papers follow. Numerical performance thresholds, architecture
+settings and model outputs in examples are design proposals or illustrative fixtures unless
+explicitly identified as sourced or calculated. No measured production benchmark is claimed.
+Reference register
+Accessed 3 December 2026. Source IDs are consistent across the three documents. Web links
+are clickable. The supplied presentation is the project brief, not independent validation. Sources
+establish context or documented behavior; all Shield-specific workflows, performance targets
+and business estimates remain proposals unless explicitly measured.
+
+[S1] Government of Odisha / Special Planning Authority. Master Plan for Barbil - 2030. Historical
+planning context, including mining/transport-related air concerns. Official district-hosted
+document.
+
+[S2] Sahoo et al. Impact of mining operations on the health and nutritional status of local
+communities in Odisha, India. Discover Public Health, 11 June 2026, 23:879. Primary paper, DOI
+10.1186/s12982-026-02280-8.
+
+[S3] State Pollution Control Board, Odisha. National Clean Air Programme page, including state
+action plans and related reports. Official programme materials.
+
+[S4] State Pollution Control Board, Odisha. Advisory dated 4 December 2025: actions to control
+air quality in cities. Official advisory and annexure.
+
+[S5] Wang et al. Image processing techniques for dust monitoring in industry:
+Controlled-environment experiments and feature-based concentration mapping. International
+Journal of Coal Science & Technology, 5 December 2025. Primary experimental paper.
+
+[S6] ODK. ODK Collect introduction and linked offline mapping / form documentation. Official
+product documentation.
+
+[S7] KoboToolbox. Collecting data using web forms: cached forms, offline queue and data-loss
+cautions. Official offline collection documentation.
+
+[S8] ODK. Form Audit Log. User identity and collection-audit capabilities. Official audit
+documentation.
+
+[S9] Envirosuite. Proactive Dust Management. Competitor's own capability description; not
+independent proof of ROI. Official product page.
+
+[S10] W3C. Web Content Accessibility Guidelines 2.2. Text/UI contrast, focus and target-size
+requirements with exceptions. Normative standard.
+
+[S11] PostGIS. ST_DWithin. Geography units in meters and index-aware distance checks. Official
+spatial function documentation.
+
+[S12] OpenStreetMap Foundation. Tile Usage Policy. Public standard tiles are not a free
+offline-prefetch service. Official policy.
+
+[S13] Model Context Protocol. Security Best Practices. Tool access and authorization risks.
+Official security guidance.
+
+[S14] Cloudflare R2. Pricing. Standard storage and operation rates used for illustrative storage
+arithmetic; verify again before purchase. Official pricing.
+[S15] MDN. Storage quotas and eviction criteria. Browser storage persistence and eviction
+behavior. Platform documentation.
+
+[S16] MDN. Background Synchronization API. Availability and secure-context requirements.
+Platform API documentation.
+
+[S17] PostgreSQL. Row Security Policies. Default deny when enabled without policy; owner and
+bypass behavior must be considered. Official database documentation.
+
+[S18] Torchvision. Models and pretrained weights. Candidate model families and APIs; dataset
+and weight rights need separate review. Official model documentation.
+
+[S19] ONNX Runtime. Quantize ONNX models. Quantization choices and accuracy/performance
+trade-offs. Official optimization documentation.
+
+[S20] MeitY. Digital Personal Data Protection Rules 2025 and phased commencement material.
+Review the Gazette and separate Act timeline, not summary headlines alone. Official rules and
+enforcement documents. Rules Gazette.
+
+[S21] FastAPI. Features. OpenAPI-based documentation, validation and security integration.
+Official framework documentation.
+
+[S22] OWASP. File Upload Cheat Sheet. Validation, storage isolation and file-processing
+defenses. Official project guidance.
+
+[S23] OWASP. Authentication Cheat Sheet. Authentication, reauthentication and
+abuse-resistance patterns. Official project guidance.
+
+Research gaps: event rules; direct user interviews; current site-specific station inventory;
+current road/school boundary dataset and its licence; buyer budgets; actual device/network
+measurements; local labelled dust dataset; held-out model results; trademark/domain
+clearance. No conclusions in this package close these gaps by assumption.
+

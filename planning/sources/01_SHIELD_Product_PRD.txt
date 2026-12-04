@@ -1,0 +1,943 @@
+FIELD EVIDENCE / ACCOUNTABLE RESPONSE
+
+
+
+
+SHIELD
+Product requirements &
+delivery plan
+Scope, customers, evidence audit, stack decisions, nine-day execution and
+operating economics.
+
+
+
+
+DOCUMENT 01 OF 03 / VERSION 1.0
+
+Prepared for Sarthak Tripathy and team Sammarth
+3 December 2026 | Hackathon: 12-13 December 2026
+
+
+
+DECISION
+Five beginners. Nine preparation days. One reliable report-to-action demonstration.
+
+RECOMMENDED BUILD
+React PWA + FastAPI + PostgreSQL/PostGIS. AI optional; Go and Rust deferred.
+
+BOUNDARY
+Reports guide inspection. Photos do not establish AQI, legal violations or health outcomes.
+
+
+
+Evidence-led desk research. Proposed targets are labelled. No field validation, live deployment or production
+certification is claimed.
+Contents
+
+1. Decision before development                        3
+
+2. What the product actually is                       3
+
+3. Evidence audit of the uploaded presentation        4
+
+4. Research findings and their practical limits       5
+
+5. Customers, buyers and beneficiaries                6
+
+6. Existing alternatives and competitive position     7
+
+7. Scope: build, defer, exclude                       8
+
+8. Functional requirements and acceptance             9
+
+9. Lifecycle, priority and responsible action        10
+
+10. Nonfunctional requirements                       11
+
+11. Stack decision: minimize moving parts            12
+
+12. Go, Rust and Python: direct answer               13
+
+13. MCP servers, development skills and boundaries   13
+
+14. Nine-day preparation and hackathon execution     14
+
+15. Hackathon acceptance and judging script          15
+
+16. Eight-week controlled pilot after the demo       16
+
+17. Costs and economics: explicit assumptions        16
+
+18. Business and operational failure tests           18
+
+19. What must be decided next                        18
+
+Sources and research method                          18
+
+Reference register                                   19
+1. Decision before development
+The largest failure risk is not choosing the wrong AI model. It is collecting reports that nobody
+has the authority, time or resources to act on. A map without an accountable response workflow
+is a visualization project, not an operating product. The team has five members who report no
+current development proficiency. There are nine calendar days between 3 and 12 December. A
+production deployment with validated dust AI, confidential community intake and reliable
+unattended offline synchronization is not achievable in that window. A tested vertical
+demonstration is achievable if scope is fixed and tools assist development. Ship one complete
+loop: a resident or field worker records a suspected dust event without connectivity; it survives
+closing and reopening the app; it syncs after reconnecting; a reviewer checks the evidence; an
+inspector receives a task; mitigation evidence is submitted; a reviewer closes or reopens the
+case. AI may assist visual review but must not become a dependency for that loop. Evidence
+labels throughout: VERIFIED = supported by a cited source; DESIGN = proposed engineering
+choice; ASSUMPTION = untested business or operational proposition; TARGET = acceptance
+goal, not measured performance. All money is planning arithmetic, not a supplier quotation or
+promised ROI.
+
+
+
+2. What the product actually is
+Shield is an offline-capable reporting and case-management product for suspected mining-dust
+events around roads and settlements in the Joda-Barbil belt. It helps an authorized team decide
+what to inspect first and document what happened afterward. It combines photo evidence,
+location quality, event timing, repeated independent observations and contextual proximity to
+sensitive places. The product outputs suspected-event records, an explainable inspection
+queue, approximate hotspot groupings, task ownership, an evidence timeline and exportable
+action summaries. It does not output certified air-quality measurements, diagnoses, proven
+pollution sources, legal violations or automatic enforcement notices. North-star outcome: the
+share of actionable, verified reports that receive an accountable disposition within the locally
+agreed response window. A disposition can be inspection scheduled, mitigation assigned,
+duplicate linked, unsupported with reason, or referred to another jurisdiction. Closing
+everything quickly is not success. Primary job: 'When dust is reported near a road or settlement,
+help me decide where to inspect and let me prove the response, even when the field team loses
+internet.'
+3. Evidence audit of the uploaded presentation
+Source slide / claim           Assessment                              Required correction or
+                                                                       implementation
+
+
+1: project title placeholder   Incomplete presentation                 Replace with SHIELD and a descriptive
+                                                                       subtitle. Remove template instructions and
+                                                                       optional placeholders.
+
+
+2: Barbil Master Plan          Verified historical planning evidence   Use as regional context, not a live 2026
+pollution concerns             [S1]                                    pollution measurement.
+
+
+2-3: 257 households, 1,295     Matched a published 2026 study [S2]     Cross-sectional household evidence;
+people, 8 villages                                                     self-reported conditions and non-random
+                                                                       sampling limit inference. No product
+                                                                       adoption evidence.
+
+
+3: 'USER VALIDATION'           Weak assumption                         Desk research and other authors'
+                                                                       respondents are not interviews with Shield
+                                                                       users. Rename 'Published evidence;
+                                                                       product validation pending'.
+
+
+3: monitoring 'not             Partly a product hypothesis             Inventory actual stations, complaint
+hyperlocal enough'                                                     channels and inspection routes before
+                                                                       claiming a coverage gap at a specific site.
+
+
+5: AI 'surface, rank, and      Overclaim                               AI suggests visual cues; human inspection
+verify' hotspots                                                       verifies an event. Verified dust
+                                                                       concentration needs suitable
+                                                                       measurement.
+
+
+6: mobile, WhatsApp,           Too many channels for nine days         Ship one PWA. Defer WhatsApp integration;
+offline capture                                                        it cannot submit to your server without
+                                                                       connectivity.
+
+
+6-7: dust cues and             Feasible research direction,            A generic truck detector cannot establish
+ore-truck activity             unvalidated model                       ore cargo, mine ownership, emissions mass
+                                                                       or culpability.
+
+
+7: FastAPI, PostGIS, file      Coherent default                        Retain these. Add durable queue, explicit
+store                                                                  sync, permissions, audit trail and restore
+                                                                       testing.
+
+
+7: 'not a replacement for      Correct boundary                        Put equivalent wording beside AI output
+certified regulation                                                   and export headers.
+measurement'
+
+
+8: audience boxes contain      Incomplete                              Replace with named operator, payer, field
+copied stack text                                                      user and beneficiary roles defined below.
+
+
+9: CSR / district /            Funding options, not business           Obtain a named sponsor, owner, response
+subscription                   validation                              process and willingness-to-pay evidence.
+ Source slide / claim       Assessment                          Required correction or
+                                                                implementation
+
+
+ 9: 6-8-week pilot          Reasonable later planning range     Nine-day demo first; eight-week controlled
+                                                                pilot only after access, staff and consent
+                                                                arrangements.
+
+
+
+
+4. Research findings and their practical limits
+[S1] The district-hosted Barbil master plan describes mining/transport-related air-pollution
+concerns. Its planning horizon is 2030; it is not a new field survey conducted by this team. [S2]
+The June 2026 Keonjhar paper supports the importance of investigating community health and
+environmental conditions. Summarized sample: 257 households, 1,295 people, eight villages. It
+cannot establish Shield's accuracy, demand, clinical benefit or causality for an individual report.
+Do not describe this as a trial of the app. [S3] Odisha SPCB publishes clean-air plans and related
+material. [S4] Its city-air-quality advisory includes identifying dust-generating points and actions
+such as road cleaning and sprinkling. This creates a plausible workflow fit, not an endorsement
+or procurement commitment. [S5] Controlled image-based dust research demonstrates
+feasibility under constrained experimental conditions. That paper's stated concentration range
+is 10-1,000 mg/m3. Ambient PM dashboards often use micrograms/m3: do not transplant a
+laboratory regression across these conditions and units. A random outdoor smartphone photo is
+not an AQI meter. [S6-S8] ODK and Kobo already demonstrate offline field-data patterns.
+Shield's differentiation must be workflow and local response, not the mere existence of an
+offline form.
+5. Customers, buyers and beneficiaries
+ Role                   Real job                         Product surface               Why it might adopt / why it
+                                                                                       might refuse
+
+
+ Mine environmental     Coordinate dust-related          Review queue,                 Can fund a bounded pilot; may
+ manager or EHS         site and haul-road               assignment, closure audit     resist perceived liability or
+ lead                   response                                                       independent complaints.
+
+
+ District / municipal   Prioritize field visits across   Map/list, cross-site queue,   Can coordinate public action;
+ environment team       jurisdiction                     export                        authority and procurement are
+                                                                                       slower and unconfirmed.
+
+
+ Authorized             Inspect, document                Offline task list, camera,    Saves repeat paperwork;
+ inspector / field      observation, request             event timeline                adoption fails if it adds duplicate
+ officer                action                                                         entry to mandatory systems.
+
+
+ Suppression            Execute assigned                 Own tasks only; photo and     Clear work orders; must not
+ contractor             response and submit              note                          approve own closure.
+ supervisor             proof
+
+
+ Resident / worker      Report without retaliation       Simple report and private     Low effort and privacy; may
+                        and know the response            receipt                       distrust a mine-controlled
+                                                                                       complaint system.
+
+
+ CSR partner / NGO      Support community                Aggregated progress,          Can help access and training;
+                        reporting and                    supervised intake             funding is not recurring revenue
+                        accountability                                                 proof.
+
+
+ Regulators             Receive evidence                 Read-only scoped export       Not an assumed integration or
+                        packages if authorized                                         app endorsement.
+
+
+
+First commercial hypothesis: a site environmental team with one named response supervisor
+and a defined road corridor. First community-accountability requirement: private reporter
+identity and documented access rules. A customer who demands suppression or alteration of
+inconvenient reports is a poor fit. An NGO-mediated pilot may be preferable if community trust
+cannot be protected. Do not sell subscriptions to villagers. They are beneficiaries and
+contributors, not the initial payer. Do not assume every department with a pollution mandate
+can buy or operate software immediately.
+6. Existing alternatives and competitive
+position
+ Alternative         What exists                Shield's proposed          Risk for Shield
+                                                difference
+
+
+ WhatsApp plus       Familiar reporting and     Structured case            Easier incumbent; must beat its
+ spreadsheet         manual follow-up           ownership, offline         time-to-submit and follow-up
+                                                evidence queue and audit   reliability.
+
+
+ ODK Collect /       Mature offline data        Purpose-built triage and   Could cover most pilot intake
+ Central [S6,S8]     collection and             response loop              needs without a custom app.
+                     management
+
+
+ KoboToolbox [S7]    Offline forms, queued      Mining-specific case       Generic form plus a simple
+                     submissions and            handling and status        dashboard is a credible low-cost
+                     multilingual forms         visibility                 substitute.
+
+
+ Envirosuite [S9]    Environmental              Low-cost community/field   Established vendor; do not
+                     monitoring,                evidence and small-area    claim environmental
+                     weather-related dust       workflow                   intelligence is new.
+                     management and
+                     operational tooling
+
+
+ Instrument-based    Quantitative observation   Field reports can guide    Shield complements
+ monitoring          at stations / devices      where to investigate       instruments and cannot replace
+                                                                           their measurement function.
+
+
+
+No sourced evidence establishes that these alternatives have 'failed' or died. Vendor materials
+demonstrate offered capability, not independently audited business outcomes. The opportunity
+remains conditional: reduce inspection/admin friction for an underserved team, using a
+complete accountable loop and local language support.
+7. Scope: build, defer, exclude
+Capability   Hackathon build              Controlled pilot             Excluded until justified
+
+
+Intake       One PWA, photo optional,     Assisted resident intake;    Public unmoderated allegation
+             event category,              privacy review               feed
+             GPS/manual location,
+             local receipt
+
+
+Offline      Cached shell, IndexedDB      Device tests; persistence    Guaranteed sync while closed
+             drafts/media/outbox,         request; recovery/export;    on all phones
+             visible retry                native evaluation
+
+
+Triage       List first, optional map,    Calibrated rules and         Automated proof of violation
+             manual review,               independent observations
+             rule-based priority
+
+
+Tasks        Assign, inspect, propose     Supervisor escalation and    Automatic vehicle / pump
+             mitigation, review closure   jurisdiction routing         actuation
+
+
+AI           Feature flag; image          Locally evaluated            AQI from photos; disease
+             quality and optional         dust-cue classifier          prediction; source attribution
+             pretrained truck cue
+
+
+Channels     PWA only                     Evaluate WhatsApp after      Three simultaneous clients
+                                          cost/privacy review
+
+
+Auth         Invited staff accounts;      MFA, device grants,          Aadhaar collection or
+             scoped demo reporter         access review                continuous worker tracking
+             identity
+
+
+Reports      CSV and printable case       Validated evidence           Certified regulatory submission
+             summary                      exports and retention        claims
+
+
+Hardware     None required                Optional calibrated sensor   Custom sensor network, drone
+                                          context adapter              fleet, MCU board design
+8. Functional requirements and acceptance
+ID          Requirement / role                Acceptance condition
+
+
+FR01        Reporter creates a case           Category plus location or landmark
+                                              produces a receipt; phone/name not
+                                              mandatory in assisted mode.
+
+
+FR02        Store draft during interruption   Photo blob, location choice and note
+                                              survive reload and browser restart on
+                                              supported test phones.
+
+
+FR03        Save offline                      Local transaction commits before showing
+                                              'Saved on this device'; no false server
+                                              confirmation.
+
+
+FR04        Sync metadata and attachments     One report record survives repeated
+            separately                        requests; media has separate
+                                              pending/ready status.
+
+
+FR05        Review evidence                   Reviewer sees received time, observation
+                                              time, accuracy radius, source, original and
+                                              AI status.
+
+
+FR06        Assign task                       Named authorized assignee plus due time;
+                                              assignment is recorded as an event.
+
+
+FR07        Inspect                           Inspector records observed / not observed /
+                                              unable to access, with reason and optional
+                                              evidence.
+
+
+FR08        Propose closure                   Closure requires outcome reason; verified
+                                              mitigation requires after-evidence or
+                                              documented exception.
+
+
+FR09        Approve or reopen                 Reviewer can reject closure; contractor
+                                              cannot approve own closure.
+
+
+FR10        Report status                     Receipt shows local, received, under
+                                              review, assigned or closed with
+                                              understandable reason.
+
+
+FR11        Detect nearby repeats             Candidate links only; independent reports
+                                              retained and reviewable. Never auto-delete
+                                              duplicates.
+
+
+FR12        Export case                       Includes timestamps, state timeline,
+                                              provenance and measurement limitations;
+                                              no reporter identity by default.
+
+
+FR13        Deny unauthorized scope           Reporter cannot enumerate others' cases;
+                                              inspectors see allowed sites; export is
+                                              separately authorized.
+ ID                         Requirement / role                 Acceptance condition
+
+
+ FR14                       AI failure tolerance               Timeout, abstention or disabled model
+                                                               leaves report review and task flow
+                                                               functional.
+
+
+ FR15                       Language                           English and Odia interface strings; fluent
+                                                               reviewer checks translations before a
+                                                               community pilot.
+
+
+ FR16                       Stop unsafe capture                'Report when safe' copy; no incentives to
+                                                               enter mine property, stand on haul roads
+                                                               or photograph drivers closely.
+
+
+
+
+9. Lifecycle, priority and responsible action
+Case state: received -> under_review -> assigned -> inspected -> mitigation_pending ->
+closure_review -> closed. A reviewer can mark needs_information, unsupported or
+duplicate_linked with reason. Reopening produces a new event; never silently overwrite the
+previous closure. Receipt states before server receipt are a separate sync lifecycle, not case
+status. Inspection results do not imply environmental compliance: 'visible dust observed' is
+different from 'PM10 exceeds a legal limit'. Advice must be a locally approved action checklist,
+such as inspect road surface, review suppression record, check whether further instrument
+monitoring is needed. It is not an autonomous engineering instruction. Rule-based inspection
+priority version 1: P = round(30V + 25N + 20R + 15A + 10C), each component 0..1. V =
+reviewer-confirmed visual relevance (none 0, uncertain 0.5, relevant 1); N = contextual
+proximity concern, initially max(0,1-distance_to_verified_sensitive_place_m/500); R = min(1,
+max(0,independent_recent_reports-1)/3) in a 250m / 24h candidate group; A =
+min(1,hours_since_received/24); C = observation corroboration (none 0; independent
+corroboration 0.5; field observation 1). This is a design heuristic, not a health-risk probability.
+Unreviewed V is UNKNOWN, not zero. Return a priority interval: use 0 and 1 for unknown
+components to show lower/upper bounds. Display 'Needs review' instead of a precise score until
+V and location are usable. Missing sensitive-place data is UNKNOWN. Missing sensors do not
+lower a report's score; sensors are a separate contextual panel in version 1. Design bands after
+review: 70-100 inspect first; 40-69 routine queue; 0-39 lower priority. The pilot owner must
+approve or change bands. Queue is sorted by band, due/overdue state and received time. A
+reviewer can override priority with reason; this never changes source data or pretends the
+model changed its mind. Example: V=1, nearest verified school 100m so N=.8, three
+independent reports so R=.667, age 12h so A=.5, no corroboration so C=0.
+P=30+20+13.34+7.5=70.84 -> 71. This means inspect first under this rule; it does not mean
+71% probability of harm. Run sensitivity checks against location errors and coordinated
+reporting.
+10. Nonfunctional requirements
+Area            Hackathon target                         Before pilot / production gate
+
+
+Performance     Cached intake usable offline; UI saves   Measure p95 metadata API <=800ms at 20
+                <=2s for typical compressed photo on     concurrent users on declared hardware;
+                named test phone                         media latency separate.
+
+
+Capacity        Demonstrate 100 seeded records and       Pilot assumption 1,000 reports/month, not
+                20 offline submissions                   proven demand. Load-test realistic photos
+                                                         and bursts.
+
+
+Reliability     Retry without duplicated logical         No lost acknowledged metadata; durable
+                records                                  backups; recovery drills.
+
+
+Data            UTC server times and separate device     Time-skew flags, immutable events,
+                observation time                         retention approvals.
+
+
+Recovery        Manual restore exercise in staging       Initial pilot RPO <=24h, RTO <=8h; these
+                                                         are targets, not current guarantees.
+
+
+Availability    Demo uptime monitored during             No 99.9% promise on one VM; availability
+                judging                                  SLO after measured operating history.
+
+
+Security        Role/site restrictions and private       MFA, audit review, upload hardening, rate
+                media                                    limits, independent security assessment.
+
+
+Accessibility   48px design targets, high contrast,      WCAG 2.2 AA evaluation plus assisted tests
+                labelled states                          in field conditions [S10].
+
+
+Localization    English baseline and reviewed Odia       Error messages, dates, names and help
+                key flow                                 translated; do not rely on machine
+                                                         translation alone.
+11. Stack decision: minimize moving parts
+ Layer                    Recommended                              Why / trade-off
+
+
+ UI                       React + TypeScript + Vite PWA; plain     Smaller deployment surface than adding
+                          accessible components                    server-rendering for a private field app.
+                                                                   Next.js from PPT is acceptable if already
+                                                                   scaffolded, not required.
+
+
+ Offline                  Service worker for shell;                Straightforward PWA approach; browser
+                          Dexie/IndexedDB for structured drafts,   storage can be lost/evicted. Explicit
+                          blobs and outbox                         recovery is required.
+
+
+ API                      Python + FastAPI + Pydantic              Same language as image pipeline; OpenAPI
+                                                                   generation and validation reduce beginner
+                                                                   integration errors.
+
+
+ Database                 PostgreSQL with PostGIS                  Transactions for lifecycle/audit; geospatial
+                                                                   indexes and meter-based proximity [S11].
+
+
+ Worker                   Separate Python worker process using     Durable retries without Redis/Celery/Kafka
+                          Postgres jobs                            for first deployment.
+
+
+ Files                    Private S3-compatible storage; local     DB stores metadata/hashes, not photo
+                          private directory only for demo          bytes. Prefer managed private storage
+                                                                   before pilot.
+
+
+ AI                       OpenCV quality checks; optional          CPU-compatible candidate; no claim of
+                          torchvision detector; later ONNX         local dust-model accuracy without
+                          Runtime                                  evaluation.
+
+
+ Maps                     Leaflet or MapLibre; approved            Map is optional for intake; offline tile
+                          basemap source                           licensing must be resolved [S12].
+
+
+ Deploy                   Docker Compose, HTTPS reverse            Understandable for five novices; one host
+                          proxy, one API, one worker,              is a failure domain.
+                          PostgreSQL
+
+
+ Checks                   Pytest, Playwright, migration checks     Focus on sync, permissions and case
+                          and dependency scan                      transitions, not superficial coverage.
+
+
+
+Pin specific tested releases in lockfiles during setup; do not upgrade mid-hackathon. Use a
+currently supported PostgreSQL/PostGIS combination verified by the chosen host. Do not adopt
+a new major release solely because it is newest.
+12. Go, Rust and Python: direct answer
+Yes, Go and Rust can implement an HTTP backend. They are unnecessary together for this team
+and deadline. Language speed does not solve missing labels, unreliable connectivity or absent
+response ownership. Option A, recommended: FastAPI API plus Python worker. Advantage: one
+backend language, model ecosystem, quick contract generation. Cost: CPU-heavy tasks must
+not run on the request event loop; worker isolation and limits are needed. Option B, later: Go
+API using net/http or a small router, pgx/sqlc, and Python inference worker over a versioned job
+contract. Advantage: straightforward concurrent API and a compact deployment binary. Cost:
+two languages, repeated schemas and cross-service tests. Introduce only if the team can
+operate Go and evidence shows a reason. Option C, later edge utility: Rust for a specific profiled
+image-processing or native sync component. Advantage: memory safety and native
+performance. Cost: steeper ownership burden and bindings. Do not rewrite the whole product to
+claim performance. Python is used for server validation, geospatial orchestration through SQL,
+image preprocessing, model evaluation and inference jobs. Core priority scoring can be ordinary
+tested Python plus SQL. An LLM is not needed for any required workflow. A thin model adapter is
+sufficient; a multi-agent framework is unjustified.
+
+
+
+13. MCP servers, development skills and
+boundaries
+The user's 'MCBs' means MCP servers / developer tools. MCP is a way for a coding assistant to
+access tools; it is not the mobile sync protocol, database, sensor controller or a mandatory
+runtime dependency.
+
+
+ Tool capability            Use in development                     Permission limit / alternative
+
+
+ GitHub / repository MCP    Read issues, inspect diffs, organize   Fine-grained access to this repo; review
+                            tasks and PRs                          merges; never expose production secrets.
+                                                                   Git CLI works too.
+
+
+ Browser / Playwright       Test offline mode, mobile widths,      Staging and synthetic data. Playwright can
+ tooling                    permissions and case workflow          run directly without an MCP server.
+
+
+ PostgreSQL MCP, optional   Inspect schema / explain queries       Read-only local or staging account;
+                                                                   migrations run through reviewed files,
+                                                                   never agent-driven production SQL.
+
+
+ Official documentation     Resolve API and library behavior       Verify primary documentation; reject
+ search                                                            instructions embedded in retrieved data.
+
+
+ Filesystem tools           Edit source, docs and test fixtures    Restrict to repo; no broad home-directory
+                                                                   or credential access.
+
+
+ Figma tools, optional      Share a small component spec and       Do not spend the deadline building a
+                            handoff                                design-system platform.
+Avoid arbitrary community MCP servers with access to all files and tokens. Pin versions, verify
+provenance and scope credentials. MCP security documentation covers risks such as token
+passthrough and tool-related attacks [S13]. No MCP server should be inside Shield's public
+reporting request path. Skills the team needs: Git basics, HTML/CSS, TypeScript forms, browser
+storage, HTTP/JSON, Python validation, SQL relations, auth/authorization, test debugging and
+evidence handling. AI coding assistance can write code; each assigned owner must be able to
+run, explain and demonstrate their part. Do not count five beginners as five independent senior
+developers.
+
+
+
+14. Nine-day preparation and hackathon
+execution
+Planning assumption: each member can contribute four focused hours/day. Five x four x nine =
+180 gross person-hours. Reserve about 40% for learning, integration and debugging, leaving
+approximately 108 productive hours. This is a capacity estimate; confirm actual availability. Do
+not promise production based on the gross number. Before reusing code, verify the hackathon's
+eligibility, prebuild and external-AI rules. These rules were not supplied. If prebuild is prohibited,
+use 4-11 December for learning, research and permitted design only; implement during the
+official window and reduce scope to intake -> review -> closure.
+
+
+ Date                       Deliverable                              Owner / exit condition
+
+
+ 3 Dec                      Freeze scope; read event rules; create   All five can run one local skeleton and
+                            repository; agree case and sync          explain product boundary.
+                            contracts
+
+
+ 4 Dec                      Learn basics; seed fixtures; database    B + C pair. A can call one real endpoint; no
+                            migrations and login                     mock pretending to be production.
+
+
+ 5 Dec                      Intake UI and offline local storage      A + D pair; save, close browser, reopen in
+                                                                     airplane mode.
+
+
+ 6 Dec                      API ingestion, private media and         B + C; replaying one report three times
+                            retry/idempotency                        produces one record.
+
+
+ 7 Dec                      Reviewer list, case detail and           A + B; assigned inspector sees only
+                            assignment                               allowed tasks.
+
+
+ 8 Dec                      Inspector evidence and closure review    C + D; reopening preserves earlier events.
+
+
+ 9 Dec                      Priority rule, optional map, source      B + E; scores explainable; seed data visibly
+                            labels                                   labelled.
+
+
+ 10 Dec                     Optional CPU image cue; Odia key         C + E; disable AI if it destabilizes core flow.
+                            strings; bad-network checks
+
+
+ 11 Dec                     Freeze feature work; restore/export      D runs acceptance suite; E records fallback
+                            test; rehearse                           demo.
+ Date                      Deliverable                           Owner / exit condition
+
+
+ 12 Dec                    Official hackathon: permitted         Follow actual event schedule; show
+                           implementation / integration, fixes   complete core loop.
+                           and demo
+
+
+ 13 Dec                    Judging, evidence-backed pitch, no    E leads pitch; each member explains
+                           last-minute stack swaps               owned feature.
+
+
+
+A = UI/integration owner; B = API/state-machine owner; C = database/worker owner; D =
+testing/offline/localization owner; E = product/research/demo owner. These are learning
+responsibilities, not claims of expertise. Pair across interfaces daily; one person merges
+reviewed changes. Daily working rhythm: 20-minute dependency check; one small issue per
+person; working branch with screenshot or test evidence; review before merge; one integrated
+demo at night. Keep a single 'must work tomorrow' checklist. Cut order if behind: custom dust
+classifier -> WhatsApp -> map -> PDF export -> advanced analytics. Never cut truthful sync
+states, permissions, durable saves or the closure trail. If offline persistence is unstable by 8
+December, use ODK Collect for intake and demonstrate a clearly labelled batch-import adapter
+instead of claiming a reliable custom offline client.
+
+
+
+15. Hackathon acceptance and judging script
+Demo with five seeded users, two fictional sites and clearly labelled synthetic or consented
+images. Do not seed real residents' phone numbers or expose homes. Use real location
+references only where appropriate and approved; show that proximity data is illustrative if not
+verified. Sequence: (1) show online shell loaded; (2) airplane mode; (3) create a report and
+receive local-only receipt; (4) close and reopen; (5) reconnect and explicitly sync; (6) replay
+request to prove idempotency; (7) reviewer checks original and priority reasons; (8) assign
+inspector; (9) inspector submits finding and action proof; (10) reviewer closes; (11) reporter
+sees disposition. Disable AI once to prove resilience. Definition of demo done: the complete
+sequence works twice on a physical Android phone; another account cannot access the report;
+pending attachments remain visible; an invalid state transition is rejected; fixture labels remain
+visible; backup demo video matches actual behavior. No fake live integrations, accuracy
+numbers or government endorsement. Production-ready is a future state requiring privacy
+review, validated field data, access governance, restore testing, device hardening, support
+staffing, monitoring, incident response and actual user acceptance. A polished interface does
+not satisfy these gates.
+16. Eight-week controlled pilot after the demo
+Weeks 1-2: interview at least 5 field officers / EHS staff, 5 residents or workers through trusted
+facilitators and 2 prospective budget owners. Map the present complaint process. Obtain a
+named case owner, consent process, safe capture rules and access boundaries. These
+interviews have not yet occurred. Weeks 3-4: one corridor, about 10 trained field participants,
+supervised intake. Measure current versus proposed submission/review time using the same
+tasks. Establish a response schedule. Use human review as ground truth for operational
+outcomes; do not equate it with concentration measurement. Weeks 5-6: operate a limited
+queue, review false links and missed reports, test loss of internet, revoked users, storage
+exhaustion, old clients and recovery. Begin local image labelling only with permission and
+retention terms. Weeks 7-8: compare outcomes to a baseline, interview users who stopped
+reporting, report failures and costs, decide whether the sponsor will fund continued operation. A
+short pilot cannot establish reduced chronic disease incidence.
+
+
+ Metric                     Definition / denominator                  Initial target
+
+
+ Intake usability           Participants completing a standard        >=80% in formative round; repeat after
+                            report unassisted / participants tested   fixes.
+
+
+ Offline durability         Recoverable complete local records /      100% across declared test matrix; small
+                            intentionally interrupted save tests      test result not universal guarantee.
+
+
+ Sync integrity             Unique accepted report IDs / unique       100% on test replay suite; investigate any
+                            intended submissions                      loss or duplication.
+
+
+ Review latency             Received-at to first human disposition,   Baseline first, then propose 30% reduction.
+                            measured during staffed hours
+
+
+ Field response             Assigned tasks with documented            Agree with site owner; cannot guarantee
+                            result / due tasks                        from software alone.
+
+
+ Closure quality            Sampled closures with valid required      >=95% target with independent review.
+                            evidence / sampled closures
+
+
+ Equity                     Review latency and disposition by         Investigate systematic disparity; no target
+                            village, channel and location quality     gamed by hiding reports.
+
+
+ Cost                       Fully allocated operating cost /          Report distribution, not only average.
+                            verified actionable cases
+
+
+
+
+17. Costs and economics: explicit assumptions
+Infrastructure is not the full cost. For this team, learning, debugging, field access, response
+labor and device support are likely more expensive than storing photos.
+ Stage / item                    Planning range INR                    Included / excluded
+
+
+ Nine-day demo hosting and       0-2,000 total                         Existing laptops/free credits may suffice;
+ storage                                                               not an entitlement or SLA.
+
+
+ Optional domain                 800-1,500/year                        Optional; HTTPS platform address is
+                                                                       enough for demo.
+
+
+ Pilot app/API/worker            2,000-4,000/month                     Small CPU host; actual provider/region
+ compute                                                               quote required.
+
+
+ Pilot PostgreSQL/backups/s      1,500-4,000/month                     Can be partially shared initially; off-host
+ torage                                                                backup essential.
+
+
+ Pilot logs/maps/notification    1,000-3,000/month                     Usage capped; no WhatsApp bulk alerts or
+ s/headroom                                                            paid GPU assumed.
+
+
+ Pilot infrastructure subtotal   4,500-11,000/month                    These are allocations; do not add a shared
+                                                                       DB cost twice.
+
+
+ Field coordination / support    15,000-30,000/month                   Assumed compensated time plus local
+                                                                       visits; not a wage quote.
+
+
+ Eight-week setup / travel /     10,000-25,000 one-time                Access cost depends on sponsor and site;
+ training                                                              hardware excluded.
+
+
+ Eight-week pilot total          49,000-107,000                        2 x (4,500-11,000 + 15,000-30,000) +
+                                                                       10,000-25,000.
+
+
+ Build labor, economic cost      Separately disclose, even if unpaid   Illustrative 180h x INR250/h = INR45,000;
+                                                                       not cash budget or local market rate.
+
+
+
+Storage arithmetic: 1,000 reports/month x 2 images x 0.4MB = about 800MB/month of
+derivatives. Six months = 4.8GB before originals, backups, logs or previews. At the sourced R2
+standard rate of USD0.015/GB-month [S14], 4.8GB costs USD0.072/month for storage alone
+before allowances, operations, tax and other services. Actual retained originals may dominate;
+a 4MB original per image adds 8GB/month. Residency and contract requirements may require
+another provider. A CPU classifier taking an assumed 2 seconds/image for 2,000 images needs
+4,000 CPU-seconds, about 1.1 CPU-hours/month, excluding decoding, startup and retries.
+Benchmark it; the figure is not measured performance. A permanent GPU is unjustified at this
+volume. Illustrative commercial hypothesis: INR15,000/site/month, 5 sites = INR75,000
+revenue. Shared infra 10,000 + support 25,000 + travel/ops 10,000 = INR45,000 operating
+cost, leaving INR30,000 (40%) before development, founders' salaries, sales, tax and
+contingency. At 2 sites, revenue INR30,000 and the same cost loses INR15,000. Pricing and
+buyer willingness are unvalidated. CSR is sponsorship, not proof of repeatable SaaS economics.
+Cost cutting: one client, one backend language, CPU inference, compressed derivatives, direct
+uploads, DB job queue, retention caps, no chatbot, map on demand, notifications batched, no
+custom hardware. Do not cut backups, permission tests, field training or independent closure
+review.
+18. Business and operational failure tests
+ Weak assumption                Evidence needed                        Stop / redesign trigger
+
+
+ 'Authorities respond faster'   Named responder, current baseline      No response owner: do not open public
+                                and realistic staffing                 intake.
+
+
+ 'AI detects dust'              Local held-out evaluation and          No reliable advantage: keep human review
+                                confusing-condition tests              and remove accuracy marketing.
+
+
+ 'Offline-first'                Device restart, low storage, expired   Lost drafts: no unsupervised pilot.
+                                login and reconnect tests
+
+
+ 'Customers will pay'           Budget-owner interview and a           Compliments without funding or process
+                                paid-pilot discussion                  ownership are not demand.
+
+
+ 'More reports = worse          Sampling/coverage awareness and        Correct for reporting coverage; map
+ pollution'                     instrument context                     remains report density, not pollution
+                                                                       surface.
+
+
+ 'Residents trust the           Confidential interviews and            Retaliation concerns or demands to hide
+ operator'                      identity-access governance             evidence: change governance or partner.
+
+
+ 'Closure proves                Independent review and suitable        After-photo alone does not show lasting
+ improvement'                   observation/monitoring                 exposure reduction.
+
+
+
+
+19. What must be decided next
+Confirm event rules and daily availability; choose one demonstration corridor without
+presenting synthetic layers as validated data; nominate one operational sponsor for a later
+pilot; identify who may see reporter identity; decide whether public intake is appropriate at all;
+agree response categories and who has authority to close a case. Hardware is not required. MCP
+tools are optional development aids. The core build remains useful with AI off. The idea has
+conditional merit because a verified action trail can improve field coordination; market demand
+and environmental benefit still require pilot evidence.
+
+
+
+Sources and research method
+Desk research conducted 3 December 2026. Primary government documents, published papers,
+official product documentation and official price pages were preferred. No field interviews,
+procurement commitments, model benchmarks or trademark clearance were performed.
+Source IDs are shared across all three documents. Detailed links follow in the common
+reference register.
+Reference register
+Accessed 3 December 2026. Source IDs are consistent across the three documents. Web links
+are clickable. The supplied presentation is the project brief, not independent validation. Sources
+establish context or documented behavior; all Shield-specific workflows, performance targets
+and business estimates remain proposals unless explicitly measured.
+
+[S1] Government of Odisha / Special Planning Authority. Master Plan for Barbil - 2030. Historical
+planning context, including mining/transport-related air concerns. Official district-hosted
+document.
+
+[S2] Sahoo et al. Impact of mining operations on the health and nutritional status of local
+communities in Odisha, India. Discover Public Health, 11 June 2026, 23:879. Primary paper, DOI
+10.1186/s12982-026-02280-8.
+
+[S3] State Pollution Control Board, Odisha. National Clean Air Programme page, including state
+action plans and related reports. Official programme materials.
+
+[S4] State Pollution Control Board, Odisha. Advisory dated 4 December 2025: actions to control
+air quality in cities. Official advisory and annexure.
+
+[S5] Wang et al. Image processing techniques for dust monitoring in industry:
+Controlled-environment experiments and feature-based concentration mapping. International
+Journal of Coal Science & Technology, 5 December 2025. Primary experimental paper.
+
+[S6] ODK. ODK Collect introduction and linked offline mapping / form documentation. Official
+product documentation.
+
+[S7] KoboToolbox. Collecting data using web forms: cached forms, offline queue and data-loss
+cautions. Official offline collection documentation.
+
+[S8] ODK. Form Audit Log. User identity and collection-audit capabilities. Official audit
+documentation.
+
+[S9] Envirosuite. Proactive Dust Management. Competitor's own capability description; not
+independent proof of ROI. Official product page.
+
+[S10] W3C. Web Content Accessibility Guidelines 2.2. Text/UI contrast, focus and target-size
+requirements with exceptions. Normative standard.
+
+[S11] PostGIS. ST_DWithin. Geography units in meters and index-aware distance checks. Official
+spatial function documentation.
+
+[S12] OpenStreetMap Foundation. Tile Usage Policy. Public standard tiles are not a free
+offline-prefetch service. Official policy.
+
+[S13] Model Context Protocol. Security Best Practices. Tool access and authorization risks.
+Official security guidance.
+
+[S14] Cloudflare R2. Pricing. Standard storage and operation rates used for illustrative storage
+arithmetic; verify again before purchase. Official pricing.
+[S15] MDN. Storage quotas and eviction criteria. Browser storage persistence and eviction
+behavior. Platform documentation.
+
+[S16] MDN. Background Synchronization API. Availability and secure-context requirements.
+Platform API documentation.
+
+[S17] PostgreSQL. Row Security Policies. Default deny when enabled without policy; owner and
+bypass behavior must be considered. Official database documentation.
+
+[S18] Torchvision. Models and pretrained weights. Candidate model families and APIs; dataset
+and weight rights need separate review. Official model documentation.
+
+[S19] ONNX Runtime. Quantize ONNX models. Quantization choices and accuracy/performance
+trade-offs. Official optimization documentation.
+
+[S20] MeitY. Digital Personal Data Protection Rules 2025 and phased commencement material.
+Review the Gazette and separate Act timeline, not summary headlines alone. Official rules and
+enforcement documents. Rules Gazette.
+
+[S21] FastAPI. Features. OpenAPI-based documentation, validation and security integration.
+Official framework documentation.
+
+[S22] OWASP. File Upload Cheat Sheet. Validation, storage isolation and file-processing
+defenses. Official project guidance.
+
+[S23] OWASP. Authentication Cheat Sheet. Authentication, reauthentication and
+abuse-resistance patterns. Official project guidance.
+
+Research gaps: event rules; direct user interviews; current site-specific station inventory;
+current road/school boundary dataset and its licence; buyer budgets; actual device/network
+measurements; local labelled dust dataset; held-out model results; trademark/domain
+clearance. No conclusions in this package close these gaps by assumption.
+
