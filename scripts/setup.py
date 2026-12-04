@@ -12,7 +12,7 @@ ph=PasswordHasher()
 with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
     c.execute("SELECT pg_advisory_xact_lock(730194)")
     c.execute('CREATE TABLE IF NOT EXISTS schema_migrations(version text PRIMARY KEY,installed_at timestamptz NOT NULL DEFAULT now())')
-    for migration in sorted((R/'migrations').glob('[0-9][0-9][0-9]_*.sql')):
+    for migration in sorted((R/'migrations').glob('*.sql')):
         version=migration.name.split('_',1)[0]
         if not c.execute('SELECT 1 FROM schema_migrations WHERE version=%s',(version,)).fetchone():
             c.execute(migration.read_text())
@@ -25,7 +25,7 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
         c.execute(sql.SQL('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(role)))
         if role=='shield_worker':
             c.execute('GRANT SELECT, UPDATE ON media_assets,jobs TO shield_worker')
-            c.execute('GRANT SELECT ON tasks,cases TO shield_worker')
+            c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
         else:
             c.execute('GRANT SELECT ON users,memberships,tenants,sites TO shield_app')
             c.execute('GRANT SELECT,INSERT,UPDATE ON sessions,login_attempts,devices,cases,tasks,media_assets,jobs TO shield_app')

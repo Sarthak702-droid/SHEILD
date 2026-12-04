@@ -1,8 +1,10 @@
-# SHIELD M0
+# SHIELD
 
 A working local synthetic demonstration: React/TypeScript PWA, FastAPI, real PostgreSQL/PostGIS, private local media and a separately operated PostgreSQL-backed worker. One responsive frontend serves field `/app/*` and reviewer `/console/*` workspaces.
 
 Product: http://127.0.0.1:4180 · Planning: http://127.0.0.1:4173/planning/
+
+The interface now follows the supplied SHIELD brand/UX guidance with responsive field and reviewer workspaces, larger evidence text, keyboard navigation, due-grouped tasks, field-readiness checks and private reporter history. See [product readiness and review findings](docs/PRODUCT_READINESS.md) and [UI previews](docs/ui/) for the current implementation and remaining acceptance gates.
 
 ## Run
 
@@ -53,3 +55,5 @@ Planning status is stored in `planning/implementation-progress.json`, with evide
 E01/E02 implementation details, transaction/lock rules and acceptance procedure: [E01/E02 contract](docs/E01_E02_CONTRACT.md). Automated verification is complete in the declared desktop environment; five-member setup and named physical Android acceptance remain separate manual criteria.
 
 E03 retry-safe sync, authentication pauses, retry/receipt invariants and restart verification: [E03 contract](docs/E03_CONTRACT.md).
+
+Required M0 completion, acceptance coverage and manual gates: [step-by-step checklist](docs/M0_COMPLETION_CHECKLIST.md).

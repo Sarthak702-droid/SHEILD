@@ -1,7 +1,7 @@
 from datetime import datetime,timezone,timedelta
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel,ConfigDict,Field,model_validator
+from pydantic import BaseModel,ConfigDict,Field,model_validator,field_validator
 class Strict(BaseModel):model_config=ConfigDict(extra='forbid')
 class Login(Strict):
     identifier:str=Field(min_length=3,max_length=200)
@@ -28,7 +28,18 @@ class Report(Strict):
         if not self.observed_at.tzinfo:raise ValueError('Observation time must include its time zone.')
         if self.observed_at>datetime.now(timezone.utc)+timedelta(days=1):raise ValueError('Check the observation time.')
         return self
-class Version(Strict):expected_version:int=Field(ge=1)
+class Version(Strict):
+    expected_version:int=Field(ge=1)
+    @field_validator('note','reason','instructions',check_fields=False)
+    @classmethod
+    def nonblank(cls,value):
+        if not value.strip():raise ValueError('A nonempty explanation is required.')
+        return value
+    @field_validator('evidence_media_ids',check_fields=False)
+    @classmethod
+    def unique_evidence(cls,value):
+        if len(value)!=len(set(value)):raise ValueError('Evidence IDs must be distinct.')
+        return value
 class Review(Version):
     decision:Literal['accept_for_inspection','unsupported']
     visual_relevance:Literal['relevant','uncertain','not_relevant']

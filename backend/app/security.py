@@ -4,6 +4,7 @@ from fastapi import HTTPException,Request
 from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 from .db import transaction,one,rows
+from . import supabase_auth
 KEY=os.environ['MEDIA_SIGNING_KEY'].encode()
 LOCAL=os.environ.get('SHIELD_LOCAL_DEMO')=='1'
 ORIGINS=set(os.environ.get('ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180,http://127.0.0.1:5173,http://localhost:5173,http://testserver').split(','))
@@ -12,10 +13,23 @@ def ident():return str(uuid.uuid4())
 def safe(x):return jsonable_encoder(x)
 def digest(x):return hashlib.sha256(json.dumps(safe(x),sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def actor(request:Request):
-    token=request.cookies.get('shield_session','')
     with transaction() as c:
-        u=one(c,'SELECT u.*,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=%s AND s.expires_at>now() AND u.active',(hashlib.sha256(token.encode()).hexdigest(),))
-        if not u:fail(401,'Sign in to send. Your local records are preserved.')
+        if supabase_auth.AUTH_MODE == 'supabase':
+            header=request.headers.get('authorization','')
+            token=header[7:] if header.startswith('Bearer ') else request.cookies.get('shield_supabase_session','')
+            identity=supabase_auth.verified_identity(token)
+            # JWT logout/revocation is checked against the live session, not token expiry alone.
+            alive=one(c,"SELECT s.id FROM auth.sessions s JOIN auth.users a ON a.id=s.user_id WHERE s.id=%s AND s.user_id=%s AND (s.not_after IS NULL OR s.not_after>now()) AND (a.banned_until IS NULL OR a.banned_until<now()) AND a.deleted_at IS NULL",(identity['session_id'],identity['user_id']))
+            if not alive:fail(401,'This identity session has ended. Sign in again; saved work is retained.')
+            u=one(c,'SELECT * FROM users WHERE auth_user_id=%s AND active',(identity['user_id'],))
+            if not u:fail(403,'Access not configured. Ask your SHIELD coordinator to assign your account to a site.')
+            u['csrf']=supabase_auth.csrf_for(identity['session_id'],KEY)
+            request.state.supabase_token=token
+            request.state.supabase_expires=identity['expires']
+        else:
+            token=request.cookies.get('shield_session','')
+            u=one(c,'SELECT u.*,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=%s AND s.expires_at>now() AND u.active',(hashlib.sha256(token.encode()).hexdigest(),))
+            if not u:fail(401,'Sign in to send. Your local records are preserved.')
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
     if request.method not in ('GET','HEAD','OPTIONS'):
@@ -46,6 +60,12 @@ def can_report(c,u,r):
     case=one(c,'SELECT * FROM cases WHERE primary_report_id=%s',(r['id'],))
     if case:can_case(c,u,case);return
     fail(404,'This record is not available in your scope.')
+def can_media(c,u,m):
+    r=resource(c,'reports',m['report_id']);can_report(c,u,r)
+    if m['purpose']=='source' or 'reviewer' in roles(u,r['site_id']):return
+    task=resource(c,'tasks',m['task_id'])
+    if task['assignee_id']==u['id'] and roles(u,task['site_id']).intersection({'inspector','contractor'}):return
+    fail(403,'Task proof is restricted to its assigned staff and authorized reviewers.')
 def event(c,u,case,kind,payload):
     c.execute('INSERT INTO case_events(id,tenant_id,case_id,actor_id,event_type,payload,version) VALUES(%s,%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],case['id'],u['id'],kind,Jsonb(safe(payload)),case['version']))
     c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],kind,case['id'],getattr(u.get('request'),'state',None).request_id if u.get('request') else ident()))

@@ -4,8 +4,10 @@ from io import BytesIO
 from pathlib import Path
 from PIL import Image,ImageOps,UnidentifiedImageError
 from .db import transaction,one,rows,ROOT
+from .object_store import configured_store,LocalObjects
 TENANTS=[uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/'+n) for n in ['sammarth','other']]
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
+OBJECTS=configured_store(MEDIA)
 Image.MAX_IMAGE_PIXELS=20_000_000
 
 def claim(tenant):
@@ -21,35 +23,46 @@ def publish(job,success,key=None,sha=None,error=None):
     with transaction(job['tenant_id']) as c:
         current=one(c,"SELECT * FROM jobs WHERE id=%s AND status='running' AND lease_token=%s AND locked_until>now() FOR UPDATE",(job['id'],job['lease_token']))
         if not current:return False
-        c.execute('UPDATE media_assets SET state=%s,derivative_key=%s,sha256=%s,rejection_reason=%s WHERE id=%s',('ready' if success else 'rejected',key,sha,error,job['media_id']))
+        c.execute('UPDATE media_assets SET state=%s,derivative_key=%s,sha256=%s,rejection_reason=%s WHERE id=%s',('ready' if success else 'rejected',key,sha,error,current['media_id']))
         c.execute("UPDATE jobs SET status=%s,locked_until=NULL,last_error_code=%s WHERE id=%s",('completed' if success else 'failed',None if success else 'invalid_media',job['id']))
+        return True
+
+def retry(job):
+    with transaction(job['tenant_id']) as c:
+        current=one(c,"SELECT * FROM jobs WHERE id=%s AND status='running' AND lease_token=%s AND locked_until>now() FOR UPDATE",(job['id'],job['lease_token']))
+        if not current:return False
+        exhausted=current['attempts']>=5
+        c.execute("UPDATE jobs SET status=%s,available_at=now()+interval '5 seconds',last_error_code='transient_worker_failure',locked_until=NULL WHERE id=%s",('failed' if exhausted else 'pending',job['id']))
+        if exhausted:c.execute("UPDATE media_assets SET state='rejected',rejection_reason='Processing exhausted retries. Replace the photo; report metadata is retained.' WHERE id=%s",(current['media_id'],))
         return True
 
 def process(job):
     output=None
     try:
         with transaction(job['tenant_id']) as c:m=one(c,'SELECT * FROM media_assets WHERE id=%s',(job['media_id'],))
-        data=(MEDIA/m['object_key']).read_bytes()
+        data=OBJECTS.read(m['object_key'])
         if len(data)!=m['size_bytes'] or len(data)>5242880:raise ValueError('Photo size failed validation.')
         sha=hashlib.sha256(data).hexdigest()
         if m['claimed_sha256'] and sha!=m['claimed_sha256']:raise ValueError('Photo checksum differs from the reserved input.')
         with warnings.catch_warnings():
             warnings.simplefilter('error',Image.DecompressionBombWarning)
-            with Image.open(BytesIO(data)) as im:
-                if im.format not in ['JPEG','PNG'] or Image.MIME[im.format]!=m['mime']:raise ValueError('Photo bytes do not match the permitted file format.')
-                im.verify()
-            with Image.open(BytesIO(data)) as im:
-                im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((1600,1600))
-                output=MEDIA/(str(job['id'])+'-'+str(job['lease_token'])+'.jpg')
-                im.save(output,'JPEG',quality=82)
-        if not publish(job,True,output.name,sha):output.unlink(missing_ok=True)
-    except (ValueError,UnidentifiedImageError,Image.DecompressionBombError,Image.DecompressionBombWarning,OSError) as exc:
-        if output:output.unlink(missing_ok=True)
+            try:
+                with Image.open(BytesIO(data)) as im:
+                    if im.format not in ['JPEG','PNG'] or Image.MIME[im.format]!=m['mime']:raise ValueError('Photo bytes do not match the permitted file format.')
+                    im.verify()
+                with Image.open(BytesIO(data)) as im:
+                    im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((1600,1600))
+            except OSError as exc:raise ValueError('Photo decoding failed.') from exc
+            output=str(job['id'])+'-'+str(job['lease_token'])+'.jpg'
+            rendered=BytesIO();im.save(rendered,'JPEG',quality=82)
+            OBJECTS.write(output,rendered.getvalue(),'image/jpeg')
+        if not publish(job,True,output,sha):OBJECTS.delete(output)
+    except (ValueError,UnidentifiedImageError,Image.DecompressionBombError,Image.DecompressionBombWarning) as exc:
+        if output:OBJECTS.delete(output)
         publish(job,False,error='Photo could not be validated. Replace it with a valid JPEG or PNG.')
     except Exception:
-        if output:output.unlink(missing_ok=True)
-        with transaction(job['tenant_id']) as c:
-            c.execute("UPDATE jobs SET status=CASE WHEN attempts>=5 THEN 'failed' ELSE 'pending' END,available_at=now()+interval '5 seconds',last_error_code='transient_worker_failure',locked_until=NULL WHERE id=%s AND lease_token=%s",(job['id'],job['lease_token']))
+        if output:OBJECTS.delete(output)
+        retry(job)
         raise
 
 def sweep(tenant):
@@ -59,16 +72,20 @@ def sweep(tenant):
         c.execute("UPDATE media_assets SET state='expired' WHERE state IN ('reserved','uploading') AND created_at<now()-interval '24 hours'")
     # Collect all configured tenant references before removing old attempt/orphan objects.
     referenced=set()
-    for scope in TENANTS:
+    with transaction() as c:tenants=[row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
+    for scope in tenants:
         with transaction(scope) as c:
             referenced.update(r['key'] for r in rows(c,"SELECT object_key AS key FROM media_assets WHERE state<>'expired' UNION SELECT derivative_key AS key FROM media_assets WHERE derivative_key IS NOT NULL") if r['key'])
+    # Hosted objects use attempt-specific keys. No cross-tenant remote bucket sweep.
+    if not isinstance(OBJECTS,LocalObjects):return
     for file in MEDIA.iterdir():
         if file.is_file() and file.name not in referenced and time.time()-file.stat().st_mtime>72*3600:
             file.unlink(missing_ok=True)
 
 def once():
     did=False
-    for t in TENANTS:
+    with transaction() as c:tenants=[row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
+    for t in tenants:
         j=claim(t)
         if j:process(j);did=True
     return did
@@ -79,6 +96,7 @@ if __name__=='__main__':
             if not once():time.sleep(.4)
             ticks+=1
             if ticks%300==0:
-                for t in TENANTS:sweep(t)
+                with transaction() as c:tenants=[row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
+                for t in tenants:sweep(t)
         except Exception:
             print('Worker transient failure; durable job retained.',flush=True);time.sleep(2)

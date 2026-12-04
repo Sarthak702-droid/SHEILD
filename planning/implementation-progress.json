@@ -51,22 +51,22 @@
       "checks": {
         "0": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Dropped-after-commit response browser regression plus three exact replays after a real Compose API restart, retaining one initial event; scripts/replay_after_restart.py."
         },
         "1": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Concurrent operation/client identity backend cases; changed-payload 409; browser blocked-conflict test retains immutable command and receipt URL."
         },
         "2": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Dedicated preflight/mid-send 401 pause tests persist across reload; 403 stops automatic retry; 503 honors backoff; partial media test retains separate metadata/photo states."
         },
         "3": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Own-lookup authority/body/cursor tests; automatic reconnect recovers the same local receipt URL and original client ID; expired offline grant cannot transfer pending authorship."
         }
       },
-      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+      "note": "Retry-safe sync complete with frozen commands, reconnect, persisted auth pause, bounded retries and same-origin tab coordination. See docs/E03_CONTRACT.md."
     },
     "E04": {
       "state": "implemented",
@@ -77,25 +77,25 @@
         },
         "1": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Private original/derivative MIME, signature variant, scope and source-byte checks; invalid content and size/pixel bounds; real browser source replacement/download."
         },
         "2": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Actual isolated-tenant lease expiry/reclaim fences old publication and retry; transient storage failures retry and expose rejection at the fifth attempt."
         },
         "3": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Assigned contractor uploads/replaces rejected action proof on another actor source report; unrelated reporters/task evidence is rejected."
         }
       },
-      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+      "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md."
     },
     "E05": {
       "state": "implemented",
       "checks": {
         "0": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Full reviewer-to-assigned-inspector flow; scoped task access and named assignment checks; private original photo download in the browser."
         },
         "1": {
           "passed": true,
@@ -103,14 +103,14 @@
         },
         "2": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Real filter/pagination tests and delayed older queue response cannot replace a newer selected filter; no dummy optional controls."
         },
         "3": {
           "passed": true,
           "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
         }
       },
-      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+      "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md."
     },
     "E06": {
       "state": "implemented",
@@ -129,14 +129,14 @@
         },
         "3": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Real invalid task photo replaced before result acceptance; injected closure 503 retries only the closure request, recording exactly one action result."
         },
         "4": {
           "passed": true,
           "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
         }
       },
-      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+      "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md. Tasks grouped as overdue/open/submitted with stable due-time order."
     },
     "E09": {
       "state": "awaiting_manual",
@@ -176,7 +176,7 @@
           "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
         }
       },
-      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+      "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md."
     },
     "E14": {
       "state": "implemented",
@@ -191,10 +191,10 @@
         },
         "2": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Draft receipt resumes editing; auth pause and expired-grant ownership; photo replacement; actual server rework reconciles saved stale intent while archiving original payload/blobs; refresh timestamp reflects the actual read."
         }
       },
-      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+      "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md. Reporter-readable history and receipt IDs/media labels verified; internal event payloads/actors excluded. Unsaved-edit navigation recovery is covered in workspace.spec.ts."
     }
   },
   "journeys": {
@@ -273,7 +273,7 @@
       "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
     },
     "6": {
-      "passed": true,
+      "passed": false,
       "evidence": "Recorded automated/restore evidence; manual device/rules/rehearsal gates stay open."
     },
     "7": {
@@ -497,32 +497,97 @@
       "epic": "E14",
       "state": "implemented",
       "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E01",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E02",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E03",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E04",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E05",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E06",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E09",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E13",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T09:56:28.071825+00:00",
+      "epic": "E14",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T10:25:11.210944+00:00",
+      "epic": "E09",
+      "message": "PRD/UX completion pass: 25 backend and 27 browser tests passed; production build, restore and planning checks passed. Brand UI, keyboard navigation, readiness expiry, privacy-safe receipt history and due-grouped tasks verified. Two CodeRabbit minor findings fixed, major hypothesis refuted; verification review interrupted. Manual gates remain pending."
     }
   ],
-  "updated_at": "2026-12-04T07:41:27.589731+00:00",
+  "updated_at": "2026-12-04T10:25:11.210944+00:00",
   "summary": {
-    "backend_tests": 18,
-    "browser_scenarios": 9,
+    "backend_tests": 25,
+    "browser_scenarios": 22,
+    "offline_burst_repetitions": 5,
+    "supplemental_offline_submissions": 100,
     "physical_android": "pending",
     "event_rules": "not supplied",
     "team_rehearsal": "pending",
     "restore": {
       "status": "passed",
-      "scope": "Disposable local demo restore; no RPO/RTO promise",
+      "scope": "Disposable local demo restore; all nonexpired referenced source/derivative objects verified; no RPO/RTO promise",
       "counts": {
-        "reports": 313,
-        "cases": 313,
-        "case_events": 484,
-        "tasks": 52,
-        "media_assets": 77
+        "reports": 1178,
+        "cases": 1178,
+        "case_events": 1623,
+        "tasks": 137,
+        "media_assets": 203
       },
-      "ready_media_verified": 42,
+      "ready_media_verified": 117,
+      "referenced_objects_verified": 277,
       "rls_policies": 13,
-      "duration_seconds": 3.72,
-      "backup": ".runtime/backups/20261204-130754"
+      "duration_seconds": 2.18,
+      "backup": ".runtime/backups/20261204-154830"
     },
     "api_restart_replay": "passed",
     "synthetic_fixture_count": 100,
-    "offline_burst_submissions": 20
+    "offline_burst_submissions": 20,
+    "browser_tests": 27,
+    "ui_review": "Desktop and 360px screenshots; keyboard, reflow, unsaved-edit recovery, idle sync and readiness expiry verified",
+    "coderabbit": "Initial review: two minor findings fixed; major restore hypothesis refuted from source. Verification interrupted by SIGTERM at 217s; no clean second review claimed."
   }
 }

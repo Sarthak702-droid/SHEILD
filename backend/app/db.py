@@ -1,10 +1,12 @@
-import os
+import os,re
 from contextlib import contextmanager
 from pathlib import Path
 from psycopg_pool import ConnectionPool
 from psycopg.rows import dict_row
 ROOT=Path(__file__).resolve().parents[2]
-POOL=ConnectionPool(os.environ['DATABASE_URL'],min_size=1,max_size=6,kwargs={'row_factory':dict_row},open=True)
+SCHEMA=os.environ.get('SHIELD_DB_SCHEMA','public')
+if not re.fullmatch(r'[a-z][a-z0-9_]*',SCHEMA):raise RuntimeError('Invalid database schema.')
+POOL=ConnectionPool(os.environ['DATABASE_URL'],min_size=1,max_size=6,kwargs={'row_factory':dict_row,'prepare_threshold':None,'options':'-c search_path='+SCHEMA+',extensions,public'},open=True)
 @contextmanager
 def transaction(tenant=None):
     with POOL.connection() as conn:
