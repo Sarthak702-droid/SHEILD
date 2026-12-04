@@ -1,17 +1,18 @@
 # SHIELD M0 implementation and validation
 
-Evidence published 2026-12-04T07:19:30.504297+00:00. Client date: 4 December 2026.
+Evidence published 2026-12-04T07:41:27.589731+00:00. Client date: 4 December 2026.
 
 All nine M0 implementation slices are present: E01 foundation, E13 shell/help/privacy, E02 intake, E03 sync, E04 media/worker, E14 own receipts/recovery, E05 review/assignment, E06 inspection/action/closure and E09 failure verification. Six epics have all listed automated criteria verified. E01, E02 and E09 retain manual acceptance requirements. This is a local synthetic demonstration, not a pilot or production approval.
 
 ## Recorded checks
 
-- 14 backend integration tests passed against real PostgreSQL/PostGIS: scoped sessions/CSRF, negative access, RLS and composite constraints, replay and payload mismatch, transaction rollback, concurrent assignments, media validation/private expiry/fenced worker, result/closure versions, self-approval rejection, non-mitigation disposition, pending evidence and queue pagination.
-- Five real-browser scenarios passed against the running Compose API/worker/database: actual browser process restart with offline photo recovery; four-role UI loop; quota/GPS/help recovery and 360px field routes; 20 offline submissions without duplicate IDs; interrupted photo upload followed by expired sign-in and original-author recovery.
+- 18 backend integration tests passed against real PostgreSQL/PostGIS: scoped sessions/CSRF, negative access including former reporters reduced to admin-only, RLS and composite tenant/site/case constraints, audit-failure rollback, caller-selected login authority rejection, replay and payload mismatch, transaction rollback, concurrent assignments, media validation/private expiry/fenced worker, result/closure versions, self-approval rejection, non-mitigation disposition, pending evidence and queue pagination.
+- 9 real-browser scenarios passed against the running Compose API/worker/database: actual browser process restart with offline photo/GPS/note recovery; all seeded role routes; immediate offline Help navigation; IndexedDB transaction abort and retry; validation and shell-cache eviction; four-role UI loop; quota/GPS/help recovery and 360px field routes; 20 offline submissions without duplicate IDs; interrupted photo upload followed by expired sign-in and original-author recovery.
 - Original committed report/case response replayed three times after replacing the host API process with the Compose API.
 - 100 labelled fictional fixtures accepted through the real API.
 - Database plus private source/derivative media restored into a disposable database; checksums and 13 RLS policies verified. Original database was not overwritten.
-- React/TypeScript production build, Docker image build and Compose startup/readiness passed. Runtime package versions are pinned in package-lock.json and backend/requirements.lock.
+- React/TypeScript production build, Docker image build and Compose startup/readiness passed. Runtime package versions are pinned in package-lock.json and backend/requirements.lock; Node/Python/PostGIS Docker base images are pinned to tested digests.
+- E01/E02 contract, lock order, durable-save/cache invariants and physical-device instructions: docs/E01_E02_CONTRACT.md.
 - The 20-save test found a draft-recovery race. Form interaction now waits for recovery; the 20-save regression passed after correction.
 
 ## Manual gates remaining
@@ -30,3 +31,7 @@ The product is at http://127.0.0.1:4180. The planning workspace is at http://127
 ## Constraints
 
 AI/map/priority/related links/public marketing remain disabled M1. Exports, reviewed Odia and admin/settings remain P1. Help/privacy are available as required M0 screens. First preparation and authenticated sync need connectivity; clearing browser data can remove unsent work. Local media storage is a demo constraint. Backup timing here is a measured local drill, not a promised RPO/RTO. No government response, AQI, health benefit or production security certification is claimed.
+
+## Validation observation
+
+An earlier final-suite run timed out while checking the wrong-account warning during session-expiry recovery. The isolated scenario and the subsequent complete nine-scenario run passed. No account transfer was observed. The intermittent rendering timeout was not reproduced; physical-device/session recovery remains a manual gate.

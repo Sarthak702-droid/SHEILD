@@ -11,18 +11,18 @@
         },
         "1": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Backend wrong-scope/private-media tests and admin-only former-author revocation; frontend/tests/e01-e02.spec.ts role/URL matrix."
         },
         "2": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Migration 003 tenant/site/case foreign keys and evidence guards; injected audit failure rolls back domain, event, audit and replay writes."
         },
         "3": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "All seeded role routes tested, including admin/unconfigured blocking UI; login rejects caller-selected role/site."
         }
       },
-      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+      "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Five-member setup acceptance remains pending."
     },
     "E02": {
       "state": "awaiting_manual",
@@ -33,18 +33,18 @@
         },
         "1": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Injected outbox quota failure rolls back draft and outbox together, produces no receipt, preserves note and permits retry; delayed saves cannot revive queued drafts."
         },
         "2": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "GPS denial and optional no-photo path pass; local receipt explicitly says Not received yet."
         },
         "3": {
           "passed": true,
-          "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
+          "evidence": "Whitespace-only landmark denied inline; immediate offline Help navigation preserves GPS, photo and latest note; shell eviction clears readiness."
         }
       },
-      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+      "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Named physical Android acceptance remains pending."
     },
     "E03": {
       "state": "implemented",
@@ -443,12 +443,66 @@
       "epic": "E14",
       "state": "implemented",
       "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E01",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E02",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E03",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E04",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E05",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E06",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E09",
+      "state": "awaiting_manual",
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E13",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
+    },
+    {
+      "at": "2026-12-04T07:41:27.589731+00:00",
+      "epic": "E14",
+      "state": "implemented",
+      "note": "Implementation and automated checks complete. All listed criteria have recorded automated evidence in the declared desktop environment."
     }
   ],
-  "updated_at": "2026-12-04T07:19:30.504297+00:00",
+  "updated_at": "2026-12-04T07:41:27.589731+00:00",
   "summary": {
-    "backend_tests": 14,
-    "browser_scenarios": 5,
+    "backend_tests": 18,
+    "browser_scenarios": 9,
     "physical_android": "pending",
     "event_rules": "not supplied",
     "team_rehearsal": "pending",
@@ -456,16 +510,16 @@
       "status": "passed",
       "scope": "Disposable local demo restore; no RPO/RTO promise",
       "counts": {
-        "reports": 262,
-        "cases": 262,
-        "case_events": 384,
-        "tasks": 36,
-        "media_assets": 54
+        "reports": 313,
+        "cases": 313,
+        "case_events": 484,
+        "tasks": 52,
+        "media_assets": 77
       },
-      "ready_media_verified": 31,
+      "ready_media_verified": 42,
       "rls_policies": 13,
-      "duration_seconds": 2.75,
-      "backup": ".runtime/backups/20261204-124927"
+      "duration_seconds": 3.72,
+      "backup": ".runtime/backups/20261204-130754"
     },
     "api_restart_replay": "passed",
     "synthetic_fixture_count": 100,
