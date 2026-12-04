@@ -48,7 +48,7 @@ test('E09: twenty offline source saves reconcile without duplicate logical repor
  await login(page,'reporter');await offlineReady(page);await context.setOffline(true);
  const ids:string[]=[];
  for(let n=0;n<20;n++){
-  await page.goto('/app/report');await page.getByRole('button',{name:'No photo / unsafe to capture'}).click();await page.getByLabel(/Landmark/).fill('SYNTHETIC offline burst '+Date.now()+' #'+n);await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL(/\/app\/reports\//);ids.push(page.url().split('/').pop()!);
+  await page.goto('/app/report');await page.getByRole('button',{name:'No photo / unsafe to capture'}).click();await expect(page.getByRole('combobox',{name:'Category',exact:true})).toBeFocused();await page.getByLabel(/Landmark/).fill('SYNTHETIC offline burst '+Date.now()+' #'+n);await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL(/\/app\/reports\//);ids.push(page.url().split('/').pop()!);
  }
  await context.setOffline(false);await page.goto('/app/sync');await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByText('No queued operations',{exact:true})).toBeVisible({timeout:60000});
  const rows=(await (await context.request.get(base+'/api/v1/reports?mine=true')).json()).data;expect(new Set(ids).size).toBe(20);for(const id of ids){const one=await context.request.get(base+'/api/v1/reports?mine=true&client_report_id='+id);expect((await one.json()).data).toHaveLength(1)}

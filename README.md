@@ -51,3 +51,5 @@ API schemas: `/openapi.json`. Local plain HTTP is restricted to loopback; extern
 Planning status is stored in `planning/implementation-progress.json`, with evidence per criterion. It refreshes every ten seconds after the updated planning page is loaded. Existing browser self-reported checks remain separate. Build the canonical planning data with `python3 planning/build_plan.py`; this does not erase implementation evidence.
 
 E01/E02 implementation details, transaction/lock rules and acceptance procedure: [E01/E02 contract](docs/E01_E02_CONTRACT.md). Automated verification is complete in the declared desktop environment; five-member setup and named physical Android acceptance remain separate manual criteria.
+
+E03 retry-safe sync, authentication pauses, retry/receipt invariants and restart verification: [E03 contract](docs/E03_CONTRACT.md).

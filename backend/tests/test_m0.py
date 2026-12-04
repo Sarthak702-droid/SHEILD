@@ -243,3 +243,28 @@ def test_e01_login_rejects_caller_selected_role_and_site():
  for extra in [{'role':'reviewer'},{'site_id':str(SITE)},{'tenant_id':str(TENANT)}]:
   assert c.post('/api/v1/session/login',json={'identifier':'reporter@shield.demo','password':DATA['password'],**extra},headers={'Origin':'http://testserver'}).status_code==422
  assert not c.cookies.get('shield_session')
+
+def test_e03_concurrent_operation_and_report_identity_each_create_one_record():
+ c=login('reporter');_,payload,_=report(c);payload['client_report_id']=str(uuid.uuid4());key=str(uuid.uuid4())
+ def send(operation):
+  return post(login('reporter'),'/reports',payload,operation,status=201)
+ with ThreadPoolExecutor(3) as pool:receipts=list(pool.map(send,[key]*3))
+ assert receipts[0]==receipts[1]==receipts[2]
+ with ThreadPoolExecutor(3) as pool:again=list(pool.map(send,[str(uuid.uuid4()) for _ in range(3)]))
+ assert {r['report_id'] for r in again}=={receipts[0]['report_id']}
+ assert {r['case_id'] for r in again}=={receipts[0]['case_id']}
+ with transaction(TENANT) as d:
+  assert one(d,'SELECT count(*) AS n FROM reports WHERE client_report_id=%s',(payload['client_report_id'],))['n']==1
+  assert one(d,'SELECT count(*) AS n FROM case_events WHERE case_id=%s',(receipts[0]['case_id'],))['n']==1
+  assert one(d,'SELECT count(*) AS n FROM audit_events WHERE resource_id=%s',(receipts[0]['case_id'],))['n']==1
+
+def test_e03_own_lookup_is_bounded_and_cannot_be_widened():
+ owner,payload,receipt=report();other=login('reporter2')
+ assert other.get('/api/v1/reports',params={'client_report_id':payload['client_report_id']}).json()['data']==[]
+ for params in [{'mine':'false'},{'owner_id':USER['reporter']['id']},{'tenant_id':str(TENANT)},{'site_id':str(SITE)}]:
+  assert other.get('/api/v1/reports',params=params).status_code in [403,422]
+ result=other.request('GET','/api/v1/reports',json={'owner_id':USER['reporter']['id'],'client_report_id':payload['client_report_id']}).json()
+ assert receipt['report_id'] not in [r['id'] for r in result['data']]
+ for cursor in ['-1','10001','not-a-cursor']:
+  assert owner.get('/api/v1/reports',params={'cursor':cursor}).status_code==400
+ assert len(owner.get('/api/v1/reports').json()['data'])<=20

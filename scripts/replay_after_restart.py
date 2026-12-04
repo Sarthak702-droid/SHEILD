@@ -13,4 +13,8 @@ with httpx.Client(base_url='http://127.0.0.1:4180',headers={'Origin':'http://127
   value=json.loads(target.read_text())
   for _ in range(3):
    r=c.post('/api/v1/reports',json=value['body'],headers={'Idempotency-Key':value['key']});r.raise_for_status();assert r.json()['data']==value['response']
-  (R/'.runtime/restart-result.json').write_text(json.dumps({'status':'passed','scope':'Original committed response replayed three times after replacing host API with Compose API','report_id':value['response']['report_id']}));print('PASS: original report/case IDs and committed response survived the actual API restart.')
+  changed=c.post('/api/v1/reports',json={**value['body'],'description':'Changed payload must be rejected'},headers={'Idempotency-Key':value['key']});assert changed.status_code==409
+  same=c.post('/api/v1/reports',json=value['body'],headers={'Idempotency-Key':str(uuid.uuid4())});same.raise_for_status();assert same.json()['data']['report_id']==value['response']['report_id']
+  review=c.post('/api/v1/session/login',json={'identifier':'reviewer@shield.demo','password':creds['password']});review.raise_for_status()
+  case=c.get('/api/v1/cases/'+value['response']['case_id']);case.raise_for_status();events=case.json()['data']['events'];assert len(events)==1 and events[0]['event_type']=='report_received'
+  (R/'.runtime/restart-result.json').write_text(json.dumps({'status':'passed','scope':'Original committed response replayed three times after actual Compose API restart; changed payload denied; one initial event retained','report_id':value['response']['report_id'],'case_id':value['response']['case_id'],'initial_events':len(events)}));print('PASS: original report/case IDs, one initial event and replay payload protection survived the actual API restart.')

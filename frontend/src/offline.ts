@@ -49,6 +49,7 @@ export function usableLocation(location:Draft['location']):boolean{
 export function validatePhotos(files:LocalFile[]){
  if(files.length>3||files.some(f=>!['image/jpeg','image/png'].includes(f.mime)||f.blob.size===0||f.blob.size>5242880))throw new Error(t('error.photos'));
 }
+function reportPayload(draft:Draft){return {client_report_id:draft.id,site_id:draft.site_id,category:draft.category,observed_at:draft.observed_at,location:draft.location||null,landmark_text:draft.landmark_text,description:draft.description,schema_version:1,privacy_notice_version:'demo-1'}}
 export async function queueReport(draft:Draft){
  if(!draft.landmark_text.trim()&&!usableLocation(draft.location))throw new Error(t('error.requiredLocation'));
  if(draft.location&&!usableLocation(draft.location))throw new Error(t('error.location'));
@@ -60,7 +61,7 @@ export async function queueReport(draft:Draft){
   if(old&&(old.owner!==draft.owner||old.site_id!==draft.site_id))throw new Error(t('error.owner'));
   if(old&&old.state!=='draft')throw new Error(t('error.alreadySaved'));
   await db.drafts.put({...draft,state:old?.receipt?'received':'queued'});
-  if(!op)await db.outbox.put({id:draft.id,owner:draft.owner,aggregate:draft.id,kind:'report',payload:{},files:[],state:'queued',attempts:0,next_at:0,created_at:draft.created_at});
+  if(!op)await db.outbox.put({id:draft.id,owner:draft.owner,aggregate:draft.id,kind:'report',payload:reportPayload(draft),files:[],state:'queued',attempts:0,next_at:0,created_at:draft.created_at});
   else await db.outbox.update(op.id,{state:'queued',next_at:0,error:undefined});
   await db.meta.delete('working:'+draft.owner);
  });
@@ -76,6 +77,18 @@ export async function queueResult(u:User,task:any,payload:any,files:LocalFile[],
 let syncing=false;
 export const syncEvents=new EventTarget();
 const emit=()=>syncEvents.dispatchEvent(new Event('change'));
+async function pauseForSignIn(owner:string,message:string){
+ await db.transaction('rw',db.outbox,db.meta,async()=>{
+  await putMeta('sync-pause:'+owner,message);
+  await db.outbox.where('owner').equals(owner).filter(op=>op.state!=='blocked').modify({state:'auth_required',error:message});
+ });emit();
+}
+export async function resumeSync(owner:string){
+ await db.transaction('rw',db.outbox,db.meta,async()=>{
+  await db.meta.delete('sync-pause:'+owner);
+  await db.outbox.where('owner').equals(owner).filter(op=>op.state==='auth_required').modify({state:'queued',next_at:0,error:undefined});
+ });emit();
+}
 async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:string,persist?:(files:LocalFile[])=>Promise<any>){
  for(const f of files){
   if(f.state==='ready')continue;
@@ -93,46 +106,64 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
  }
  return files.map(f=>f.media_id!);
 }
+async function sendQueued(owner:string,manual:boolean){
+ if(!manual&&await readMeta('sync-pause:'+owner))return;
+ const ops=(await db.outbox.where('owner').equals(owner).toArray()).filter(op=>manual||(op.state!=='blocked'&&op.state!=='auth_required'&&op.next_at<=Date.now())).sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id)).slice(0,50);
+ if(!ops.length&&!manual)return;
+ let u:User;
+ try{u=await getSession();if(u.id!==owner)throw new ApiError(403,'Sign in as the original author to send these records.')}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
+ await cacheUser(u);await resumeSync(owner);
+ for(const op of ops){
+  try{
+   await db.outbox.update(op.id,{state:'sending',error:undefined});emit();
+   if(op.kind==='report'){
+    const draft=await db.drafts.get(op.aggregate);
+    if(!draft||draft.owner!==owner)throw new ApiError(409,'Saved source is unavailable for this author. Keep this operation and reconcile it.');
+    if(!draft.receipt){
+     // Upgrade legacy outbox entries once, before any network write. New entries snapshot at save.
+     if(!op.payload?.client_report_id){op.payload=reportPayload(draft);await db.outbox.update(op.id,{payload:op.payload})}
+     const receipt=(await post('/reports',op.payload,op.id)).data;
+     await db.drafts.update(draft.id,{receipt,state:'received'});draft.receipt=receipt;emit();
+    }
+    await uploadFiles(draft.files,draft.receipt.report_id,'source',undefined,files=>db.drafts.update(draft.id,{files}));
+    const server=(await api('/reports/'+draft.receipt.report_id)).data;await db.drafts.update(draft.id,{server,state:'received'});
+   }else{
+    if(!op.result){
+     const isAction=op.payload.action_type!==undefined;
+     const ids=await uploadFiles(op.files,op.report_id!,isAction?'action_evidence':'inspection_evidence',op.task_id,files=>db.outbox.update(op.id,{files}));
+     const result=(await post('/tasks/'+op.task_id+(isAction?'/actions':'/inspections'),{...op.payload,evidence_media_ids:ids},op.id)).data;
+     op.result=result;await db.outbox.update(op.id,{result});emit();
+    }
+    if(op.closure)await post('/cases/'+op.result.case_id+'/closure-requests',{...op.closure,expected_version:op.result.case_version,evidence_media_ids:op.files.filter(f=>f.state==='ready').map(f=>f.media_id)},op.closure_id);
+   }
+   await db.transaction('rw',db.outbox,db.meta,async()=>{await db.outbox.delete(op.id);await putMeta('last-sync:'+owner,new Date().toISOString())});
+  }catch(err){
+   const e=err as ApiError;
+   if(e.status===401){await pauseForSignIn(owner,e.message);throw e}
+   const permanent=[403,409,413,415,422].includes(e.status);
+   await db.outbox.update(op.id,{state:permanent?'blocked':'queued',attempts:op.attempts+1,next_at:Date.now()+Math.min(300000,2000*2**Math.min(op.attempts,8)+Math.random()*1000),error:(op.result?'Result recorded; review request pending. ':'')+e.message});emit();
+   if(e.status===403)break;
+  }
+ }
+ await refreshOwn(u);
+}
 export async function syncAll(owner:string,manual=true){
  if(syncing)return;syncing=true;emit();
  try{
-  const u=await getSession();if(u.id!==owner)throw new ApiError(403,'Sign in as the original author to send these records.');await cacheUser(u);
-  const ops=(await db.outbox.where('owner').equals(owner).toArray()).sort((a,b)=>a.created_at.localeCompare(b.created_at));
-  for(const op of ops){
-   if(!manual&&(op.state==='blocked'||op.next_at>Date.now()))continue;
-   try{
-    await db.outbox.update(op.id,{state:'sending',error:undefined});emit();
-    if(op.kind==='report'){
-     const draft=(await db.drafts.get(op.aggregate))!;
-     if(!draft.receipt){
-      const receipt=(await post('/reports',{client_report_id:draft.id,site_id:draft.site_id,category:draft.category,observed_at:draft.observed_at,location:draft.location||null,landmark_text:draft.landmark_text,description:draft.description,schema_version:1,privacy_notice_version:'demo-1'},op.id)).data;
-      draft.receipt=receipt;draft.state='received';await db.drafts.put(draft);emit();
-     }
-     await uploadFiles(draft.files,draft.receipt.report_id,'source',undefined,files=>db.drafts.update(draft.id,{files}));
-     const server=(await api('/reports/'+draft.receipt.report_id)).data;await db.drafts.update(draft.id,{server,state:'received'});
-    } else {
-     if(!op.result){
-      const isAction=op.payload.action_type!==undefined;
-      const ids=await uploadFiles(op.files,op.report_id!,isAction?'action_evidence':'inspection_evidence',op.task_id,files=>db.outbox.update(op.id,{files}));
-      const result=(await post('/tasks/'+op.task_id+(isAction?'/actions':'/inspections'),{...op.payload,evidence_media_ids:ids},op.id)).data;
-      op.result=result;await db.outbox.update(op.id,{result});emit();
-     }
-     if(op.closure){await post('/cases/'+op.result.case_id+'/closure-requests',{...op.closure,expected_version:op.result.case_version,evidence_media_ids:op.files.filter(f=>f.state==='ready').map(f=>f.media_id)},op.closure_id)}
-    }
-    await db.outbox.delete(op.id);await putMeta('last-sync:'+owner,new Date().toISOString());
-   }catch(err){
-    const e=err as ApiError;const permanent=[403,409,413,415,422].includes(e.status);await db.outbox.update(op.id,{state:permanent?'blocked':'queued',attempts:op.attempts+1,next_at:Date.now()+Math.min(300000,2000*2**op.attempts)+Math.random()*1000,error:(op.result?'Result recorded; review request pending. ':'')+e.message});emit();
-    if([401,403].includes(e.status))break;
-   }
-  }
-  await refreshOwn(u);await prepare(u);
+  // Web Locks serialize same-origin tabs; server idempotency remains authoritative after crashes.
+  if(navigator.locks)await navigator.locks.request('shield-sync:'+owner,{ifAvailable:true},lock=>lock?sendQueued(owner,manual):undefined);
+  else await sendQueued(owner,manual);
  }finally{syncing=false;emit()}
 }
 export async function refreshOwn(u:User){
  let cursor:string|null=null;
  for(let page=0;page<5;page++){
   const data:any=await api('/reports?mine=true'+(cursor?'&cursor='+cursor:''));
-  for(const server of data.data){const old=await db.drafts.get(server.client_report_id);await db.drafts.put(old?{...old,server,state:'received',receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}})}
+  await db.transaction('rw',db.drafts,async()=>{for(const server of data.data){
+   const old=await db.drafts.get(server.client_report_id);
+   if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
+   await db.drafts.put(old?{...old,server,state:'received',receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
+  }})
   cursor=data.next_cursor;if(!cursor)break;
  }
  emit();
