@@ -116,7 +116,9 @@ async function sendQueued(owner:string,manual:boolean){
  let u:User;
  try{u=await getSession();if(u.id!==owner)throw new ApiError(403,'Sign in as the original author to send these records.')}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
  await cacheUser(u);await resumeSync(owner);
- for(const op of ops){
+ for(const snapshot of ops){
+  const op=await db.outbox.get(snapshot.id);
+  if(!op||op.owner!==owner||(!manual&&(op.state==='blocked'||op.state==='auth_required'||op.next_at>Date.now())))continue;
   try{
    await db.outbox.update(op.id,{state:'sending',error:undefined});emit();
    if(op.kind==='report'){
@@ -177,10 +179,10 @@ export async function refreshOwn(u:User){
  }
  emit();
 }
-async function editMediaWhenIdle(owner:string,edit:()=>Promise<void>){
+async function editMediaWhenIdle<T>(owner:string,edit:()=>Promise<T>):Promise<T>{
  if(activeSync)await activeSync.catch(()=>{});
- if(navigator.locks)await navigator.locks.request('shield-sync:'+owner,edit);
- else await edit();
+ if(navigator.locks)return navigator.locks.request('shield-sync:'+owner,edit);
+ return edit();
 }
 export async function replacePhotos(draft:Draft,files:LocalFile[]){
  await editMediaWhenIdle(draft.owner,()=>db.transaction('rw',db.drafts,db.outbox,async()=>{
@@ -203,6 +205,7 @@ export async function replaceResultPhotos(owner:string,id:string,files:LocalFile
  }));emit();
 }
 export async function reconcileTaskIntent(owner:string,id:string){
+ return editMediaWhenIdle(owner,async()=>{
  const saved=await db.outbox.get(id);
  if(!saved?.task_id||saved.owner!==owner)throw new Error('Open your own saved task intent.');
  const current=(await api('/tasks/'+saved.task_id)).data;
@@ -216,4 +219,5 @@ export async function reconcileTaskIntent(owner:string,id:string){
   await putMeta('taskwork:'+owner+':'+op.task_id,{form,files:op.files,reconciled_from:op.id});
   await db.outbox.delete(op.id);
  });emit();return saved.task_id;
+ });
 }

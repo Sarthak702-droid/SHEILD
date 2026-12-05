@@ -56,6 +56,8 @@ test('Keyboard and small-screen workspace: focus, active page, readiness and ref
   await page.getByText('Field readiness', {exact: true}).click();
   await expect(page.getByText('Server sending still requires a valid session.', {exact: false})).toBeVisible();
   await expect(page.getByText('Device storage', {exact: true})).toBeVisible();
+  await page.getByRole('button',{name:'No photo / unsafe to capture'}).click();
+  await expect(page.getByRole('combobox',{name:'Category',exact:true})).toBeFocused();
   await page.setViewportSize({width: 360, height: 800});
   for (const route of ['/app/report', '/app/reports', '/app/sync', '/help', '/privacy']) {
     await page.goto(route);
@@ -79,7 +81,7 @@ test('Review workspace: case stage, readable owner, queue freshness and narrow-s
 test('Idle automatic sync does not repeatedly refresh field tasks', async ({page}) => {
   await page.clock.install();
   await login(page, 'contractor');
-  await expect(page.getByText('Offline shell and configuration prepared', {exact: false})).toBeVisible();
+  await expect(page.locator('.field-checklist').getByText('Prepared', {exact: true})).toBeVisible();
   await expect(page.getByRole('heading', {name: 'My tasks', exact: true})).toBeVisible();
   await page.waitForLoadState('networkidle');
   let refreshes = 0;
@@ -93,10 +95,22 @@ test('Idle automatic sync does not repeatedly refresh field tasks', async ({page
 test('Idle field readiness expires without inventing a successful refresh', async ({page}) => {
   await page.clock.install();
   await login(page);
-  await expect(page.getByText('Offline shell and configuration prepared', {exact: false})).toBeVisible();
+  await expect(page.locator('.field-checklist').getByText('Prepared', {exact: true})).toBeVisible();
   await page.clock.fastForward(24 * 3600000 + 1000);
-  await expect(page.getByText('Field preparation needed', {exact: false})).toBeVisible();
+  await expect(page.locator('.field-checklist').getByText('Preparation needed', {exact: true})).toBeVisible();
   await page.getByText('Field readiness', {exact: true}).click();
   await expect(page.getByText('Sign in online to renew', {exact: false})).toBeVisible();
   await expect(page.locator('.sync-freshness')).toContainText('Last successful sync: not yet');
+});
+
+test('Refused sign-out with queued work keeps the unsaved-edit warning active',async({page,context})=>{
+ await login(page);await expect(page.locator('.field-checklist').getByText('Prepared',{exact:true})).toBeVisible();
+ await context.setOffline(true);await page.getByRole('button',{name:'No photo / unsafe to capture'}).click();await page.getByLabel(/Landmark/).fill('SYNTHETIC queued before sign-out refusal');await page.getByRole('button',{name:'Save report on this device'}).click();
+ await page.getByRole('link',{name:'Report',exact:true}).click();await page.getByRole('button',{name:'No photo / unsafe to capture'}).click();
+ await page.evaluate(()=>{const original=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args:any[]){if(this.name==='drafts')throw new DOMException('Fixture storage failure','QuotaExceededError');return original.apply(this,args as any)}});
+ await page.getByLabel(/What did you observe/).fill('Latest unsaved note must retain its leave warning.');await expect(page.getByRole('alert')).toContainText('Could not save');
+ let unexpected=false;const accept=async(dialog:any)=>{unexpected=true;await dialog.accept()};page.on('dialog',accept);
+ await page.getByRole('button',{name:'Sign out'}).click();await expect(page.getByRole('status').filter({hasText:'Pending evidence remains'})).toBeVisible();expect(unexpected).toBe(false);page.off('dialog',accept);
+ const warning=page.waitForEvent('dialog');const click=page.getByRole('link',{name:'My reports',exact:true}).click();const dialog=await warning;expect(dialog.message()).toContain('not been saved');await dialog.dismiss();await click;
+ await expect(page.getByLabel(/What did you observe/)).toHaveValue('Latest unsaved note must retain its leave warning.');
 });

@@ -97,10 +97,21 @@ GRANT SELECT,INSERT,UPDATE ON devices,cases,tasks,media_assets,jobs TO shield_ap
 GRANT SELECT,INSERT ON reports,results,evidence_links,case_events,audit_events,sync_operations,change_log TO shield_app;
 GRANT SELECT ON tenants,tasks,cases TO shield_worker;
 GRANT SELECT,UPDATE ON media_assets,jobs TO shield_worker;
--- Column grants permit live revocation checks without reading Auth tokens/passwords.
-GRANT USAGE ON SCHEMA auth TO shield_app;
-GRANT SELECT(id,user_id,not_after) ON auth.sessions TO shield_app;
-GRANT SELECT(id,banned_until,deleted_at) ON auth.users TO shield_app;
+-- Supabase owns Auth tables and enables RLS on them. A boolean-only helper,
+-- owned by the migration administrator, is the narrowly scoped bridge.
+-- It is private, callable only by the server role, and bound to verified JWT subject.
+CREATE FUNCTION shield.identity_session_active(expected_user uuid,expected_session uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog
+AS $$
+ SELECT expected_user IS NOT NULL AND expected_user=auth.uid() AND EXISTS(
+  SELECT 1 FROM auth.sessions s JOIN auth.users a ON a.id=s.user_id
+  WHERE s.id=expected_session AND s.user_id=expected_user
+   AND (s.not_after IS NULL OR s.not_after>now())
+   AND (a.banned_until IS NULL OR a.banned_until<now()) AND a.deleted_at IS NULL
+ );
+$$;
+REVOKE ALL ON FUNCTION shield.identity_session_active(uuid,uuid) FROM PUBLIC,anon,authenticated,shield_worker;
+GRANT EXECUTE ON FUNCTION shield.identity_session_active(uuid,uuid) TO shield_app;
 ALTER TABLE sites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sites FORCE ROW LEVEL SECURITY;
 CREATE POLICY scoped ON sites TO shield_app,shield_worker USING (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid);

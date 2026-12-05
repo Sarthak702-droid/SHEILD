@@ -7,6 +7,8 @@ services:
       context: ..
       dockerfile: infra/Dockerfile
     env_file: ../.runtime/supabase-api.env
+    volumes:
+      - ../supabase:/app/supabase:ro
     ports:
       - "127.0.0.1:4180:4180"
     healthcheck:
@@ -18,4 +20,6 @@ services:
     restart: unless-stopped
     image: shield-supabase:local
     env_file: ../.runtime/supabase-worker.env
+    volumes:
+      - ../supabase:/app/supabase:ro
     command: [python, -m, backend.app.worker]

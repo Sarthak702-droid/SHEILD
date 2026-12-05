@@ -1,9 +1,11 @@
 """Supabase verifies identity; SHIELD's database remains the authority for permissions."""
+import atexit
 import base64
 import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -16,6 +18,10 @@ SUPABASE_URL = os.environ.get('SUPABASE_URL', '').rstrip('/')
 PUBLISHABLE_KEY = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
 GOOGLE_ENABLED = os.environ.get('SUPABASE_GOOGLE_ENABLED', 'false').lower() == 'true'
 EMAIL_ENABLED = os.environ.get('SUPABASE_EMAIL_ENABLED', 'true').lower() == 'true'
+# Enable only after a code template and real sender delivery have been verified.
+EMAIL_OTP_ENABLED = os.environ.get('SUPABASE_EMAIL_OTP_ENABLED', 'false').lower() == 'true'
+HTTP_CLIENT=httpx.Client(timeout=10,follow_redirects=False,limits=httpx.Limits(max_connections=20,max_keepalive_connections=10))
+atexit.register(HTTP_CLIENT.close)
 
 def validate_configuration():
     if AUTH_MODE not in {'local', 'supabase'}:
@@ -35,14 +41,17 @@ def public_config():
     if AUTH_MODE != 'supabase':
         return {'mode': 'local'}
     return {'mode': 'supabase', 'url': SUPABASE_URL, 'publishable_key': PUBLISHABLE_KEY,
-            'google_enabled': GOOGLE_ENABLED, 'email_enabled': EMAIL_ENABLED}
+            'google_enabled': GOOGLE_ENABLED, 'email_enabled': EMAIL_ENABLED,
+            'email_otp_enabled': EMAIL_OTP_ENABLED}
+
+JWT_RE=re.compile(r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$')
 
 def verified_identity(token):
     """Never authorize from an unverified JWT or user-editable metadata."""
-    if not token or len(token) > 16384:
+    if not token or len(token) > 16384 or not JWT_RE.fullmatch(token):
         raise HTTPException(401, 'Sign in to send. Your local records are preserved.')
     try:
-        response = httpx.get(SUPABASE_URL + '/auth/v1/user',
+        response = HTTP_CLIENT.get(SUPABASE_URL + '/auth/v1/user',
                              headers={'apikey': PUBLISHABLE_KEY, 'Authorization': 'Bearer ' + token},
                              timeout=10, follow_redirects=False)
     except httpx.RequestError:
@@ -74,7 +83,7 @@ def csrf_for(session_id, key):
 
 def revoke_session(token):
     try:
-        response = httpx.post(SUPABASE_URL + '/auth/v1/logout?scope=local',
+        response = HTTP_CLIENT.post(SUPABASE_URL + '/auth/v1/logout?scope=local',
                               headers={'apikey': PUBLISHABLE_KEY, 'Authorization': 'Bearer ' + token},
                               timeout=10, follow_redirects=False)
     except httpx.RequestError:

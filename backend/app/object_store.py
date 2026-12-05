@@ -2,7 +2,7 @@
 
 Supabase keys stay server-side. Supabase Storage URLs are never returned as bearer links.
 """
-import os
+import atexit,os
 from functools import wraps
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -31,7 +31,7 @@ def storage_io(method):
     @wraps(method)
     def checked(*args,**kwargs):
         try:return method(*args,**kwargs)
-        except httpx.RequestError:raise OSError('Private storage connection failed.') from None
+        except (httpx.RequestError,httpx.StreamError):raise OSError('Private storage connection failed.') from None
     return checked
 
 class SupabaseObjects:
@@ -43,6 +43,7 @@ class SupabaseObjects:
         if not bucket or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789-' for c in bucket):raise ValueError('Invalid private bucket name.')
         self.url=url.rstrip('/')+'/storage/v1/object';self.bucket=bucket
         self.client=client or httpx.Client(timeout=30,follow_redirects=False)
+        if client is None:atexit.register(self.client.close)
         self.headers={'apikey':secret}
     def object_url(self,key,authenticated=False):
         if not key or Path(key).name!=key or key in {'.','..'} or '\\' in key:raise ValueError('Invalid object key.')

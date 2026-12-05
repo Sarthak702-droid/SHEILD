@@ -13,7 +13,7 @@ from .db import transaction,one,rows,ROOT
 from . import supabase_auth
 from .object_store import configured_store
 from .models import Login,Report,Review,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media
-from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,signed_url,verify_url,LOCAL,ORIGINS
+from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL
 app=FastAPI(title='SHIELD M0 · synthetic demonstration',version='0.1.0')
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
 OBJECTS=configured_store(MEDIA)
@@ -45,11 +45,16 @@ def ready():
     return {'status':'ready','mode':'synthetic-demo','ai':'disabled'}
 @app.get('/api/v1/auth/config')
 def auth_config(request:Request):return envelope(supabase_auth.public_config(),request)
+@app.get('/api/v1/session/status')
+def session_status(request:Request):
+    has_auth=bool(request.cookies.get('shield_session') or request.cookies.get('shield_supabase_session') or request.headers.get('authorization','').startswith('Bearer '))
+    return envelope({'authenticated':has_auth},request)
 @app.post('/api/v1/session/login')
 def login(body:Login,request:Request,response:Response):
     if supabase_auth.AUTH_MODE=='supabase':fail(404,'Use the configured Supabase sign-in provider.')
-    if request.headers.get('origin') not in ORIGINS:fail(403,'Request origin is not allowed.')
-    key=hashlib.sha256((request.client.host+body.identifier.lower()).encode()).hexdigest()
+    check_origin(request)
+    host=request.client.host if request.client else 'unknown'
+    key=hashlib.sha256((host+body.identifier.lower()).encode()).hexdigest()
     with transaction() as c:
         if one(c,"SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s AND NOT successful AND occurred_at>now()-interval '10 minutes'",(key,))['n']>=20:fail(429,'Too many attempts. Wait ten minutes before trying again.')
         attempt=one(c,'INSERT INTO login_attempts(key_hash) VALUES(%s) RETURNING id',(key,))['id']
@@ -76,7 +81,7 @@ def logout(request:Request,response:Response,u=Depends(actor)):
     if supabase_auth.AUTH_MODE=='supabase':
         supabase_auth.revoke_session(request.state.supabase_token)
     else:
-        with transaction() as c:c.execute('UPDATE sessions SET expires_at=now() WHERE token_hash=%s',(hashlib.sha256(request.cookies['shield_session'].encode()).hexdigest(),))
+        with transaction() as c:c.execute('UPDATE sessions SET expires_at=now() WHERE token_hash=%s',(hashlib.sha256(request.cookies.get('shield_session','').encode()).hexdigest(),))
     response.delete_cookie('shield_session',path='/');response.delete_cookie('shield_supabase_session',path='/');return envelope({'signed_out':True},request)
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
@@ -121,8 +126,10 @@ def create(body:Report,request:Request,u=Depends(actor)):
 def own(request:Request,mine:bool=True,client_report_id:uuid.UUID|None=None,cursor:str|None=None,u=Depends(actor)):
     if not mine:fail(403,'Own-report lookup is required.')
     if set(request.query_params)-{'mine','client_report_id','cursor'}:fail(422,'Unsupported lookup filter.')
-    try:offset=int(cursor or '0');assert 0<=offset<=10000
-    except (ValueError,AssertionError):fail(400,'Invalid cursor.')
+    try:
+        offset=int(cursor or '0')
+        if not 0<=offset<=10000:raise ValueError
+    except ValueError:fail(400,'Invalid cursor.')
     with transaction(u['tenant_id']) as c:
         rs=rows(c,'SELECT * FROM reports WHERE reporter_id=%s AND (%s::uuid IS NULL OR client_report_id=%s) ORDER BY received_at DESC,id DESC LIMIT 21 OFFSET %s',(u['id'],client_report_id,client_report_id,offset))
         result=[report_view(c,u,r) for r in rs[:20] if operational(u,r['site_id'])]
@@ -330,30 +337,43 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
         fail(503,'Private storage is unavailable. Your report is retained; retry the photo.')
     finally:
         if stored and not linked:
-            await run_in_threadpool(OBJECTS.delete,key)
+            try:await run_in_threadpool(OBJECTS.delete,key)
+            except OSError:pass
     return envelope({'uploaded':True,'media_id':media_id},request)
 @app.post('/api/v1/media/{media_id}/complete',status_code=202)
 def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
-        m=resource(c,'media_assets',media_id)
-        if m['uploader_id']!=u['id']:fail(403,'Only this uploader can finalize the asset.')
-        r=resource(c,'reports',m['report_id']);require(u,r['site_id'],{'reporter','inspector','contractor','reviewer'})
-        if m['task_id']:
-            task=resource(c,'tasks',m['task_id'])
+    def authorized(c):
+        asset=resource(c,'media_assets',media_id)
+        if asset['uploader_id']!=u['id']:fail(403,'Only this uploader can finalize the asset.')
+        report=resource(c,'reports',asset['report_id']);require(u,report['site_id'],{'reporter','inspector','contractor','reviewer'})
+        if asset['task_id']:
+            task=resource(c,'tasks',asset['task_id'])
             if task['assignee_id']!=u['id']:fail(403,'This proof task is no longer assigned to you.')
+        return asset
+    with transaction(u['tenant_id']) as c:
+        snapshot=authorized(c)
+        replay=command_replay(c,u,request,{})
+        if replay is not None:return envelope(replay,request)
+        key=snapshot['object_key'] if snapshot['state']=='uploading' else None
+    # A slow Storage service never holds a database connection or row lock.
+    try:present=OBJECTS.exists(key) if key else False
+    except OSError:fail(503,'Private storage is unavailable. Your report is retained; retry validation.')
+    with transaction(u['tenant_id']) as c:
+        authorized(c)
         def perform():
-            x=one(c,'SELECT * FROM media_assets WHERE id=%s FOR UPDATE',(media_id,))
-            if x['state']=='uploading' and x['object_key'] and OBJECTS.exists(x['object_key']):
+            asset=one(c,'SELECT * FROM media_assets WHERE id=%s FOR UPDATE',(media_id,))
+            if asset['state']=='uploading':
+                if not present or not key or asset['object_key']!=key:fail(409,'Upload bytes before requesting validation, then retry with current facts.')
                 c.execute("UPDATE media_assets SET state='quarantined' WHERE id=%s",(media_id,))
                 c.execute('INSERT INTO jobs(id,tenant_id,media_id,kind,dedupe_key) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',(ident(),u['tenant_id'],media_id,'media.validate','media:'+str(media_id)))
-            elif x['state'] not in ['quarantined','ready','rejected']:fail(409,'Upload bytes before requesting validation.')
+            elif asset['state'] not in ['quarantined','ready','rejected']:fail(409,'Upload bytes before requesting validation.')
             return {'media_id':media_id,'state':'quarantined'}
         out=command(c,u,request,{},perform)
     return envelope(out,request)
 @app.get('/api/v1/media/{media_id}/download')
 def download(media_id:uuid.UUID,request:Request,variant:Literal['derivative','original']='derivative',u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
-        m=resource(c,'media_assets',media_id);can_media(c,u,m)
+        m=resource(c,'media_assets',media_id);can_media(c,u,m,original=(variant=='original'))
         if m['state']!='ready':fail(409,'This photo is not ready. The report remains available.')
         c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'media_original_view' if variant=='original' else 'media_view',media_id,request.state.request_id))
         out={'url':signed_url(m,u,'original' if variant=='original' else 'download'),'expires_in':300,'variant':variant}
@@ -361,14 +381,15 @@ def download(media_id:uuid.UUID,request:Request,variant:Literal['derivative','or
 @app.get('/api/v1/media/{media_id}/bytes')
 def media_bytes(media_id:uuid.UUID,request:Request,u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
-        m=resource(c,'media_assets',media_id);can_media(c,u,m)
+        m=resource(c,'media_assets',media_id)
         kind=request.query_params.get('kind','download')
+        can_media(c,u,m,original=(kind=='original'))
         if kind not in ['download','original']:fail(403,'A fresh download instruction is required.')
         verify_url(request,m,u,kind)
         if m['state']!='ready':fail(409,'Photo not ready.')
         original=kind=='original';key=m['object_key'] if original else m['derivative_key']
     try:data=OBJECTS.read(key)
-    except OSError:fail(503,'Private storage is unavailable. Reconnect and retry.')
+    except (OSError,ValueError):fail(503,'Private storage is unavailable. Reconnect and retry.')
     headers={'Cache-Control':'private, no-store'}
     if original:headers['Content-Disposition']='attachment; filename="shield-original-'+str(media_id)+('.png' if m['mime']=='image/png' else '.jpg')+'"'
     return Response(data,media_type=m['mime'] if original else 'image/jpeg',headers=headers)
@@ -380,5 +401,8 @@ if DIST.exists():
     @app.get('/{path:path}',include_in_schema=False)
     def frontend(path:str):
         if path.startswith('api/'):fail(404,'Endpoint not available.')
-        if path in ['sw.js','manifest.webmanifest','icon.svg']:return FileResponse(DIST/path,headers={'Cache-Control':'no-cache'})
+        if path in ['sw.js','manifest.webmanifest','icon.svg']:
+            asset=DIST/path
+            if not asset.is_file():fail(404,'Asset not available.')
+            return FileResponse(asset,headers={'Cache-Control':'no-cache'})
         return FileResponse(DIST/'index.html',headers={'Cache-Control':'no-cache'})

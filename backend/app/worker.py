@@ -37,7 +37,7 @@ def retry(job):
         return True
 
 def process(job):
-    output=None
+    output=None;publication_attempted=False
     try:
         with transaction(job['tenant_id']) as c:m=one(c,'SELECT * FROM media_assets WHERE id=%s',(job['media_id'],))
         data=OBJECTS.read(m['object_key'])
@@ -52,16 +52,19 @@ def process(job):
                     im.verify()
                 with Image.open(BytesIO(data)) as im:
                     im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((1600,1600))
-            except OSError as exc:raise ValueError('Photo decoding failed.') from exc
+            except (OSError,SyntaxError,EOFError) as exc:raise ValueError('Photo decoding failed.') from exc
             output=str(job['id'])+'-'+str(job['lease_token'])+'.jpg'
             rendered=BytesIO();im.save(rendered,'JPEG',quality=82)
             OBJECTS.write(output,rendered.getvalue(),'image/jpeg')
-        if not publish(job,True,output,sha):OBJECTS.delete(output)
+        # Keep attempt bytes after any publication attempt: a lost COMMIT reply
+        # can still mean the pointer is committed. Later orphan collection is safe.
+        publication_attempted=True
+        publish(job,True,output,sha)
     except (ValueError,UnidentifiedImageError,Image.DecompressionBombError,Image.DecompressionBombWarning) as exc:
-        if output:OBJECTS.delete(output)
+        if output and not publication_attempted:OBJECTS.delete(output)
         publish(job,False,error='Photo could not be validated. Replace it with a valid JPEG or PNG.')
     except Exception:
-        if output:OBJECTS.delete(output)
+        if output and not publication_attempted:OBJECTS.delete(output)
         retry(job)
         raise
 
@@ -82,9 +85,15 @@ def sweep(tenant):
         if file.is_file() and file.name not in referenced and time.time()-file.stat().st_mtime>72*3600:
             file.unlink(missing_ok=True)
 
+def tenant_ids():
+    # The local demo loop excludes disposable lease-test tenants. Hosted mode
+    # discovers actual tenants instead of carrying the original demo allowlist.
+    if os.environ.get('AUTH_MODE')!='supabase' and os.environ.get('SHIELD_LOCAL_DEMO')=='1':return TENANTS
+    with transaction() as c:return [row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
+
 def once():
     did=False
-    with transaction() as c:tenants=[row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
+    tenants=tenant_ids()
     for t in tenants:
         j=claim(t)
         if j:process(j);did=True
@@ -96,7 +105,6 @@ if __name__=='__main__':
             if not once():time.sleep(.4)
             ticks+=1
             if ticks%300==0:
-                with transaction() as c:tenants=[row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
-                for t in tenants:sweep(t)
+                for t in tenant_ids():sweep(t)
         except Exception:
             print('Worker transient failure; durable job retained.',flush=True);time.sleep(2)

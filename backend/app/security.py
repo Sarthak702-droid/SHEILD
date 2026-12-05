@@ -7,20 +7,27 @@ from .db import transaction,one,rows
 from . import supabase_auth
 KEY=os.environ['MEDIA_SIGNING_KEY'].encode()
 LOCAL=os.environ.get('SHIELD_LOCAL_DEMO')=='1'
-ORIGINS=set(os.environ.get('ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180,http://127.0.0.1:5173,http://localhost:5173,http://testserver').split(','))
+ORIGINS={o.strip().rstrip('/') for o in os.environ.get('ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180,http://127.0.0.1:5173,http://localhost:5173,http://testserver').split(',') if o.strip()}
+def check_origin(request:Request):
+    origin=request.headers.get('origin','').strip().rstrip('/')
+    if not origin or origin not in ORIGINS:fail(403,'Request origin is not allowed.')
 def fail(code,detail):raise HTTPException(code,detail)
 def ident():return str(uuid.uuid4())
 def safe(x):return jsonable_encoder(x)
 def digest(x):return hashlib.sha256(json.dumps(safe(x),sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def actor(request:Request):
+    identity=None
+    if supabase_auth.AUTH_MODE == 'supabase':
+        header=request.headers.get('authorization','')
+        token=header[7:] if header.startswith('Bearer ') else request.cookies.get('shield_supabase_session','')
+        # Never reserve a database connection while waiting on the identity provider.
+        identity=supabase_auth.verified_identity(token)
     with transaction() as c:
-        if supabase_auth.AUTH_MODE == 'supabase':
-            header=request.headers.get('authorization','')
-            token=header[7:] if header.startswith('Bearer ') else request.cookies.get('shield_supabase_session','')
-            identity=supabase_auth.verified_identity(token)
+        if identity is not None:
             # JWT logout/revocation is checked against the live session, not token expiry alone.
-            alive=one(c,"SELECT s.id FROM auth.sessions s JOIN auth.users a ON a.id=s.user_id WHERE s.id=%s AND s.user_id=%s AND (s.not_after IS NULL OR s.not_after>now()) AND (a.banned_until IS NULL OR a.banned_until<now()) AND a.deleted_at IS NULL",(identity['session_id'],identity['user_id']))
-            if not alive:fail(401,'This identity session has ended. Sign in again; saved work is retained.')
+            c.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(identity['user_id']),'session_id':str(identity['session_id'])}),))
+            alive=one(c,'SELECT shield.identity_session_active(%s,%s) AS active',(identity['user_id'],identity['session_id']))
+            if not alive or not alive['active']:fail(401,'This identity session has ended. Sign in again; saved work is retained.')
             u=one(c,'SELECT * FROM users WHERE auth_user_id=%s AND active',(identity['user_id'],))
             if not u:fail(403,'Access not configured. Ask your SHIELD coordinator to assign your account to a site.')
             u['csrf']=supabase_auth.csrf_for(identity['session_id'],KEY)
@@ -33,7 +40,7 @@ def actor(request:Request):
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
     if request.method not in ('GET','HEAD','OPTIONS'):
-        if request.headers.get('origin') not in ORIGINS:fail(403,'Request origin is not allowed.')
+        check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')
     u['request']=request
     return u
@@ -60,8 +67,10 @@ def can_report(c,u,r):
     case=one(c,'SELECT * FROM cases WHERE primary_report_id=%s',(r['id'],))
     if case:can_case(c,u,case);return
     fail(404,'This record is not available in your scope.')
-def can_media(c,u,m):
+def can_media(c,u,m,original=False):
     r=resource(c,'reports',m['report_id']);can_report(c,u,r)
+    if original and m['uploader_id']!=u['id'] and 'reviewer' not in roles(u,r['site_id']):
+        fail(403,'Original media is restricted to its uploader and authorized reviewers.')
     if m['purpose']=='source' or 'reviewer' in roles(u,r['site_id']):return
     task=resource(c,'tasks',m['task_id'])
     if task['assignee_id']==u['id'] and roles(u,task['site_id']).intersection({'inspector','contractor'}):return
@@ -79,6 +88,16 @@ def lock_case(c,id,version):
 def advance(c,case,status,**values):
     case.update(status=status,version=case['version']+1,**values)
     c.execute('UPDATE cases SET status=%s,version=%s,visual_relevance=%s,disposition=%s,proof_actor_id=%s,closure_outcome=%s WHERE id=%s',(case['status'],case['version'],case.get('visual_relevance'),case.get('disposition'),case.get('proof_actor_id'),case.get('closure_outcome'),case['id']))
+def command_replay(c,u,request,body):
+    key=request.headers.get('idempotency-key','')
+    try:uuid.UUID(key)
+    except ValueError:fail(422,'A stable UUID Idempotency-Key is required.')
+    old=one(c,'SELECT * FROM sync_operations WHERE tenant_id=%s AND actor_id=%s AND route=%s AND operation_id=%s',(u['tenant_id'],u['id'],request.url.path,key))
+    if old:
+        if old['payload_hash']!=digest(body):fail(409,'That operation ID was already used for different input.')
+        return old['response']
+    return None
+
 def command(c,u,request,body,perform):
     key=request.headers.get('idempotency-key','')
     try:uuid.UUID(key)

@@ -1,13 +1,37 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
-export type AuthConfig = {mode:'local'|'supabase';url?:string;publishable_key?:string;google_enabled?:boolean;email_enabled?:boolean};
+export type AuthConfig = {mode:'local'|'supabase';url?:string;publishable_key?:string;google_enabled?:boolean;email_enabled?:boolean;email_otp_enabled?:boolean};
 let configRequest:Promise<AuthConfig>|undefined;
 let clientRequest:Promise<SupabaseClient|null>|undefined;
 
 export function authConfig():Promise<AuthConfig> {
-  if(!configRequest) configRequest=fetch('/api/v1/auth/config',{credentials:'same-origin',cache:'no-store'})
-    .then(async response=>{if(!response.ok)throw new Error('Could not load sign-in settings. Reconnect and retry.');return (await response.json()).data as AuthConfig})
-    .catch(error=>{configRequest=undefined;throw error});
+  if(!configRequest){
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),10000);
+    configRequest=fetch('/api/v1/auth/config',{credentials:'same-origin',cache:'no-store',signal:controller.signal})
+      .then(async response=>{if(!response.ok)throw new Error('Could not load sign-in settings. Reconnect and retry.');return (await response.json()).data as AuthConfig})
+      .catch(error=>{configRequest=undefined;throw error})
+      .finally(()=>clearTimeout(timer));
+  }
   return configRequest;
+}
+/** Bound provider/configuration work as well as the final application request. */
+export function untilAborted<T>(work:()=>Promise<T>,signal:AbortSignal):Promise<T> {
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{signal.removeEventListener('abort',abort);reject(new DOMException('Request cancelled','AbortError'))};
+    if(signal.aborted){abort();return;}
+    signal.addEventListener('abort',abort,{once:true});
+    work().then(value=>{signal.removeEventListener('abort',abort);resolve(value)},error=>{signal.removeEventListener('abort',abort);reject(error)});
+  });
+}
+/** Bound provider requests while preserving SDK cancellation and session locking. */
+async function providerFetch(input:RequestInfo|URL,init?:RequestInit):Promise<Response>{
+ const controller=new AbortController();
+ const caller=init?.signal||(input instanceof Request?input.signal:undefined);
+ const abort=()=>controller.abort(caller?.reason);
+ if(caller?.aborted)abort();else caller?.addEventListener('abort',abort,{once:true});
+ const timer=setTimeout(()=>controller.abort(),30000);
+ try{return await fetch(input,{...init,signal:controller.signal})}
+ finally{clearTimeout(timer);caller?.removeEventListener('abort',abort)}
 }
 export async function authClient():Promise<SupabaseClient|null> {
   if(!clientRequest) clientRequest=(async()=>{
@@ -15,7 +39,7 @@ export async function authClient():Promise<SupabaseClient|null> {
     if(config.mode==='local')return null;
     if(!config.url||!config.publishable_key?.startsWith('sb_publishable_'))throw new Error('Supabase sign-in is not configured.');
     const {createClient}=await import('@supabase/supabase-js');
-    return createClient(config.url,config.publishable_key,{auth:{flowType:'pkce',detectSessionInUrl:false,persistSession:true,autoRefreshToken:true}});
+    return createClient(config.url,config.publishable_key,{global:{fetch:providerFetch},auth:{flowType:'pkce',detectSessionInUrl:false,persistSession:true,autoRefreshToken:true}});
   })().catch(error=>{clientRequest=undefined;throw error});
   return clientRequest;
 }

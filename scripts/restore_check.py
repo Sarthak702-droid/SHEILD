@@ -14,7 +14,7 @@ try:
  with dump.open('rb') as inp:subprocess.run(['docker','exec','-i',container,'pg_restore','-U','shield_owner','-d',restore,'--exit-on-error'],stdin=inp,check=True)
  with psycopg.connect(target,row_factory=psycopg.rows.dict_row) as c:
   counts={t:c.execute(sql.SQL('SELECT count(*) AS n FROM {}').format(sql.Identifier(t))).fetchone()['n'] for t in ['reports','cases','case_events','tasks','media_assets']}
-  files=c.execute("SELECT state,object_key,derivative_key,sha256 FROM media_assets WHERE state<>'expired' AND (object_key IS NOT NULL OR derivative_key IS NOT NULL)").fetchall()
+  files=c.execute("SELECT state,object_key,derivative_key,sha256 FROM media_assets WHERE state='ready' OR (state<>'expired' AND (object_key IS NOT NULL OR derivative_key IS NOT NULL))").fetchall()
   manifest={}
   for f in files:
    if f['state']=='ready':assert f['object_key'] and f['derivative_key'] and f['sha256']

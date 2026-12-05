@@ -556,9 +556,14 @@
       "at": "2026-12-04T10:25:11.210944+00:00",
       "epic": "E09",
       "message": "PRD/UX completion pass: 25 backend and 27 browser tests passed; production build, restore and planning checks passed. Brand UI, keyboard navigation, readiness expiry, privacy-safe receipt history and due-grouped tasks verified. Two CodeRabbit minor findings fixed, major hypothesis refuted; verification review interrupted. Manual gates remain pending."
+    },
+    {
+      "at": "2026-12-04T11:18:10.887312+00:00",
+      "epic": "E01",
+      "message": "Supabase Auth/Database/private Storage integration prepared. 42 backend and 32 browser scenarios pass, including RLS, live-session checks, private transfer, PKCE and stalled-auth recovery. Runtime remains local. Hosted project access, real provider checks, advisors and cutover are pending; post-fix CodeRabbit review is running."
     }
   ],
-  "updated_at": "2026-12-04T10:25:11.210944+00:00",
+  "updated_at": "2026-12-04T18:21:23.433130+00:00",
   "summary": {
     "backend_tests": 25,
     "browser_scenarios": 22,
@@ -588,6 +593,26 @@
     "offline_burst_submissions": 20,
     "browser_tests": 27,
     "ui_review": "Desktop and 360px screenshots; keyboard, reflow, unsaved-edit recovery, idle sync and readiness expiry verified",
-    "coderabbit": "Initial review: two minor findings fixed; major restore hypothesis refuted from source. Verification interrupted by SIGTERM at 217s; no clean second review claimed."
+    "coderabbit": "Initial review: two minor findings fixed; major restore hypothesis refuted from source. Verification interrupted by SIGTERM at 217s; no clean second review claimed.",
+    "supabase": {
+      "state": "hosted_runtime_configured_awaiting_google_and_identity_acceptance",
+      "backend_tests": 46,
+      "browser_tests": 34,
+      "provider_tests": "Auth/Storage HTTP and Google browser responses mocked; database roles/RLS/copy use real isolated PostgreSQL",
+      "hosted_migration": "3 migrations applied; 19 private application tables with forced RLS and private evidence bucket; no data transfer",
+      "hosted_advisors": "Security, performance and health complete; zero warning/critical issues after runtime provisioning",
+      "google_live_sign_in": "pending: provider disabled, empty form; exposed client secret requires owner replacement",
+      "post_fix_review": "Frontend CodeRabbit review completed: three minor findings addressed; final browser verification running",
+      "browser_verification": "34 passed in complete sequential run; previous timeout also passed targeted rerun.",
+      "auth_configuration": "Invited-only email confirmed; exact local callbacks; Google credentials pending",
+      "runtime_connections": "API and worker TLS logins verified; no superuser/BYPASSRLS; secret and runtime files mode 0600",
+      "source_backup": "Fresh restore passed; 522 referenced objects verified; source remains live until final freeze",
+      "hosted_preview": "http://127.0.0.1:4181 healthy; source still on 4180",
+      "hosted_storage": "Real private upload/read checksum and public denial passed; disposable probe removed",
+      "transfer_dry_run": "passed: 16 source table counts, 522 referenced objects, target empty; no data copied",
+      "auth_ux": "Google-first branded button; passwordless eight-digit email OTP; role/site resolved by server; local demo password preserved",
+      "email_otp": "UI implemented; hosted length eight, expiry 600 seconds; sender/template blocked pending SMTP; explicit readiness gate false",
+      "smtp": "No service/domain owned; Brevo free registration page prepared for owner account/sender verification"
+    }
   }
 }

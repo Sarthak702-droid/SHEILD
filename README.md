@@ -6,6 +6,10 @@ Product: http://127.0.0.1:4180 · Planning: http://127.0.0.1:4173/planning/
 
 The interface now follows the supplied SHIELD brand/UX guidance with responsive field and reviewer workspaces, larger evidence text, keyboard navigation, due-grouped tasks, field-readiness checks and private reporter history. See [product readiness and review findings](docs/PRODUCT_READINESS.md) and [UI previews](docs/ui/) for the current implementation and remaining acceptance gates.
 
+## Supabase integration
+
+Supabase Auth (Google with PKCE and invited email OTP), private Storage and a private-schema database migration are prepared. **Hosted schema/private bucket and initial Auth settings are configured; restricted runtime connections and a hosted preview are verified; Google credentials, data transfer and cutover remain pending**; current services still use the preserved local demonstration. See [Supabase setup and verification](docs/SUPABASE_SETUP.md). Supabase authentication keeps existing SHIELD role/site/ownership rules; signing in does not grant a role. The hosted sign-in UI uses a Google button and an eight-digit email-code flow, with server-controlled role/site access. Google credential completion and email sender/template verification remain pending; code requests stay disabled until delivery is configured. No data transfer, runtime cutover or real provider acceptance is claimed yet.
+
 ## Run
 
 Prerequisites: Docker/Compose, Python 3.12 and Node 24. From this workspace:

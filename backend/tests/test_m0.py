@@ -65,12 +65,14 @@ def reviewed_assigned():
 
 def test_e01_login_cookie_csrf_membership_and_default_deny():
  c=login('reporter');assert c.get('/api/v1/session').json()['data']['identifier']=='reporter@shield.demo'
+ assert c.get('/api/v1/session/status').json()['data']=={'authenticated':True}
  assert c.cookies.get('shield_session')
  assert 'httponly' in c.post('/api/v1/session/login',json={'identifier':'reporter@shield.demo','password':DATA['password']}).headers['set-cookie'].lower()
  assert c.get('/api/v1/cases',params={'site_id':str(SITE)}).status_code==403
  assert login('admin').get('/api/v1/cases',params={'site_id':str(SITE)}).status_code==403
  assert login('unconfigured').get('/api/v1/session').json()['data']['memberships']==[]
  bad=TestClient(app);assert bad.get('/api/v1/session').status_code==401
+ assert bad.get('/api/v1/session/status').json()['data']=={'authenticated':False}
  assert c.post('/api/v1/devices',json={},headers={'Origin':'https://untrusted.example'}).status_code==403
  assert c.post('/api/v1/devices',json={},headers={'X-CSRF-Token':'wrong'}).status_code==403
 
@@ -361,3 +363,100 @@ def test_e04_task_proof_access_follows_assignment_even_for_source_author():
  assert ct.get('/api/v1/media/'+other+'/download').status_code==200
  assert ins.get('/api/v1/media/'+other+'/download').status_code==403
  assert rv.get('/api/v1/media/'+other+'/download').status_code==200
+
+def test_media_completion_probes_outside_transaction_and_replays_without_storage(monkeypatch):
+ from contextlib import contextmanager
+ from backend.app import main
+ c,p,r=report();data=png()
+ reservation=post(c,'/reports/'+r['report_id']+'/media',{'client_media_id':str(uuid.uuid4()),'mime':'image/png','size_bytes':len(data),'purpose':'source'},status=201)
+ assert c.put(reservation['upload_url'],content=data,headers={'Content-Type':'image/png'}).status_code==200
+ original_transaction=main.transaction;original_exists=main.OBJECTS.exists;depth=0;probes=0
+ @contextmanager
+ def tracked(*args,**kwargs):
+  nonlocal depth
+  with original_transaction(*args,**kwargs) as connection:
+   depth+=1
+   try:yield connection
+   finally:depth-=1
+ def exists(key):
+  nonlocal probes
+  assert depth==0
+  probes+=1;return original_exists(key)
+ monkeypatch.setattr(main,'transaction',tracked);monkeypatch.setattr(main.OBJECTS,'exists',exists)
+ operation=str(uuid.uuid4());path='/media/'+reservation['media_id']+'/complete'
+ result=post(c,path,{},operation,status=202)
+ assert probes==1
+ assert post(c,path,{},operation,status=202)==result and probes==1
+
+def test_worker_lost_publish_ack_never_deletes_committed_derivative(isolated_media_job,monkeypatch):
+ from backend.app import worker
+ tenant,mid,jid,source,selected,stale,data=isolated_media_job
+ job=worker.claim(tenant);real_publish=worker.publish
+ def lost_ack(*args,**kwargs):
+  assert real_publish(*args,**kwargs)
+  raise OSError('Simulated lost COMMIT acknowledgement')
+ monkeypatch.setattr(worker,'publish',lost_ack)
+ with pytest.raises(OSError):worker.process(job)
+ with transaction(tenant) as connection:
+  asset=one(connection,'SELECT derivative_key,state FROM media_assets WHERE id=%s',(mid,))
+  assert asset['state']=='ready' and worker.OBJECTS.exists(asset['derivative_key'])
+  assert one(connection,'SELECT status FROM jobs WHERE id=%s',(jid,))['status']=='completed'
+ # Cleanup only this disposable fixture's generated derivative after checking the pointer.
+ worker.OBJECTS.delete(asset['derivative_key'])
+
+def test_private_task_proof_old_url_is_denied_after_reassignment():
+ rep,reviewer,r,task=reviewed_assigned();inspector=login('inspector')
+ mid=media(inspector,r['report_id'],task=task['task_id'],purpose='inspection_evidence');assert process_media(mid)=='ready'
+ instruction=inspector.get('/api/v1/media/'+mid+'/download?variant=original');assert instruction.status_code==200
+ url=instruction.json()['data']['url'];assert inspector.get(url).status_code==200
+ other_task=uuid.uuid4()
+ with admin() as connection:
+  connection.execute('UPDATE tasks SET assignee_id=%s WHERE id=%s',(USER['contractor']['id'],task['task_id']))
+  connection.execute("INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions) VALUES(%s,%s,%s,%s,%s,'inspection',now()+interval '1 day','Synthetic second assignment keeps case access')",(other_task,TENANT,SITE,r['case_id'],USER['inspector']['id']))
+ # The inspector still has case access through another task, but loses this proof.
+ assert inspector.get('/api/v1/reports/'+r['report_id']).status_code==200
+ assert inspector.get(url).status_code==403
+
+def test_demo_worker_excludes_disposable_tenants_but_hosted_discovery_includes_them(isolated_media_job,monkeypatch):
+ from backend.app import worker
+ tenant=isolated_media_job[0]
+ monkeypatch.setenv('SHIELD_LOCAL_DEMO','1');monkeypatch.setenv('AUTH_MODE','local');assert tenant not in worker.tenant_ids()
+ monkeypatch.setenv('AUTH_MODE','supabase');assert tenant in worker.tenant_ids()
+
+def test_e04_original_media_restricted_to_uploader_and_reviewer():
+ from backend.app.security import signature
+ rep,p,r=report();mid=media(rep,r['report_id']);assert process_media(mid)=='ready'
+ rv=login('reviewer')
+ v=post(rv,'/cases/'+r['case_id']+'/review',{'expected_version':1,'decision':'accept_for_inspection','visual_relevance':'uncertain','note':'Assigned check.'})
+ post(rv,'/cases/'+r['case_id']+'/assign',{'expected_version':v['case_version'],'assignee_id':USER['inspector']['id'],'due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),'instructions':'Check derivative only.'})
+ ins=login('inspector')
+ assert ins.get('/api/v1/media/'+mid+'/download').status_code==200
+ assert ins.get('/api/v1/media/'+mid+'/download?variant=original').status_code==403
+ exp=9999999999
+ assert ins.get(f'/api/v1/media/{mid}/bytes?expires={exp}&kind=original&signature={signature(mid,USER["inspector"]["id"],exp,"original")}').status_code==403
+ assert rep.get('/api/v1/media/'+mid+'/download?variant=original').status_code==200
+ assert rv.get('/api/v1/media/'+mid+'/download?variant=original').status_code==200
+
+def test_e04_corrupt_image_rejects_immediately_without_retries(isolated_media_job,monkeypatch):
+ from backend.app import worker
+ from PIL import ImageOps
+ tenant,mid,jid,*_=isolated_media_job
+ monkeypatch.setattr(ImageOps,'exif_transpose',lambda _im:(_ for _ in ()).throw(SyntaxError('Corrupt stream')))
+ job=worker.claim(tenant)
+ worker.process(job)
+ with transaction(tenant) as d:
+  assert one(d,'SELECT state FROM media_assets WHERE id=%s',(mid,))['state']=='rejected'
+  assert one(d,'SELECT status,attempts,last_error_code FROM jobs WHERE id=%s',(jid,))=={'status':'failed','attempts':1,'last_error_code':'invalid_media'}
+
+def test_login_handles_missing_client_and_bad_origin():
+ from fastapi import HTTPException
+ from starlette.requests import Request
+ from starlette.responses import Response
+ from backend.app.main import login as login_handler
+ from backend.app.models import Login
+ req=Request({'type':'http','method':'POST','headers':[(b'origin',b'http://testserver')],'path':'/api/v1/session/login'})
+ with pytest.raises(HTTPException) as exc:
+  login_handler(Login(identifier='unknown@shield.demo',password='wrong'),req,Response())
+ assert exc.value.status_code==401
+ with admin() as d:
+  d.execute('DELETE FROM login_attempts WHERE key_hash=%s',(hashlib.sha256(b'unknownunknown@shield.demo').hexdigest(),))

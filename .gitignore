@@ -9,3 +9,4 @@ frontend/dist/
 .env.*
 !.env.example
 supabase/.env
+docs/demo/page@*.webm
