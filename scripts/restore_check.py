@@ -17,7 +17,7 @@ try:
   files=c.execute("SELECT state,object_key,derivative_key,sha256 FROM media_assets WHERE state='ready' OR (state<>'expired' AND (object_key IS NOT NULL OR derivative_key IS NOT NULL))").fetchall()
   manifest={}
   for f in files:
-   if f['state']=='ready':assert f['object_key'] and f['derivative_key'] and f['sha256']
+   if f['state']=='ready' and not (f['object_key'] and f['derivative_key'] and f['sha256']):raise RuntimeError('Ready media lacks recoverable metadata.')
    for key in [f['object_key'],f['derivative_key']]:
     if not key:continue
     restored=backup/'media'/key;live=R/'.runtime/media'/key;assert restored.is_file() and live.is_file()

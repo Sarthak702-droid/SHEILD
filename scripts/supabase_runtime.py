@@ -3,7 +3,7 @@
 Run after hosted migrations, using a PRIVATE admin DSN in the environment.
 Never prints credentials. Does not start services or change the current local demo.
 """
-import fcntl,os,secrets,shlex
+import fcntl,os,secrets,shlex,tempfile
 from pathlib import Path
 from urllib.parse import parse_qs,urlsplit,urlunsplit,quote,unquote
 import psycopg
@@ -13,8 +13,14 @@ R=Path(__file__).resolve().parents[1]
 def write_env(path,values):
     path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     # Exclusive creation prevents accidental rotation over a configured installation.
-    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-    with os.fdopen(fd,'w') as stream:stream.write(''.join(name+'='+shlex.quote(value)+'\n' for name,value in values.items()))
+    fd,name=tempfile.mkstemp(prefix='.private-env-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as stream:
+            stream.write(''.join(name+'='+shlex.quote(value)+'\n' for name,value in values.items()))
+            stream.flush();os.fsync(stream.fileno())
+        os.link(name,path)
+    finally:
+        os.unlink(name)
 
 def validate_db_endpoint(dsn,project,expected_users=None,require_user=True):
     endpoint=urlsplit(dsn)
@@ -23,8 +29,10 @@ def validate_db_endpoint(dsn,project,expected_users=None,require_user=True):
     if bad_keys or any(len(v)!=1 for v in params.values()):
         raise ValueError('Unsupported or duplicate libpq query parameters in database endpoint.')
     sslmode=params.get('sslmode',[None])[0]
-    if endpoint.scheme not in {'postgres','postgresql'} or not endpoint.hostname or not endpoint.path or sslmode not in {'require','verify-full'}:
-        raise ValueError('A TLS session-pooler or direct database endpoint is required.')
+    if not endpoint.hostname or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789.-' for c in endpoint.hostname) or '..' in endpoint.hostname:
+        raise ValueError('A single canonical database hostname is required.')
+    if endpoint.scheme not in {'postgres','postgresql'} or not endpoint.hostname or not endpoint.path or sslmode!='verify-full':
+        raise ValueError('A verify-full TLS session-pooler or direct database endpoint is required.')
     sslrootcert=params.get('sslrootcert',[None])[0]
     if sslrootcert is not None:
         cert=Path(sslrootcert)
@@ -64,6 +72,7 @@ def container_cert_path(sslrootcert):
 def configure():
     runtime_dir=R/'.runtime';runtime_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     lock_fd=os.open(runtime_dir/'.supabase-runtime.lock',os.O_RDWR|os.O_CREAT,0o600)
+    provisioned=False
     try:
         fcntl.flock(lock_fd,fcntl.LOCK_EX)
         api_file=runtime_dir/'supabase-api.env';worker_file=runtime_dir/'supabase-worker.env'
@@ -86,16 +95,21 @@ def configure():
             host_values[role]=build_dsn(endpoint.scheme,user,password,endpoint.hostname,endpoint.port,endpoint.path,rt_ssl,rt_cert)
             container_values[role]=build_dsn(endpoint.scheme,user,password,endpoint.hostname,endpoint.port,endpoint.path,rt_ssl,container_cert)
         with psycopg.connect(admin) as connection:
+            connection.execute('SELECT pg_advisory_xact_lock(730197)')
             for role in passwords:
-                flags=connection.execute('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=%s',(role,)).fetchone()
+                flags=connection.execute('SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolcanlogin FROM pg_roles WHERE rolname=%s',(role,)).fetchone()
                 if not flags or any(flags):raise ValueError('Missing or over-privileged runtime role.')
+            provisioned=True
             for role,password in passwords.items():
                 connection.execute(sql.SQL('ALTER ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role),sql.Literal(password)))
         common={'AUTH_MODE':'supabase','SUPABASE_URL':url,'SUPABASE_PUBLISHABLE_KEY':publishable,
                 'SUPABASE_SECRET_KEY':secret,'SUPABASE_STORAGE_BUCKET':bucket,'MEDIA_BACKEND':'supabase','SHIELD_DB_SCHEMA':'shield'}
+        allowed_origins=os.environ.get('SHIELD_ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180')
+        loopback_only=all(o.strip().startswith(('http://127.0.0.1:','http://localhost:')) for o in allowed_origins.split(',') if o.strip())
+        local_demo=os.environ.get('SHIELD_LOCAL_DEMO','1' if loopback_only else '0')
         api={**common,'DATABASE_URL':container_values['shield_app'],'MEDIA_SIGNING_KEY':secrets.token_hex(32),
              'SUPABASE_GOOGLE_ENABLED':os.environ.get('SUPABASE_GOOGLE_ENABLED','false'),'SUPABASE_EMAIL_ENABLED':'true',
-             'ALLOWED_ORIGINS':os.environ.get('SHIELD_ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180'),'SHIELD_LOCAL_DEMO':'1'}
+             'ALLOWED_ORIGINS':allowed_origins,'SHIELD_LOCAL_DEMO':local_demo}
         worker={**common,'DATABASE_URL':container_values['shield_worker']}
         # Verify custom logins and private schema resolution BEFORE publishing runtime files.
         for role in host_values:
@@ -111,9 +125,10 @@ def configure():
             write_env(api_stage,api);write_env(worker_stage,worker)
             os.link(api_stage,api_file);published.append(api_file)
             os.link(worker_stage,worker_file);published.append(worker_file)
-        except Exception:
-            for target in published:
-                try:target.unlink()
+        except BaseException:
+            for target,stage in [(api_file,api_stage),(worker_file,worker_stage)]:
+                try:
+                    if os.path.samestat(target.stat(),stage.stat()):target.unlink()
                 except OSError:pass
             raise
         finally:
@@ -122,8 +137,16 @@ def configure():
                 except OSError:pass
         print('Private runtime files created and both least-privilege database connections verified. Current services were not switched.')
     finally:
-        try:fcntl.flock(lock_fd,fcntl.LOCK_UN)
-        finally:os.close(lock_fd)
+        try:
+            # Only initial NOLOGIN roles can reach provisioning. Restore that
+            # retryable state if probes/publication failed before both files exist.
+            if provisioned and not all((runtime_dir/name).exists() for name in ('supabase-api.env','supabase-worker.env')):
+                with psycopg.connect(admin) as connection:
+                    for role in passwords:
+                        connection.execute(sql.SQL('ALTER ROLE {} NOLOGIN PASSWORD NULL').format(sql.Identifier(role)))
+        finally:
+            try:fcntl.flock(lock_fd,fcntl.LOCK_UN)
+            finally:os.close(lock_fd)
 
 if __name__=='__main__':
     try:configure()

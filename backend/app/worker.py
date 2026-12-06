@@ -68,20 +68,37 @@ def process(job):
         retry(job)
         raise
 
-def sweep(tenant):
+def repair(tenant):
     with transaction(tenant) as c:
         c.execute("UPDATE jobs SET status='failed',last_error_code='retry_exhausted' WHERE status='running' AND locked_until<now() AND attempts>=5")
         c.execute("UPDATE media_assets SET state='rejected',rejection_reason='Processing exhausted retries. Replace the photo; report metadata is retained.' WHERE state='quarantined' AND EXISTS(SELECT 1 FROM jobs WHERE jobs.media_id=media_assets.id AND jobs.status='failed')")
         c.execute("UPDATE media_assets SET state='expired' WHERE state IN ('reserved','uploading') AND created_at<now()-interval '24 hours'")
+def sweep(tenant,deadline=None):
+    repair(tenant)
+    deadline=deadline if deadline is not None else time.monotonic()+8
+    with transaction(tenant) as c:
+        expired=rows(c,"SELECT id,size_bytes FROM media_assets WHERE state='expired' AND upload_parts_cleaned_at IS NULL ORDER BY created_at,id LIMIT 24")
+    for asset in expired:
+        complete=True
+        for offset in range(0,asset['size_bytes'],3145728):
+            if time.monotonic()>=deadline:return
+            try:OBJECTS.delete(str(asset['id'])+'-part-'+str(offset)+'.upload')
+            except OSError:complete=False;break
+        if complete:
+            with transaction(tenant) as c:
+                c.execute("UPDATE media_assets SET upload_parts_cleaned_at=now() WHERE id=%s AND state='expired'",(asset['id'],))
+    if time.monotonic()>=deadline:return
+    # Hosted objects use attempt-specific keys. No cross-tenant remote bucket sweep.
+    if not isinstance(OBJECTS,LocalObjects):return
     # Collect all configured tenant references before removing old attempt/orphan objects.
     referenced=set()
     with transaction() as c:tenants=[row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
     for scope in tenants:
+        if time.monotonic()>=deadline:return
         with transaction(scope) as c:
             referenced.update(r['key'] for r in rows(c,"SELECT object_key AS key FROM media_assets WHERE state<>'expired' UNION SELECT derivative_key AS key FROM media_assets WHERE derivative_key IS NOT NULL") if r['key'])
-    # Hosted objects use attempt-specific keys. No cross-tenant remote bucket sweep.
-    if not isinstance(OBJECTS,LocalObjects):return
     for file in MEDIA.iterdir():
+        if time.monotonic()>=deadline:return
         if file.is_file() and file.name not in referenced and time.time()-file.stat().st_mtime>72*3600:
             file.unlink(missing_ok=True)
 

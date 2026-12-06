@@ -12,8 +12,13 @@ def configured_schema():
     if hosted and schema!='shield':raise RuntimeError('Supabase mode requires the private shield schema.')
     return schema
 SCHEMA=configured_schema()
+def configured_pool_size():
+    size=int(os.environ.get('SHIELD_DB_POOL_SIZE','2' if os.environ.get('VERCEL') else '6'))
+    minimum=2 if os.environ.get('VERCEL') or os.environ.get('SHIELD_WORKER_TRIGGER_SECRET') else 1
+    if size<minimum:raise RuntimeError('The scheduled worker requires at least two database pool connections.')
+    return size
 # Avoid startup options rejected by some poolers. Scope settings inside each transaction.
-POOL=ConnectionPool(os.environ['DATABASE_URL'],min_size=1,max_size=6,kwargs={'row_factory':dict_row,'prepare_threshold':None},open=True)
+POOL=ConnectionPool(os.environ['DATABASE_URL'],min_size=0 if os.environ.get('VERCEL') else 1,max_size=configured_pool_size(),kwargs={'row_factory':dict_row,'prepare_threshold':None},open=True)
 @contextmanager
 def transaction(tenant=None):
     with POOL.connection() as conn:

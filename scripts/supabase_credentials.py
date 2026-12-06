@@ -6,13 +6,14 @@ Verifies access, saves an ignored mode-0600 file, and never switches services.
 import getpass
 import os
 import sys
+import warnings
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 import psycopg
 
-from scripts.supabase_runtime import write_env
+from scripts.supabase_runtime import write_env,container_cert_path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = 'kvfqyzvwvunmtptvsatb'
@@ -33,16 +34,22 @@ def capture():
     if target.exists():
         raise ValueError('Private configuration already exists; it will not be overwritten.')
     print('SHIELD Supabase setup. Input below is hidden; nothing is sent to chat.')
-    password = getpass.getpass('Supabase project DATABASE PASSWORD: ')
-    secret = getpass.getpass('Supabase SECRET API KEY (sb_secret_...): ')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',getpass.GetPassWarning)
+        try:
+            password = getpass.getpass('Supabase project DATABASE PASSWORD: ')
+            secret = getpass.getpass('Supabase SECRET API KEY (sb_secret_...): ')
+        except getpass.GetPassWarning:
+            raise ValueError('Terminal cannot hide input. No credentials were saved.') from None
     if not password or not secret.startswith('sb_secret_') or any(c in secret for c in '\r\n'):
         raise ValueError('A database password and a modern server secret key are required.')
     query = pooler_query()
+    container_cert_path(str(Path(os.environ.get('SUPABASE_DB_SSLROOTCERT') or str(ROOT/'supabase/prod-ca-2021.crt')).resolve()))
     admin = 'postgresql://postgres.' + PROJECT + ':' + quote(password, safe='') + '@' + POOLER + '?' + query
     try:
         with psycopg.connect(admin, connect_timeout=10) as connection:
             count = connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='shield'").fetchone()[0]
-            if count != 19:
+            if count not in (19,20,25):
                 raise ValueError('The selected database does not have the expected SHIELD schema.')
         with httpx.Client(timeout=10, follow_redirects=False) as client:
             response = client.get(ORIGIN + '/storage/v1/bucket/shield-evidence', headers={'apikey': secret})
