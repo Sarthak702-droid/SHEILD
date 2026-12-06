@@ -42,6 +42,7 @@ def directory(request:Request,site_id:UUID,q:str='',cursor:UUID|None=None,u=Depe
             by_user.setdefault(grant['user_id'],[]).append({k:v for k,v in grant.items() if k!='user_id'})
         for user in users[:50]:
             user['memberships']=by_user.get(user['id'],[])
+            user['export_grant']=one(c,'SELECT version,active FROM site_export_grants WHERE site_id=%s AND user_id=%s ORDER BY version DESC LIMIT 1',(site_id,user['id'])) or {'version':0,'active':False}
         history=rows(c,'SELECT id,user_id,actor_id,role,active,previous_active,version,reason,occurred_at FROM membership_changes WHERE tenant_id=%s AND site_id=%s ORDER BY occurred_at DESC,id DESC LIMIT 30',(u['tenant_id'],site_id))
     return {**envelope({'site':site,'users':users[:50],'history':history,'roles':[{'role':r,'label':ROLE_LABELS[r],'capabilities':sorted(cs)} for r,cs in ROLE_CAPABILITIES.items()]},request),'next_cursor':str(users[49]['id']) if len(users)>50 else None}
 

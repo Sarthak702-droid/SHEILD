@@ -8,7 +8,7 @@ This change follows the five supplied product documents and the canonical backlo
 | Inspector | `/app/tasks` | Assigned inspection and mitigation tasks; create observations | Must match current assignment, site and task kind |
 | Contractor | `/app/tasks` | Assigned mitigation results and evidence; sync | No inspection or source-report creation without an additional operational grant |
 | Reviewer | `/console/review` | Site review, assignment, independent closure, rework, reopen; own observations in field workspace | No task execution without a separate inspector/contractor assignment; no review of own proof |
-| Tenant admin | `/console/access` | Manage existing invited organization accounts' memberships at administrated sites; read policy/settings | No implicit operational read/write; no self-promotion or self-revocation |
+| Tenant admin | `/console/access` | Invite users, manage site memberships and propose versioned configuration at administrated sites | No implicit operational read/write; no self-promotion or self-revocation |
 
 An account with several legitimate roles gets a field/console switch and only the navigation allowed by the server's capabilities. Roles at site A never grant actions at site B. Reporting has an explicit permitted-site selector. Unknown roles and actions fail closed. Unconfigured accounts retain the blocking recovery screen.
 
@@ -22,9 +22,9 @@ An account with several legitimate roles gets a field/console switch and only th
 | E06 / FEAT-12, FEAT-13, FEAT-14 | Inspection/mitigation execution and closure requests require the current matching assignment; independent review enforced server side and reflected in UI |
 | E13 / FEAT-01 | Canonical destinations, role-aware menus, field/console switch, denied direct URLs and online membership renewal |
 | E14 / FEAT-07, FEAT-08 | Own receipts exclude staff-proof metadata; revocation and expired sessions preserve unsent intent; automatic access renewal respects persisted sign-in pauses |
-| E15 / FEAT-21 — membership slice | Explicit audited/versioned grant/revoke APIs, Access workspace, current role-policy Settings view, recovery of membership history |
+| E15 / FEAT-21 | Audited invitations, grant/revoke, explicit recipient acceptance, versioned configuration proposals and owner publication |
 
-Source references: Document 01 response/accountability loop; Document 02 §7/§10–12 role journeys and offline identity limits; Document 03 authentication/authorization matrix and API contracts; Document 04 §18 resource-level authorization; Document 05 §4/§14 and FEAT-01/14/21. `planning/PLAN.md` remains the release/dependency authority. This implements the membership slice of E15; it does not mark the full pilot epic complete.
+Source references: Document 01 response/accountability loop; Document 02 §7/§10–12 role journeys and offline identity limits; Document 03 authentication/authorization matrix and API contracts; Document 04 §18 resource-level authorization; Document 05 §4/§14 and FEAT-01/14/21. `planning/PLAN.md` remains the release/dependency authority. E15 implementation and hosted verification are recorded in [P1 verification](HOSTED_P1_VERIFICATION.md); wider pilot gates remain separate.
 
 ## Server contract
 
@@ -42,9 +42,9 @@ Local migrations: `migrations/004_role_access.sql`, with grants in `scripts/setu
 
 Verification uses disposable local databases and a separate browser server, preserving the active hosted preview and original source evidence. Hosted migration `20261206110320_role_access` and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` are now applied/promoted. See [live verification and cleanup](HOSTED_ROLE_ACCESS_VERIFICATION.md).
 
-## Remaining P1 scope
+## P1 invitation and configuration completion
 
-New identity invitation/provisioning, mutable category/action/response/retention configuration, approval governance and MFA remain separate workflows. Settings is a policy view, not a configuration editor. Export and identity-export privileges are not introduced. Offline copies cannot be instantly recalled; preserved unsent evidence is never silently transferred or deleted when online roles change.
+New-user invitations, verified explicit acceptance, role/site assignment and immutable category/action/response configuration are deployed. Only a designated site owner can publish an admin proposal; admin status alone grants no proof approval. Original queued revisions remain valid. See [contracts, live evidence and remaining pilot gates](HOSTED_P1_VERIFICATION.md). Export, MFA and retention governance remain separate. Offline copies cannot be instantly recalled.
 
 ## Verification — 6 December 2026
 
@@ -64,3 +64,5 @@ The runner only accepts loopback PostgreSQL URLs, uses new disposable databases/
 ## Hosted completion — 6 December 2026
 
 The migration and production rollout are complete. Real managed sessions verified five roles plus four boundary accounts, 15 API check groups and nine browser workspaces; the test identities were removed afterward. The Vercel routing adapter fixes strict own-report lookup without accepting caller authority fields. Updated backend verification passed 87 tests. [Full hosted evidence and limitations](HOSTED_ROLE_ACCESS_VERIFICATION.md).
+
+Current P1 verification supersedes the historical counts above: **91 backend tests, 50 browser scenarios and 16 live P1 checks passed**. Production deployment: `dpl_F2UK4jt1fict88N5xkFy1H3fMGL9`; hosted migration: `20261206130637_admin_p1`.

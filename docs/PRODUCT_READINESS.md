@@ -69,3 +69,7 @@ See [role/access contract](ROLE_ACCESS.md) for centralized capabilities, state-d
 ## Hosted access verification — 6 December 2026
 
 Role-access migration and production deployment are complete. The live API and nine role/scope workspaces passed; source counters remain 2,224 reports/cases and 3,511 events, and temporary test identities were removed. The current backend suite passes 87 tests. [Hosted verification report](HOSTED_ROLE_ACCESS_VERIFICATION.md). Remaining full-E15 invitation/configuration and pilot gates remain open.
+
+## P1 admin completion — 6 December 2026
+
+New-user invitation/verified acceptance, role/site assignment and owner-approved versioned configuration are now deployed and live verified. Final regression: 91 backend tests and 50 browser scenarios passed. Sixteen live P1 checks include actual email delivery/link acceptance, immediate revocation and old/new configuration compatibility. Both temporary Auth identities were removed. Earlier pending-invitation/configuration notes are superseded; wider pilot gates remain open. See [hosted P1 evidence](HOSTED_P1_VERIFICATION.md).

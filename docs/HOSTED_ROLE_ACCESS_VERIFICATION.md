@@ -62,3 +62,7 @@ The scoped Vercel error-level scan for this deployment returned **zero runtime e
 Private machine evidence: `.runtime/hosted-rbac-verification.json`, `hosted-rbac-integrity.json`, `hosted-rbac-public-checks.json`, `hosted-rbac-source-manifest.json`, `hosted-rbac-runtime-errors.jsonl`, and `hosted-rbac-ui/`. Tokens, OTP challenges and credentials are not included in the verification report or source upload.
 
 New real-team invitations/bindings, mutable operational configuration, MFA, physical Android acceptance and the remaining pilot/governance gates are still separate work. This release verifies the hosted authorization implementation; it does not certify the entire product for a real field pilot.
+
+## P1 admin completion — 6 December 2026
+
+New-user invitation/verified acceptance, role/site assignment and owner-approved versioned configuration are now deployed and live verified. Final regression: 91 backend tests and 50 browser scenarios passed. Sixteen live P1 checks include actual email delivery/link acceptance, immediate revocation and old/new configuration compatibility. Both temporary Auth identities were removed. Earlier pending-invitation/configuration notes are superseded; wider pilot gates remain open. See [hosted P1 evidence](HOSTED_P1_VERIFICATION.md).

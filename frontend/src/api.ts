@@ -1,5 +1,5 @@
 import {authorization,clearProviderSession,untilAborted} from './auth';
-export type Membership={site_id:string;role:string;site_name:string;capabilities?:string[]};
+export type Membership={site_id:string;role:string;site_name:string;capabilities?:string[];features?:Record<string,boolean>};
 export type User={id:string;identifier:string;display_name:string;memberships:Membership[];csrf_token?:string;offline_until?:number;default_route?:string};
 export class ApiError extends Error{constructor(public status:number,message:string){super(message)}}
 let csrf='';

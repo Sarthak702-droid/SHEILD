@@ -11,7 +11,9 @@ const permissionLabels: Record<string, string> = {
 };
 
 type Grant = {role: string; active: boolean; version: number};
-type Account = {id: string; display_name: string; identifier: string; active: boolean; memberships: Grant[]};
+type ExportGrant = {active: boolean; version: number};
+// GET /api/v1/access always returns export_grant ({version: 0, active: false} or latest row) per user.
+type Account = {id: string; display_name: string; identifier: string; active: boolean; export_grant: ExportGrant; memberships: Grant[]};
 type Change = {id: string; user_id: string; actor_id: string; role: string; active: boolean; version: number; reason: string; occurred_at: string};
 type Directory = {site: {id: string; name: string}; users: Account[]; history: Change[]; roles: {role: string; label: string; capabilities: string[]}[]};
 
@@ -27,6 +29,7 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
   const [role, setRole] = useState('reporter');
   const [enabled, setEnabled] = useState(true);
   const [reason, setReason] = useState('');
+  const [exportReason,setExportReason]=useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
@@ -85,10 +88,11 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
           <h3>{u.display_name}{u.id === user.id ? ' (you)' : ''}</h3><p>{u.identifier}</p>
           <p>{u.memberships.filter(m => m.active).map(m => roleLabels[m.role]).join(' · ') || 'No active role at this site'}</p>
           {!u.active && <p>Identity disabled</p>}
-          {u.id !== user.id && <button className="button secondary" type="button" disabled={busy} onClick={() => {setTarget(u.id); setRole('reporter'); setEnabled(!u.memberships.some(m => m.role === 'reporter' && m.active)); setError('')}}>Manage access for {u.display_name}</button>}
+          {u.id !== user.id && <button className="button secondary" type="button" disabled={busy} onClick={() => {setTarget(u.id); setRole('reporter'); setEnabled(!u.memberships.some(m => m.role === 'reporter' && m.active)); setExportReason(''); setError('')}}>Manage access for {u.display_name}</button>}
         </article>)}</div>
         <div className="access-pagination"><button className="button secondary" disabled={!cursor || busy} onClick={() => setCursor('')}>First page</button><button className="button secondary" disabled={!next || busy} onClick={() => setCursor(next)}>Next accounts</button></div>
       </section>
+      {account && <section className="panel"><h2>Separate export access for {account.display_name}</h2><p>{account.export_grant.active ? 'Granted' : 'Not granted'} · revision {account.export_grant.version}. Requires an active reviewer role at this site; identity export is excluded.</p><label>Export grant reason<input value={exportReason} maxLength={2000} onChange={e=>setExportReason(e.target.value)}/></label><button className="button secondary" disabled={busy||!exportReason.trim()||!navigator.onLine} onClick={async()=>{setBusy(true);setError('');setMessage('');try{await post('/access/export-grants',{site_id:site,user_id:account.id,active:!account.export_grant.active,expected_version:account.export_grant.version,reason:exportReason.trim()});setExportReason('');setRevision(x=>x+1);setMessage('Separate export permission recorded.')}catch(e){setError((e as Error).message)}finally{setBusy(false)}}}>{account.export_grant.active ? 'Revoke export access' : 'Grant export access'}</button></section>}
       {account && <form className="panel access-form" onSubmit={submit}>
         <h2>Change access for {account.display_name}</h2>
         <label>Role<select value={role} disabled={busy} onChange={e => {setRole(e.target.value); setEnabled(!account.memberships.some(m => m.role === e.target.value && m.active))}}>{data.roles.map(r => <option key={r.role} value={r.role}>{r.label}</option>)}</select></label>

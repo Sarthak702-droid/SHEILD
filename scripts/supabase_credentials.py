@@ -49,7 +49,7 @@ def capture():
     try:
         with psycopg.connect(admin, connect_timeout=10) as connection:
             count = connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='shield'").fetchone()[0]
-            if count not in (19,20,25):
+            if count not in (19,20,25,29):
                 raise ValueError('The selected database does not have the expected SHIELD schema.')
         with httpx.Client(timeout=10, follow_redirects=False) as client:
             response = client.get(ORIGIN + '/storage/v1/bucket/shield-evidence', headers={'apikey': secret})

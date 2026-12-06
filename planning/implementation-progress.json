@@ -197,18 +197,18 @@
       "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md. Reporter-readable history and receipt IDs/media labels verified; internal event payloads/actors excluded. Unsaved-edit navigation recovery is covered in workspace.spec.ts."
     },
     "E15": {
-      "state": "in_progress",
+      "state": "implemented",
       "checks": {
         "0": {
           "passed": true,
-          "evidence": "Scoped existing-account grants/revocations are versioned, audited and replay-safe; forged role/site, stale version, cross-tenant write, self-promotion and atomic rollback tested. Disconnected-device limits remain explicit."
+          "evidence": "Audited invitation/acceptance and role/site controls verified locally and live; immediate online revocation, scope and self-promotion denial. Disconnected-device limits documented."
         },
         "1": {
-          "passed": false,
-          "evidence": "Admin self-promotion blocked and policy read view implemented. New identity invitations and mutable category/action/response settings, including old-client configuration compatibility, remain unimplemented."
+          "passed": true,
+          "evidence": "Immutable configuration proposals and explicit owner publication; old/new saved revisions accepted, forged choices denied; admin ownership adds no case/proof approval. See docs/HOSTED_P1_VERIFICATION.md."
         }
       },
-      "note": "Existing-account membership administration is deployed and verified on the live application. Five roles plus four boundary identities passed; test identities were removed. New real-team identity invitations, configuration editing and governance remain incomplete. See docs/HOSTED_ROLE_ACCESS_VERIFICATION.md."
+      "note": "P1 admin flow deployed and verified: 91 backend tests, 50 browser scenarios, 16 live P1 checks including actual invite email acceptance. Wider pilot gates remain independent."
     }
   },
   "journeys": {
@@ -602,7 +602,7 @@
       "message": "Applied hosted role_access migration and promoted dpl_D117wA9UpVpTXHtRNsNpCKAraEuj. Fixed Vercel rewrite metadata breaking strict own lookup. 87 backend tests, 47 browser regressions, 15 live API groups, nine real-session role workspaces and nine public checks passed. Removed nine temporary Auth identities, disabled synthetic accounts/sites, preserved original 2,224 reports/cases and 3,511 events. Current scoped runtime error scan returned zero entries; remaining P1/pilot gates remain open."
     }
   ],
-  "updated_at": "2026-12-06T11:34:13.440295+00:00",
+  "updated_at": "2026-12-06T18:45:19.934483+05:30",
   "summary": {
     "backend_tests": 87,
     "browser_scenarios": 47,
@@ -726,6 +726,17 @@
       "original_data_retained": true,
       "verification_report": "docs/HOSTED_ROLE_ACCESS_VERIFICATION.md",
       "runtime_error_scan": "0 error entries for the deployment in the final 40-minute scan"
+    },
+    "admin_p1": {
+      "backend_tests": 91,
+      "browser_tests": 50,
+      "live_checks": 16,
+      "deployment_id": "dpl_F2UK4jt1fict88N5xkFy1H3fMGL9",
+      "hosted_migration": "20261206130637_admin_p1",
+      "report": "docs/HOSTED_P1_VERIFICATION.md",
+      "temporary_auth_identities_removed": 2,
+      "forced_rls_tables": 25,
+      "original_evidence_retained": true
     }
   }
 }

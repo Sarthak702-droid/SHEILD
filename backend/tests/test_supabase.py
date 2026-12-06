@@ -46,6 +46,7 @@ def isolated_identity_db(monkeypatch,configured):
                 connection.execute(next((ROOT/'supabase/migrations').glob(suffix)).read_text())
             connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text().replace('shield_app',name+'_app'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -234,7 +235,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
     f=isolated_identity_db
     with psycopg.connect(f['url']) as connection:
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==25 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==29 and all(row[1] and row[2] for row in checks)
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         assert connection.execute('SELECT count(*) FROM shield.sites').fetchone()[0]==0
         connection.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(f['auth'])}),))
@@ -548,3 +549,16 @@ def test_supabase_membership_admin_writes_are_scoped_versioned_and_audited(isola
         assert c.execute("SELECT count(*) FROM shield.audit_events WHERE action='membership_granted'").fetchone()[0]==1
         c.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):c.execute('DELETE FROM shield.membership_changes')
+
+def test_enrolled_authenticator_requires_verified_aal2_for_writes(isolated_identity_db,monkeypatch):
+    f=isolated_identity_db
+    def provider(url,**kwargs):
+        return httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':[{'id':str(uuid.uuid4()),'status':'verified','factor_type':'totp'}]})
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',provider)
+    client=TestClient(main.app);client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal1')
+    session=client.get('/api/v1/session');assert session.status_code==200
+    client.headers.update({'Origin':'http://testserver','X-CSRF-Token':session.json()['data']['csrf_token'],'Idempotency-Key':str(uuid.uuid4())})
+    body={'client_report_id':str(uuid.uuid4()),'site_id':str(f['site']),'observed_at':'2026-12-05T00:00:00Z','landmark_text':'Synthetic MFA verified write'}
+    assert client.post('/api/v1/reports',json=body).status_code==403
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
+    assert client.post('/api/v1/reports',json=body).status_code==201

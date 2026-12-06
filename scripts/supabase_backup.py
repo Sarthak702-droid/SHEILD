@@ -147,7 +147,9 @@ def archive_tables(manifest):
     has_access=any(name.endswith('_role_access.sql') for name in manifest.get('schema_hashes',{}))
     has_p1=any(name.endswith('_admin_p1.sql') for name in manifest.get('schema_hashes',{}))
     p1={'invitations','invitation_events','site_config_owners','site_config_versions','site_config_publications'}
-    return [table for table in TABLES if (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    extra={'site_export_grants','private_exports','case_links','priority_reviews'}
+    has_extra=any(name.endswith('_remaining_product.sql') for name in manifest.get('schema_hashes',{}))
+    return [table for table in TABLES if (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key):
@@ -257,7 +259,7 @@ def verify_local(admin_dsn, archive, key, work):
                         c.execute('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,%s,now())',(row['auth_user_id'],row['identifier']))
             restore_rows(c,directory,manifest)
             checks=c.execute("SELECT count(*),bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='shield' AND relkind='r'").fetchone()
-            expected_rls=25 if 'site_config_owners' in archive_tables(manifest) else 20 if 'membership_changes' in archive_tables(manifest) else 19
+            expected_rls=29 if 'private_exports' in archive_tables(manifest) else 25 if 'site_config_owners' in archive_tables(manifest) else 20 if 'membership_changes' in archive_tables(manifest) else 19
             if checks != (expected_rls,True):raise ValueError('Restored RLS controls differ.')
         return {'status':'passed','counts':manifest['counts'],'objects_verified':len([x for x in manifest['files'] if x.startswith('objects/')]),'managed_auth_restored':False,'rls_tables':expected_rls}
     finally:

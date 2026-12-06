@@ -128,7 +128,13 @@ class InvitationVersion(Explain):expected_version:int=Field(ge=1)
 class Choice(Strict):
     code:str=Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
     label:str=Field(min_length=1,max_length=80)
+class FeatureFlags(Strict):
+    priority_rules:bool=False
+    related_observations:bool=False
+    observation_map:bool=False
+    visual_cue_ai:bool=False
 class SiteConfiguration(Strict):
+    features:FeatureFlags=Field(default_factory=FeatureFlags)
     categories:list[Choice]=Field(min_length=1,max_length=20)
     action_types:list[Choice]=Field(min_length=1,max_length=20)
     inspection_due_hours:int=Field(ge=1,le=720)

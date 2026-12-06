@@ -32,6 +32,8 @@ def actor(request:Request):
             u=one(c,'SELECT * FROM users WHERE auth_user_id=%s AND active',(identity['user_id'],))
             if not u:fail(403,'Access not configured. Ask your SHIELD coordinator to assign your account to a site.')
             u['csrf']=supabase_auth.csrf_for(identity['session_id'],KEY)
+            # MFA enroll/challenge/verify in frontend/src/account-security.tsx calls Supabase Auth directly rather than /api/v1/*, so requiring aal2 here does not block an aal1 session from verifying.
+            if identity.get('mfa_enrolled') and identity.get('aal')!='aal2' and ((request.method not in ('GET','HEAD','OPTIONS') and request.url.path!='/api/v1/session/logout') or request.url.path.startswith('/api/v1/exports')):fail(403,'Verify your authenticator in Account security before sending or exporting. Saved work is retained.')
             request.state.supabase_token=token
             request.state.supabase_expires=identity['expires']
         else:
@@ -41,6 +43,7 @@ def actor(request:Request):
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
         u['config_owner_sites']=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.user_id=%s AND o.active AND s.active',(u['id'],))]
+        u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(site_id) site_id,active FROM site_export_grants WHERE user_id=%s ORDER BY site_id,version DESC",(u['id'],)) if r['active']]
     if request.method not in ('GET','HEAD','OPTIONS'):
         check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')

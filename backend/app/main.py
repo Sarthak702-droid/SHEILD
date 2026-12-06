@@ -47,6 +47,9 @@ async def problem(request,exc):
 @app.exception_handler(RequestValidationError)
 async def invalid(request,exc):
     return JSONResponse({'type':'about:blank','title':'Check the entered fields','status':422,'detail':'Check required fields, permitted values and time/location.','field_errors':[{'field':'.'.join(map(str,e['loc'])),'message':e['msg']} for e in exc.errors()],'request_id':request.state.request_id},status_code=422,media_type='application/problem+json')
+from .permissions import capabilities
+from .extensions import router as extensions_router,feature_flags
+app.include_router(extensions_router)
 @app.get('/api/v1/health/live')
 def live():return {'status':'alive'}
 @app.get('/api/v1/health/ready')
@@ -88,7 +91,7 @@ def session(request:Request,u=Depends(actor)):
         memberships=[]
         for m in u['memberships']:
             s=one(c,'SELECT name FROM sites WHERE id=%s AND active',(m['site_id'],))
-            if s:memberships.append({**m,'site_name':s['name'],'capabilities':sorted(set(ROLE_CAPABILITIES.get(m['role'],())) | ({'settings.read','settings.approve'} if m['site_id'] in u.get('config_owner_sites',[]) else set()))})
+            if s:memberships.append({**m,'site_name':s['name'],'features':feature_flags(c,m['site_id']),'capabilities':sorted(capabilities(u,m['site_id']))})
     return envelope({'id':u['id'],'identifier':u['identifier'],'display_name':u['display_name'],'memberships':memberships,'csrf_token':u['csrf'],'expires_in_policy_hours':12,'demo':True,'default_route':default_route(u)},request)
 @app.post('/api/v1/session/logout')
 def logout(request:Request,response:Response,u=Depends(actor)):
@@ -100,8 +103,8 @@ def logout(request:Request,response:Response,u=Depends(actor)):
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'field.sync')
-    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id)
-    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{'priority_rules':False,'related_observations':False,'observation_map':False,'visual_cue_ai':False,'public_landing':False}},request)
+    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id)
+    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
 @app.post('/api/v1/devices',status_code=201)
 def device(request:Request,u=Depends(actor)):
     if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')

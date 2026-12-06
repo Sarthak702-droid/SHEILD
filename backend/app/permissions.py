@@ -20,6 +20,7 @@ def roles(user, site):
 def capabilities(user, site):
     result=set().union(*(ROLE_CAPABILITIES.get(role, frozenset()) for role in roles(user, site)))
     if str(site) in {str(s) for s in user.get('config_owner_sites',[])}:result.update({'settings.read','settings.approve'})
+    if 'case.review' in result and str(site) in {str(s) for s in user.get('export_sites',[])}:result.add('export.create')
     return result
 
 def permits(user, site, capability):

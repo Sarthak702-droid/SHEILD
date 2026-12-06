@@ -21,8 +21,10 @@ import {ApiError, api, getSession, getSessionStatus, originalPhotoURL, post, typ
 import {authClient, authConfig, authorization, clearProviderSession} from './auth';
 import {t} from './i18n';
 import {Login} from './login';
+import {AccountSecurity} from './account-security';
 import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
 import {AccessWorkspace} from './access';
+import {Exports,ObservationMap,ReviewExtensions,PublicExplanation} from './extensions';
 import {
   cacheUser,
   cachedUser,
@@ -214,8 +216,15 @@ function focusInvalid(el: HTMLElement | null) {
 }
 
 function App() {
+  const [publicLanding,setPublicLanding]=useState<boolean|null>(null);
+  useEffect(()=>{const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(Boolean(r.data?.public_landing))).catch(()=>setPublicLanding(false));return()=>controller.abort()},[]);
   const path = usePath();
   const [user, setUser] = useState<User | null>(null);
+  const authGen = useRef(0);
+  const activeUserRef = useRef<User | null>(null);
+  useEffect(() => {
+    activeUserRef.current = user;
+  }, [user]);
   const [loading, setLoading] = useState(true);
   const [online, setOnline] = useState(navigator.onLine);
   const [pending, setPending] = useState(0);
@@ -307,6 +316,7 @@ function App() {
             error: true,
           });
         } else {
+          authGen.current += 1;
           setUser(u);
           await cacheUser(u);
         }
@@ -384,17 +394,19 @@ function App() {
   }, [user]);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || (path==='/' && publicLanding===null)) return;
     if (path === '/' || path === '/app' || path === '/dashboard') {
-      go(user ? defaultRoute(user) : '/login');
+      go(user ? defaultRoute(user) : path==='/'&&publicLanding ? '/about' : '/login');
     }
-  }, [path, user, loading]);
+  }, [path, user, loading,publicLanding]);
 
   const signIn = async (u: User) => {
     if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
       await post('/session/logout', {});
       throw new Error('This device has unsent evidence. Sign in as its original author before switching accounts.');
     }
+    authGen.current += 1;
+    activeUserRef.current = u;
     await cacheUser(u);
     await resumeSync(u.id);
     setUser(u);
@@ -434,6 +446,8 @@ function App() {
         });
         return;
       }
+      authGen.current += 1;
+      activeUserRef.current = null;
       await db.meta.delete('actor');
       commitLeavingPage();
       setUser(null);
@@ -489,7 +503,7 @@ function App() {
     );
   }
 
-  const publicPage = path === '/help' || path === '/privacy';
+  const publicPage = path === '/help' || path === '/privacy' || (path === '/about' && publicLanding===true);
   const tail = (prefix: string) => {
     if (!path.startsWith(prefix)) return '';
     const id = path.slice(prefix.length);
@@ -508,7 +522,7 @@ function App() {
 
   let content: React.ReactNode;
   if (publicPage) {
-    content = <InfoPage privacy={path === '/privacy'} />;
+    content = path === '/about' ? <PublicExplanation/> : <InfoPage privacy={path === '/privacy'} />;
   } else if (path === '/auth/callback') {
     content = <AuthCallback onLogin={signIn} />;
   } else if (path === '/login' || !user) {
@@ -518,6 +532,24 @@ function App() {
         links={loginLinks}
         currentUser={user}
         onContinue={user ? () => go(defaultRoute(user)) : undefined}
+      />
+    );
+  } else if (path === '/account/security' && user) {
+    const gen = authGen.current;
+    const expectedUserId = user.id;
+    content = (
+      <AccountSecurity
+        key={user.id}
+        onSession={async (u) => {
+          if (authGen.current !== gen || signingOut.current || u.id !== expectedUserId) return;
+          await cacheUser(u);
+          if (authGen.current !== gen || signingOut.current) {
+            if (!signingOut.current && activeUserRef.current) await cacheUser(activeUserRef.current);
+            else await db.meta.delete('actor');
+            return;
+          }
+          setUser(u);
+        }}
       />
     );
   } else if (!isField && !isReviewer && !isAdmin) {
@@ -550,6 +582,10 @@ function App() {
     content = <Tasks user={user} tick={tick} />;
   } else if (taskId && hasTasks) {
     content = <TaskDetail key={path} user={user} id={taskId} onSaved={reload} />;
+  } else if (path === '/console/exports' && user && can(user,'export.create')) {
+    content = <Exports user={user}/>;
+  } else if (path === '/console/map' && user && sitesFor(user,'case.review').some(m=>m.features?.observation_map)) {
+    content = <ObservationMap user={user}/>;
   } else if (path === '/console/review' && isReviewer) {
     content = <Queue user={user} onSiteChange={setActiveSiteName} />;
   } else if (caseId && isReviewer) {
@@ -596,6 +632,7 @@ function App() {
           </span>
           {user && (
             <>
+              <Link to="/account/security">Account security</Link>
               <span className={'connection ' + (!online ? 'offline' : '')}>
                 {online ? 'Connected' : 'Offline'} · {pending} pending
               </span>
@@ -620,6 +657,8 @@ function App() {
             <ListChecks size={18} aria-hidden="true" />
             <span>Review queue</span>
           </Link>}
+          {user && can(user,'export.create') && <Link to="/console/exports"><FileText size={18}/><span>Exports</span></Link>}
+          {user && sitesFor(user,'case.review').some(m=>m.features?.observation_map) && <Link to="/console/map"><MapPin size={18}/><span>Map</span></Link>}
           {isAdmin && <Link to="/console/access"><LockKeyhole size={18} aria-hidden="true" /><span>Access</span></Link>}
           {canSettings && <Link to="/console/settings"><Shield size={18} aria-hidden="true" /><span>Settings</span></Link>}
           <Link to="/help">
@@ -2221,10 +2260,13 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const [error, setError] = useState('');
   const [refreshed, setRefreshed] = useState('');
   const sequence = useRef(0);
+  const priorityTime=useRef('');
+  const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
 
   const load = async (cursor?: string) => {
     const request = ++sequence.current;
     if (!cursor) {
+      priorityTime.current = '';
       setItems([]);
       setNext(null);
     }
@@ -2237,9 +2279,11 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(from ? {received_from: from} : {}),
         ...(to ? {received_to: to} : {}),
         ...(cursor ? {cursor} : {}),
+        ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
       });
-      const r = await api('/cases?' + p);
+      const r = await api(priorityEnabled ? '/sites/'+site+'/priority-queue?'+p.toString().replace('site_id='+site+'&','').replace('site_id='+site,'') : '/cases?' + p);
       if (request !== sequence.current) return;
+      if (r.as_of) priorityTime.current = r.as_of;
       const activeSite = reviewerMemberships.find((m) => m.site_id === site);
       if (activeSite && onSiteChange) onSiteChange(activeSite.site_name);
       setItems((previous) =>
@@ -2256,7 +2300,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
 
   useEffect(() => {
     void load();
-  }, [site, status, from, to]);
+  }, [site, status, from, to,priorityEnabled]);
 
   return (
     <>
@@ -2313,7 +2357,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
       </div>
       {error && <Notice error>{error}</Notice>}
       <div className="queue-note">
-        <span>Needs review first, then received time / ID</span>
+        <span>{priorityEnabled?'Inspection rule band, overdue work, received time / ID; unknown inputs remain needs review':'Needs review first, then received time / ID'}</span>
         <span role="status">{busy ? 'Updating queue…' : refreshed ? 'Updated ' + time(refreshed) : 'Waiting for server'}</span>
       </div>
       {busy && !items.length ? (
@@ -2337,6 +2381,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
                 <strong>{c.landmark_text || 'Approximate location; review needed'}</strong>
                 <small>
                   {c.id.slice(0, 8)} · {c.category_label||text(c.category)}
+                  {c.priority&&<span className="small"> · {c.priority.override_band||c.priority.band} · {c.priority.score??`${c.priority.lower}–${c.priority.upper}`} · {c.priority.rule_version}</span>}
                 </small>
                 <div className="tags">
                   {!c.media.length ? (
@@ -2491,6 +2536,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
         </Notice>
       )}
       <CaseJourney status={c.status} />
+      <ReviewExtensions user={user} caseData={c} onChanged={()=>void load()}/>
       <div className="case-columns">
         <div>
           <section className="panel evidence-panel">

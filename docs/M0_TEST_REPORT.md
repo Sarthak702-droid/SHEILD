@@ -60,3 +60,7 @@ Current source passed 80 backend tests and 47 Chromium browser scenarios against
 ## Hosted role-access completion — 6 December 2026
 
 The release additionally passed 15 real hosted API check groups, nine live role workspaces and nine public route/header checks. The strict-lookup hosting fix has seven regression cases, raising the backend total to 87. The 47 existing browser regressions remain passed. Live managed identity checks, transient local network interruptions, final cleanup and data-integrity results are documented in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md); the earlier pending-rollout note is superseded.
+
+## P1 admin completion — 6 December 2026
+
+New-user invitation/verified acceptance, role/site assignment and owner-approved versioned configuration are now deployed and live verified. Final regression: 91 backend tests and 50 browser scenarios passed. Sixteen live P1 checks include actual email delivery/link acceptance, immediate revocation and old/new configuration compatibility. Both temporary Auth identities were removed. Earlier pending-invitation/configuration notes are superseded; wider pilot gates remain open. See [hosted P1 evidence](HOSTED_P1_VERIFICATION.md).
