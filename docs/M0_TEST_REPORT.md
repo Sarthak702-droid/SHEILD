@@ -52,3 +52,11 @@ CodeRabbit completed an initial review: two minor findings were fixed; its major
 ## Supabase integration verification — 4 December 2026
 
 Prepared hosted Auth (Google PKCE, invited password and email links), private Storage, a private-schema database baseline, least-privilege runtime configuration and verified data-transfer tooling. The final local integration checks passed 42 backend tests and 32 browser scenarios. Provider HTTP/Google consent responses are mocked; database/RLS/role/transfer checks use real disposable PostgreSQL databases. The working local services remain in place. Real Supabase project access, live Google/Storage checks, hosted advisors and final cutover are pending. See docs/SUPABASE_SETUP.md for source-level review resolutions and owner steps. The post-fix CodeRabbit review is currently running.
+
+## Role/site access regression — 6 December 2026
+
+Current source passed 80 backend tests and 47 Chromium browser scenarios against disposable local databases, including isolated managed-identity schema fixtures. TypeScript/Vite and planning validation passed. Admin grant/revoke changes update an existing actor's UI and server permissions; inspection task access and proof finalization cannot survive a change to a contractor-only role. Both persisted 401 sync-pause paths and the existing four-role loop pass. See [role-access contract and reproduction](ROLE_ACCESS.md). Hosted migration/deployment and the remaining E15 invitation/configuration workflows are pending. Earlier result counts above are historical; physical-device/pilot gates remain open.
+
+## Hosted role-access completion — 6 December 2026
+
+The release additionally passed 15 real hosted API check groups, nine live role workspaces and nine public route/header checks. The strict-lookup hosting fix has seven regression cases, raising the backend total to 87. The 47 existing browser regressions remain passed. Live managed identity checks, transient local network interruptions, final cleanup and data-integrity results are documented in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md); the earlier pending-rollout note is superseded.

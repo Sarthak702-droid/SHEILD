@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "application_url": "http://127.0.0.1:4180",
+  "application_url": "https://shield-field-evidence.vercel.app",
   "epics": {
     "E01": {
       "state": "awaiting_manual",
@@ -19,7 +19,7 @@
         },
         "3": {
           "passed": true,
-          "evidence": "All seeded role routes tested, including admin/unconfigured blocking UI; login rejects caller-selected role/site."
+          "evidence": "Server capabilities and canonical role destinations tested; admin-only uses Access workspace and cannot read operational data, self-promote or approve proof. Unconfigured accounts remain blocked. See docs/ROLE_ACCESS.md."
         }
       },
       "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Five-member setup acceptance remains pending."
@@ -176,7 +176,7 @@
           "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
         }
       },
-      "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md."
+      "note": "Role-aware field/console navigation, capability-driven actions and current online membership renewal verified. Admin Access/policy views added; unauthorized URLs remain blocked. See docs/ROLE_ACCESS.md."
     },
     "E14": {
       "state": "implemented",
@@ -195,6 +195,20 @@
         }
       },
       "note": "Required M0 implementation verified with the complete backend/browser suite. Step-by-step evidence and remaining external gates: docs/M0_COMPLETION_CHECKLIST.md. Reporter-readable history and receipt IDs/media labels verified; internal event payloads/actors excluded. Unsaved-edit navigation recovery is covered in workspace.spec.ts."
+    },
+    "E15": {
+      "state": "in_progress",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Scoped existing-account grants/revocations are versioned, audited and replay-safe; forged role/site, stale version, cross-tenant write, self-promotion and atomic rollback tested. Disconnected-device limits remain explicit."
+        },
+        "1": {
+          "passed": false,
+          "evidence": "Admin self-promotion blocked and policy read view implemented. New identity invitations and mutable category/action/response settings, including old-client configuration compatibility, remain unimplemented."
+        }
+      },
+      "note": "Existing-account membership administration is deployed and verified on the live application. Five roles plus four boundary identities passed; test identities were removed. New real-team identity invitations, configuration editing and governance remain incomplete. See docs/HOSTED_ROLE_ACCESS_VERIFICATION.md."
     }
   },
   "journeys": {
@@ -561,12 +575,37 @@
       "at": "2026-12-04T11:18:10.887312+00:00",
       "epic": "E01",
       "message": "Supabase Auth/Database/private Storage integration prepared. 42 backend and 32 browser scenarios pass, including RLS, live-session checks, private transfer, PKCE and stalled-auth recovery. Runtime remains local. Hosted project access, real provider checks, advisors and cutover are pending; post-fix CodeRabbit review is running."
+    },
+    {
+      "at": "2026-12-05T10:12:06.680667+00:00",
+      "epic": "E01",
+      "message": "Supabase cutover completed with owner binding preserved; live Google and OTP verified, 2222 reports and 913 files migrated, private upload/worker/reviewer acceptance passed. Source preserved; production gates remain."
+    },
+    {
+      "at": "2026-12-05T17:48:00.329008+00:00",
+      "message": "Public HTTPS deployment and exact auth redirects verified. Hosted HMAC scheduler and key rotation complete. Large image upload/download and scheduled worker acceptance passed; 2224-report/917-object encrypted restore passed. CodeRabbit follow-up findings fixed; 66 backend/recovery and 15 Auth browser tests pass. Real production gates remain explicit."
+    },
+    {
+      "at": "2026-12-05T17:58:23.824183+00:00",
+      "message": "Fresh public Google login passed. Rotation remains unconfirmed by Google client inventory. Owner-approved encrypted application archive copied to private Drive; size/MD5 and owner-only access verified, key excluded. Health advisor clear; Pro-only security warning and external pilot/recovery gates remain."
+    },
+    {
+      "at": "2026-12-05T18:16:23.253799+00:00",
+      "message": "Investigated callback transport error; deployed bounded session-read retry and verified fresh real Google login to reviewer queue. 16 browser regressions pass. Google client still exposes only original enabled credential; rotation remains pending owner creation/save. No domain/paid-plan/pilot approvals fabricated."
+    },
+    {
+      "at": "2026-12-06T10:53:56.727127+00:00",
+      "message": "Implemented centralized site/role/resource policy and capability-driven routes/actions; added audited versioned existing-account membership administration, task-kind revocation enforcement and compatible recovery snapshots. 80 backend and 47 browser tests passed in disposable local databases; desktop/360px admin policy screens inspected. Hosted rollout and remaining E15 invitation/configuration work are pending."
+    },
+    {
+      "at": "2026-12-06T11:34:13.440295+00:00",
+      "message": "Applied hosted role_access migration and promoted dpl_D117wA9UpVpTXHtRNsNpCKAraEuj. Fixed Vercel rewrite metadata breaking strict own lookup. 87 backend tests, 47 browser regressions, 15 live API groups, nine real-session role workspaces and nine public checks passed. Removed nine temporary Auth identities, disabled synthetic accounts/sites, preserved original 2,224 reports/cases and 3,511 events. Current scoped runtime error scan returned zero entries; remaining P1/pilot gates remain open."
     }
   ],
-  "updated_at": "2026-12-04T18:21:23.433130+00:00",
+  "updated_at": "2026-12-06T11:34:13.440295+00:00",
   "summary": {
-    "backend_tests": 25,
-    "browser_scenarios": 22,
+    "backend_tests": 87,
+    "browser_scenarios": 47,
     "offline_burst_repetitions": 5,
     "supplemental_offline_submissions": 100,
     "physical_android": "pending",
@@ -591,28 +630,102 @@
     "api_restart_replay": "passed",
     "synthetic_fixture_count": 100,
     "offline_burst_submissions": 20,
-    "browser_tests": 27,
+    "browser_tests": 47,
     "ui_review": "Desktop and 360px screenshots; keyboard, reflow, unsaved-edit recovery, idle sync and readiness expiry verified",
-    "coderabbit": "Initial review: two minor findings fixed; major restore hypothesis refuted from source. Verification interrupted by SIGTERM at 217s; no clean second review claimed.",
+    "coderabbit": "Fresh changed-file review completed: zero findings. Focused worker/HMAC follow-up: 4 major and 2 minor findings/questions; confirmed causes fixed and 66 regression tests pass. No clean remote post-fix rerun claimed.",
     "supabase": {
-      "state": "hosted_runtime_configured_awaiting_google_and_identity_acceptance",
+      "state": "public_https_synthetic_product_verified",
       "backend_tests": 46,
       "browser_tests": 34,
       "provider_tests": "Auth/Storage HTTP and Google browser responses mocked; database roles/RLS/copy use real isolated PostgreSQL",
-      "hosted_migration": "3 migrations applied; 19 private application tables with forced RLS and private evidence bucket; no data transfer",
-      "hosted_advisors": "Security, performance and health complete; zero warning/critical issues after runtime provisioning",
-      "google_live_sign_in": "pending: provider disabled, empty form; exposed client secret requires owner replacement",
-      "post_fix_review": "Frontend CodeRabbit review completed: three minor findings addressed; final browser verification running",
-      "browser_verification": "34 passed in complete sequential run; previous timeout also passed targeted rerun.",
-      "auth_configuration": "Invited-only email confirmed; exact local callbacks; Google credentials pending",
-      "runtime_connections": "API and worker TLS logins verified; no superuser/BYPASSRLS; secret and runtime files mode 0600",
-      "source_backup": "Fresh restore passed; 522 referenced objects verified; source remains live until final freeze",
-      "hosted_preview": "http://127.0.0.1:4181 healthy; source still on 4180",
-      "hosted_storage": "Real private upload/read checksum and public denial passed; disposable probe removed",
-      "transfer_dry_run": "passed: 16 source table counts, 522 referenced objects, target empty; no data copied",
+      "hosted_migration": "Complete: 2222 reports/cases, 3506 events, 913 checksummed objects; owner onboarding preserved",
+      "hosted_advisors": "Security/performance/health complete; one plan-limited leaked-password-protection warning",
+      "google_live_sign_in": "Passed again on public HTTPS after callback transport-recovery fix; reviewer queue loaded",
+      "post_fix_review": "Completed scripts review, 19 findings/questions triaged; confirmed issues fixed and 25 regression tests pass; no clean remote recheck claimed",
+      "browser_verification": "Real Google sign-in, session reload, migrated queue pagination and private image loaded; one OAuth-navigation MutationObserver console entry recorded",
+      "auth_configuration": "Google enabled, OTP enabled, invited signup only; same verified Auth identity mapped to owner actor",
+      "runtime_connections": "API and worker verify-full TLS with official CA; restricted roles, refreshed private runtime passwords",
+      "source_backup": "Frozen backup/restore passed: 2222 reports, 3506 events, 913 referenced objects; source API/worker remain stopped",
+      "hosted_preview": "Main 4180 and preview 4181 healthy against Supabase",
+      "hosted_storage": "913 migrated checksums passed; new private upload/worker/original checksum and unsigned denial passed",
+      "transfer_dry_run": "Reconciled owner-bootstrap dry run passed; final transfer applied and verified",
       "auth_ux": "Google-first branded button; passwordless eight-digit email OTP; role/site resolved by server; local demo password preserved",
-      "email_otp": "UI implemented; hosted length eight, expiry 600 seconds; sender/template blocked pending SMTP; explicit readiness gate false",
-      "smtp": "No service/domain owned; Brevo free registration page prepared for owner account/sender verification"
+      "email_otp": "Real inbox delivery and browser verification passed; eight digits / 600 seconds",
+      "smtp": "Brevo configured; only approved 13.235.102.149 authorized and SMTP blocking enabled",
+      "migration_security_tests": 25,
+      "public_url": "https://shield-field-evidence.vercel.app",
+      "deployment_id": "dpl_GPyJEnBrBBbCx5euuiRs9p6kmgVU",
+      "latest_backend_recovery_tests": 66,
+      "latest_auth_browser_tests": 16,
+      "hosted_worker": "Minute Cron/pg_net HMAC requests return HTTP 200; bounded maintenance precedes jobs; cleanup progress persisted; trigger rotated",
+      "public_acceptance": "Real Google reviewer login and migrated photo; 4726306-byte upload, hosted-only worker processing, API and actual browser original download checksums passed",
+      "hosted_application_backup": "Encrypted archive restore passed: 2224 reports/cases, 3510 events, 917 objects, 19 forced-RLS tables; managed Auth excluded",
+      "remaining_launch_gates": [
+        "Disclosed provider credential replacement; old SMTP key retained per owner instruction",
+        "Verified email domain",
+        "Pro-only leaked-password protection or explicit risk decision",
+        "Managed Auth/project recovery, recurring off-machine archive retention and recovery objective",
+        "Real team onboarding, physical Android/offline, assistive/outdoor/Odia acceptance, rehearsal and policy ownership"
+      ],
+      "google_rotation": "Still unconfirmed: refreshed Google Cloud client inventory contains only original enabled secret",
+      "off_machine_backup": {
+        "state": "one_time_verified",
+        "url": "https://drive.google.com/file/d/1xTThWYfaUCQNwb4ZrQtCMwNzd10DCOJx/view?usp=drivesdk",
+        "verification_url": "https://drive.google.com/file/d/1Q_5MIksbg3osaygQZJ-06FAXp9ISc4nD/view?usp=drivesdk",
+        "encrypted": true,
+        "key_uploaded": false,
+        "owner_only": true,
+        "recurring_schedule": "pending"
+      },
+      "callback_recovery": "One bounded retry for application session GET transport failure; provider single-use code exchange is never replayed; 16 browser tests passed",
+      "callback_review": "Completed: 2 major questions refuted by existing chunk-replay regression and CaseDetail route key; no confirmed new fix remaining"
+    },
+    "latest_auth_browser_tests": 16,
+    "hosted_restore": {
+      "status": "passed",
+      "counts": {
+        "tenants": 2,
+        "sites": 3,
+        "users": 11,
+        "memberships": 11,
+        "devices": 0,
+        "reports": 2224,
+        "cases": 2224,
+        "tasks": 411,
+        "results": 303,
+        "media_assets": 617,
+        "evidence_links": 109,
+        "case_events": 3510,
+        "audit_events": 3783,
+        "sync_operations": 4749,
+        "jobs": 555,
+        "change_log": 3510
+      },
+      "objects_verified": 917,
+      "managed_auth_restored": false,
+      "rls_tables": 19
+    },
+    "role_access": {
+      "backend_tests": 87,
+      "browser_tests": 47,
+      "environment": "Disposable local PostgreSQL/PostGIS databases; separate port 4188 browser API; local stand-ins for managed Supabase identity schema plus provider browser fixtures",
+      "build": "TypeScript/Vite passed",
+      "production_rollout": "complete",
+      "epic_contract": "docs/ROLE_ACCESS.md",
+      "previews": [
+        "docs/ui/access-desktop.png",
+        "docs/ui/access-policy-mobile.png"
+      ],
+      "reproduce": "scripts/check_access.py",
+      "hosted_migration": "20261206110320_role_access",
+      "deployment_id": "dpl_D117wA9UpVpTXHtRNsNpCKAraEuj",
+      "live_api_check_groups": 15,
+      "live_role_workspaces": 9,
+      "live_public_checks": 9,
+      "temporary_auth_identities_removed": 9,
+      "original_data_retained": true,
+      "verification_report": "docs/HOSTED_ROLE_ACCESS_VERIFICATION.md",
+      "runtime_error_scan": "0 error entries for the deployment in the final 40-minute scan"
     }
   }
 }

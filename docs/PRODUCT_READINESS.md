@@ -61,3 +61,11 @@ Maps, AI, related observations, rule priority and the public explanation page ar
 - Keyboard navigation, 360px mobile reflow, narrow case actions, idle readiness expiry and idle sync traffic have dedicated browser checks. Physical screen-reader/outdoor/device acceptance remains pending.
 
 Actual synthetic product previews: [desktop sign-in](ui/sign-in-desktop.png), [mobile sign-in](ui/sign-in-mobile.png), [field capture](ui/field-mobile.png), [review queue](ui/review-desktop.png), [desktop case](ui/case-desktop.png) and [mobile case](ui/case-mobile.png).
+
+## Role-access implementation — 6 December 2026
+
+See [role/access contract](ROLE_ACCESS.md) for centralized capabilities, state-dependent UI actions, assignment-kind enforcement, admin-only audited/versioned membership management, online revocation refresh and the separate hosted rollout. This supersedes the earlier admin-only blocking destination: an active tenant admin now opens `/console/access`, while operational data still requires an additional site role. Full E15 invitation/configuration and production governance remain incomplete.
+
+## Hosted access verification — 6 December 2026
+
+Role-access migration and production deployment are complete. The live API and nine role/scope workspaces passed; source counters remain 2,224 reports/cases and 3,511 events, and temporary test identities were removed. The current backend suite passes 87 tests. [Hosted verification report](HOSTED_ROLE_ACCESS_VERIFICATION.md). Remaining full-E15 invitation/configuration and pilot gates remain open.

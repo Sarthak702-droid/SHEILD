@@ -2,13 +2,17 @@
 
 A working local synthetic demonstration: React/TypeScript PWA, FastAPI, real PostgreSQL/PostGIS, private local media and a separately operated PostgreSQL-backed worker. One responsive frontend serves field `/app/*` and reviewer `/console/*` workspaces.
 
-Product: http://127.0.0.1:4180 · Planning: http://127.0.0.1:4173/planning/
+Hosted product: https://shield-field-evidence.vercel.app · Local preview: http://127.0.0.1:4180 · Planning: http://127.0.0.1:4173/planning/
 
 The interface now follows the supplied SHIELD brand/UX guidance with responsive field and reviewer workspaces, larger evidence text, keyboard navigation, due-grouped tasks, field-readiness checks and private reporter history. See [product readiness and review findings](docs/PRODUCT_READINESS.md) and [UI previews](docs/ui/) for the current implementation and remaining acceptance gates.
 
 ## Supabase integration
 
-Supabase Auth (Google with PKCE and invited email OTP), private Storage and a private-schema database migration are prepared. **Hosted schema/private bucket and initial Auth settings are configured; restricted runtime connections and a hosted preview are verified; Google credentials, data transfer and cutover remain pending**; current services still use the preserved local demonstration. See [Supabase setup and verification](docs/SUPABASE_SETUP.md). Supabase authentication keeps existing SHIELD role/site/ownership rules; signing in does not grant a role. The hosted sign-in UI uses a Google button and an eight-digit email-code flow, with server-controlled role/site access. Google credential completion and email sender/template verification remain pending; code requests stay disabled until delivery is configured. No data transfer, runtime cutover or real provider acceptance is claimed yet.
+The public HTTPS deployment uses Supabase identity, private database/Storage and a bounded hosted scheduled worker. Google login, migrated evidence and a 4.7 MB photo upload → scheduled processing → original checksum were verified. This remains a synthetic demonstration: credential rotation, managed Auth disaster recovery, verified email domain, real team onboarding and physical pilot gates remain open. See [hosted operations and recovery](docs/HOSTED_OPERATIONS.md).
+
+Supabase Auth, private Postgres and private Storage are now active at **http://127.0.0.1:4180**. Real Google sign-in and email OTP are verified. The migration preserved 2,222 reports/cases, 3,506 case events and 913 referenced objects with checksum verification, plus the explicitly configured owner memberships. The source API/worker remain stopped and the source database/media backup is preserved. The active API and worker use `infra/compose.supabase.yaml`; do not start the old local profile over this cutover. See [setup, verification and remaining production gates](docs/SUPABASE_SETUP.md). Existing role, site, task and ownership checks remain server-controlled; signing in does not grant a role.
+
+Role and site access now has one server policy, capability-driven navigation, task-kind checks and audited administration for existing invited accounts. See [role/access contract and epic mapping](docs/ROLE_ACCESS.md). The hosted migration and production release are complete; see [live role verification, cleanup and integrity results](docs/HOSTED_ROLE_ACCESS_VERIFICATION.md).
 
 ## Run
 
@@ -36,7 +40,7 @@ The current workspace is already running in Compose. `docker compose -f infra/co
 4. Reviewer creates a distinct approved mitigation task. Contractor submits evidence/result and a separate review request. An interrupted review-request retry does not resubmit the accepted result.
 5. Independent reviewer checks proof/exception and closes or requests rework. Reopen preserves the earlier closure. Reporter refreshes the permitted disposition.
 
-All sites and seeded fixtures are fictional. Source photos are optional. Reports guide inspection, not AQI, legal findings or health outcomes. Optional priority, links, map, AI and marketing remain off; exports, reviewed Odia and configuration/admin UI remain pilot work.
+All sites and seeded fixtures are fictional. Source photos are optional. Reports guide inspection, not AQI, legal findings or health outcomes. Optional priority, links, map, AI and marketing remain off; exports, reviewed Odia, new identity invitations and configuration editing remain pilot work. Existing-account membership administration is documented in the role-access contract.
 
 ## Checks and evidence
 
