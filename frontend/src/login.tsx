@@ -13,7 +13,7 @@ import {
   UserCheck,
   Wrench,
 } from 'lucide-react';
-import {getSession, post, setCsrf, type User} from './api';
+import {getSession, post, setCsrf, api, ApiError, type User} from './api';
 import {authClient, authConfig, clearProviderSession, type AuthConfig} from './auth';
 import {db, readMeta} from './offline';
 
@@ -197,7 +197,11 @@ export function Login({
         return;
       }
       setCode('');
-      const sessionUser = await getSession();
+      let sessionUser;
+      try{sessionUser=await getSession()}catch(error){
+        if(error instanceof ApiError&&error.status===403){let pending=false;try{await api('/invitations/preview');pending=true}catch{}if(pending){location.assign('/auth/callback?type=invite');return;}}
+        throw error;
+      }
       if (!mounted.current) {
         await clearProviderSession().catch(() => {});
         return;
@@ -225,14 +229,15 @@ export function Login({
       return;
     }
     if (config?.mode !== 'local') return;
-    const identifier = email.trim();
+    const identifier = (identifierInput.current?.value ?? email).trim();
+    const enteredPassword = passwordInput.current?.value ?? password;
     const nextErrors: FieldErrors = {};
     if (!identifier || !EMAIL_RE.test(identifier)) {
       nextErrors.identifier = identifier
         ? 'Enter a valid account email (for example, reporter@shield.demo).'
         : 'Enter your invited account identifier.';
     }
-    if (!password) {
+    if (!enteredPassword) {
       nextErrors.password = 'Enter your password to sign in.';
     }
     if (nextErrors.identifier || nextErrors.password) {
@@ -247,7 +252,7 @@ export function Login({
     setFieldErrors({});
     try {
       await checkAuthor(identifier);
-      const r = await post('/session/login', {identifier, password});
+      const r = await post('/session/login', {identifier, password:enteredPassword});
       setCsrf(r.data.csrf_token);
       setPassword('');
       await onLogin(await getSession());

@@ -26,6 +26,8 @@ atexit.register(HTTP_CLIENT.close)
 def validate_configuration():
     if AUTH_MODE not in {'local', 'supabase'}:
         raise RuntimeError('AUTH_MODE must be local or supabase.')
+    if os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production' and AUTH_MODE!='supabase':
+        raise RuntimeError('Production requires managed Supabase authentication.')
     if AUTH_MODE != 'supabase':
         return
     parsed = urlsplit(SUPABASE_URL)
@@ -34,6 +36,15 @@ def validate_configuration():
         raise RuntimeError('SUPABASE_URL must be an HTTPS project origin.')
     if not PUBLISHABLE_KEY.startswith('sb_publishable_'):
         raise RuntimeError('Use a Supabase publishable key; secret/service-role keys must never reach clients.')
+    if os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production':
+        origin=os.environ.get('SHIELD_PUBLIC_ORIGIN','')
+        public=urlsplit(origin)
+        if public.scheme!='https' or not public.hostname or public.hostname in {'localhost','127.0.0.1','::1'} or public.username or public.password or public.query or public.fragment or public.path:
+            raise RuntimeError('Production requires an exact public HTTPS origin.')
+        if os.environ.get('SHIELD_LOCAL_DEMO')=='1' or os.environ.get('MEDIA_BACKEND')!='supabase':
+            raise RuntimeError('Production requires secure cookies and private hosted Storage.')
+        if os.environ.get('ALLOWED_ORIGINS')!=origin:
+            raise RuntimeError('Production mutations must use the exact published origin.')
 
 validate_configuration()
 
@@ -76,7 +87,7 @@ def verified_identity(token):
             raise ValueError('Expired access token.')
     except (KeyError, ValueError, TypeError, IndexError):
         raise HTTPException(401, 'A verified, active Supabase session is required.') from None
-    return {'user_id': user_id, 'session_id': session_id, 'expires': expires}
+    return {'user_id': user_id, 'session_id': session_id, 'expires': expires, 'email':user.get('email','').strip().lower()}
 
 def csrf_for(session_id, key):
     return hmac.new(key, ('supabase-csrf:' + str(session_id)).encode(), hashlib.sha256).hexdigest()

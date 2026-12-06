@@ -1,7 +1,7 @@
 import {test,expect,type Page,type Browser,type BrowserContext} from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-const root=path.resolve(import.meta.dirname,'../..'),base='http://127.0.0.1:4180';
+const root=path.resolve(import.meta.dirname,'../..'),base=process.env.SHIELD_TEST_URL||'http://127.0.0.1:4180';
 const creds=JSON.parse(fs.readFileSync(path.join(root,'.runtime/demo-accounts.json'),'utf8'));
 const account=(name:string)=>creds.accounts.find((a:any)=>a.identifier===name+'@shield.demo');
 const good=fs.readFileSync(path.join(root,'.runtime/test-photo.png'));

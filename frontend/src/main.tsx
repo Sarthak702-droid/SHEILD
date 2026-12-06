@@ -17,16 +17,19 @@ import {
   RefreshCw,
   Shield,
 } from 'lucide-react';
-import {ApiError, api, getSession, getSessionStatus, post, type User} from './api';
+import {ApiError, api, getSession, getSessionStatus, originalPhotoURL, post, type User, setCsrf} from './api';
 import {authClient, authConfig, authorization, clearProviderSession} from './auth';
 import {t} from './i18n';
 import {Login} from './login';
+import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
+import {AccessWorkspace} from './access';
 import {
   cacheUser,
   cachedUser,
   db,
   makeDraft,
   offlineShellReady,
+  pauseForSignIn,
   prepare,
   putMeta,
   queueReport,
@@ -222,6 +225,42 @@ function App() {
   const [tick, setTick] = useState(0);
   const [activeSiteName, setActiveSiteName] = useState('');
   const reload = () => setTick((x) => x + 1);
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    void cachedUser().then(cached => {
+      if (active && cached?.id === user.id && JSON.stringify(cached.memberships) !== JSON.stringify(user.memberships)) setUser({...user, memberships: cached.memberships});
+    });
+    return () => {active = false};
+  }, [tick, user]);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const refresh = async () => {
+      if (!navigator.onLine || await readMeta('sync-pause:' + user.id).catch(() => true)) return;
+      try {
+        const fresh = await getSession();
+        if (!active || fresh.id !== user.id) return;
+        await cacheUser(fresh);
+        if (active && JSON.stringify(fresh.memberships) !== JSON.stringify(user.memberships)) setUser(fresh);
+      } catch (error) {
+        if (active && error instanceof ApiError && error.status === 401) {
+          await pauseForSignIn(user.id, error.message);
+          if (active) setSyncNotice(error.message);
+        }
+        if (active && error instanceof ApiError && error.status === 403) {
+          const denied = {...user, memberships: []};
+          await cacheUser(denied);
+          if (active) {setUser(denied); setSyncNotice(error.message)}
+        }
+      }
+    };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    const timer = setInterval(refresh, 60000);
+    return () => {active = false; clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh)};
+  }, [user]);
 
   const previousPath = useRef(path);
   useEffect(() => {
@@ -271,8 +310,14 @@ function App() {
           setUser(u);
           await cacheUser(u);
         }
-      } catch {
-        setUser(await cachedUser());
+      } catch (error) {
+        const cached = await cachedUser();
+        if (error instanceof ApiError && error.status === 403) {
+          const denied = cached ? {...cached, memberships: []} : null;
+          if (denied) await cacheUser(denied);
+          setUser(denied);
+          setNotice({text: error.message, error: true});
+        } else setUser(cached);
       } finally {
         setLoading(false);
       }
@@ -428,10 +473,12 @@ function App() {
     }
   };
 
-  const isReviewer = user?.memberships.some((m) => m.role === 'reviewer');
-  const isField = user?.memberships.some((m) => ['reporter', 'inspector', 'contractor'].includes(m.role));
-  const canReport = user?.memberships.some((m) => ['reporter', 'inspector', 'reviewer'].includes(m.role));
-  const hasTasks = user?.memberships.some((m) => ['inspector', 'contractor'].includes(m.role));
+  const isReviewer = can(user, 'case.review');
+  const isField = can(user, 'field.sync');
+  const canReport = can(user, 'report.create');
+  const hasTasks = can(user, 'task.assigned');
+  const isAdmin = can(user, 'access.manage');
+  const canSettings = can(user,'settings.read');
 
   if (loading) {
     return (
@@ -473,7 +520,7 @@ function App() {
         onContinue={user ? () => go(defaultRoute(user)) : undefined}
       />
     );
-  } else if (!isField && !isReviewer) {
+  } else if (!isField && !isReviewer && !isAdmin) {
     content = (
       <div className="reading">
         <Heading
@@ -489,6 +536,8 @@ function App() {
         </Link>
       </div>
     );
+  } else if ((path === '/console/access' && isAdmin) || (path === '/console/settings' && canSettings)) {
+    content = <AccessWorkspace key={user.id + path} user={user} settings={path === '/console/settings'} onSiteChange={setActiveSiteName} />;
   } else if (path === '/app/report' && canReport) {
     content = <Capture key={user.id} user={user} onSaved={reload} />;
   } else if (path === '/app/reports' && isField) {
@@ -519,7 +568,7 @@ function App() {
     );
   }
 
-  const consoleView = Boolean(isReviewer && path.startsWith('/console'));
+  const consoleView = Boolean((isReviewer || isAdmin) && path.startsWith('/console'));
   const fieldShell = Boolean(user && isField && !consoleView && path !== '/login');
   const operationalMembership =
     user?.memberships.find((m) => m.role !== 'tenant_admin') || user?.memberships[0];
@@ -560,16 +609,19 @@ function App() {
       {user && (
         <div className="scope-bar">
           <span>{scopeSite}</span>
-          <span>{user.display_name}</span>
+          <span>{user.display_name} · {[...new Set(user.memberships.map(m => roleLabels[m.role] || m.role))].join(', ')}</span>
+          {(isReviewer || isAdmin) && isField && <Link to={consoleView ? (hasTasks ? '/app/tasks' : '/app/report') : isReviewer ? '/console/review' : '/console/access'}>{consoleView ? 'Open field workspace' : 'Open console workspace'}</Link>}
         </div>
       )}
       {consoleView && (
         <aside className="console-nav" aria-label="Review workspace">
-          <p>Review workspace</p>
-          <Link to="/console/review">
+          <p>{path.startsWith('/console/access') || path.startsWith('/console/settings') ? 'Access workspace' : 'Review workspace'}</p>
+          {isReviewer && <Link to="/console/review">
             <ListChecks size={18} aria-hidden="true" />
             <span>Review queue</span>
-          </Link>
+          </Link>}
+          {isAdmin && <Link to="/console/access"><LockKeyhole size={18} aria-hidden="true" /><span>Access</span></Link>}
+          {canSettings && <Link to="/console/settings"><Shield size={18} aria-hidden="true" /><span>Settings</span></Link>}
           <Link to="/help">
             <FileText size={18} aria-hidden="true" />
             <span>Help</span>
@@ -657,15 +709,6 @@ function App() {
   );
 }
 
-function defaultRoute(u: User) {
-  return u.memberships.some((m) => m.role === 'reviewer')
-    ? '/console/review'
-    : u.memberships.some((m) => ['inspector', 'contractor'].includes(m.role))
-      ? '/app/tasks'
-      : u.memberships.some((m) => m.role === 'reporter')
-        ? '/app/report'
-        : '/app';
-}
 
 function Heading({title, sub, children}: {title: string; sub?: string; children?: React.ReactNode}) {
   useEffect(() => {
@@ -684,17 +727,25 @@ function Heading({title, sub, children}: {title: string; sub?: string; children?
 
 function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
   const [error, setError] = useState('');
+  const [invitation,setInvitation]=useState<{email:string;role:string;site_name:string;csrf_token:string}|null>(null);
+  const [accepting,setAccepting]=useState(false);
   useEffect(() => {
     let active = true;
     (async () => {
       let exchanged = false;
       try {
-        const code = new URLSearchParams(location.search).get('code');
+        const params=new URLSearchParams(location.search),fragment=new URLSearchParams(location.hash.slice(1));
+        const code=params.get('code');const isInvite=params.get('type')==='invite'||fragment.get('type')==='invite';
         history.replaceState({}, '', location.pathname);
-        if (!code) throw new Error('The sign-in link is missing or expired. Start sign-in again in this browser.');
+        if (!code && !isInvite) throw new Error('The sign-in link is missing or expired. Start sign-in again in this browser.');
         const client = await authClient();
         if (!client) throw new Error('Hosted sign-in is not configured.');
-        const result = await client.auth.exchangeCodeForSession(code);
+        let result;
+        if(code)result=await client.auth.exchangeCodeForSession(code);
+        else if(params.get('token_hash'))result=await client.auth.verifyOtp({token_hash:params.get('token_hash')!,type:'invite'});
+        else if(fragment.get('access_token')&&fragment.get('refresh_token'))result=await client.auth.setSession({access_token:fragment.get('access_token')!,refresh_token:fragment.get('refresh_token')!});
+        else if(isInvite&&(await client.auth.getSession()).data.session)result={error:null};
+        else throw new Error('This invitation link is incomplete. Ask your coordinator to send it again.');
         if (result.error) {
           throw new Error('This sign-in link expired or belongs to another browser. Start sign-in again.');
         }
@@ -703,7 +754,12 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
           await clearProviderSession().catch(() => {});
           return;
         }
-        const sessionUser = await getSession();
+        if(isInvite){const preview=(await api('/invitations/preview')).data;if(!active){await clearProviderSession().catch(()=>{});return;}setInvitation(preview);return;}
+        let sessionUser;
+        try{sessionUser=await getSession()}catch(error){
+          if(error instanceof ApiError&&error.status===403){let preview;try{preview=(await api('/invitations/preview')).data}catch{}if(preview){if(active)setInvitation(preview);return;}}
+          throw error;
+        }
         if (!active) {
           await clearProviderSession().catch(() => {});
           return;
@@ -721,7 +777,7 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
   return (
     <div className="reading">
       <Heading
-        title={error ? 'Sign-in needs attention' : 'Completing sign-in'}
+        title={error ? 'Sign-in needs attention' : invitation ? 'Accept site invitation' : 'Completing sign-in'}
         sub="Your saved observations remain on this device."
       />
       {error ? (
@@ -731,7 +787,7 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
             Return to sign in
           </Link>
         </>
-      ) : (
+      ) : invitation ? <section className="panel"><p>Verified recipient: <strong>{invitation.email}</strong></p><p>Site: {invitation.site_name} · Role: {roleLabels[invitation.role]}</p><p>Continue only if this is your email and the site access you expect. This does not transfer another person’s saved evidence.</p><button className="button" disabled={accepting} onClick={async()=>{setAccepting(true);try{setCsrf(invitation.csrf_token);await post('/invitations/accept',{});await onLogin(await getSession())}catch(error){setError((error as Error).message);await clearProviderSession().catch(()=>{})}finally{setAccepting(false)}}}>{accepting?'Accepting invitation…':'Accept invitation and continue'}</button><button className="button secondary" disabled={accepting} onClick={async()=>{await clearProviderSession().catch(()=>{});go('/login')}}>Cancel invitation sign-in</button></section> : (
         <p role="status">Verifying your account and permitted workspace…</p>
       )}
     </div>
@@ -868,6 +924,13 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
         if (d && d.owner === user.id && d.state === 'draft') {
           currentDraft.current = d;
           setDraft(d);
+        } else {
+          const fresh=makeDraft(user);
+          let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
+          if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
+          if(cancelled)return;
+          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event'}
+          currentDraft.current=fresh;setDraft(fresh);
         }
         setLoaded(true);
       } catch {
@@ -985,6 +1048,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
     setBusy(true);
     try {
+      if (!can(user, 'report.create', current.site_id)) throw new Error('Reporting access is no longer active for this site. Keep the draft and contact your coordinator.');
       await queueReport(current);
       committed.current = true;
       unsaved.current = false;
@@ -1017,6 +1081,12 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
       </div>
       {error && <Notice error>{error}</Notice>}
       <form onSubmit={submit} noValidate className="panel capture-form">
+        <label>Reporting site
+          <select value={draft.site_id} onChange={async e => {const site=e.target.value;try{let cfg=await readMeta('config:'+user.id+':'+site);if(navigator.onLine)cfg=(await api('/bootstrap?site_id='+site)).data;if(!cfg)throw new Error('Connect and prepare this site before switching.');await putMeta('config:'+user.id+':'+site,cfg);change({site_id:site,config_revision:cfg.config_revision||1,category_options:cfg.configuration?.categories,category:cfg.configuration?.categories?.[0]?.code||'dust_event'})}catch(error){setError((error as Error).message)}}} disabled={busy}>
+            {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
+          </select>
+        </label>
+        {!can(user, 'report.create', draft.site_id) && <Notice error>This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact your coordinator.</Notice>}
         {step === 1 ? (
           <>
             <div className="capture-intro">
@@ -1063,9 +1133,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                 value={draft.category}
                 onChange={(e) => change({category: e.target.value})}
               >
-                <option value="dust_event">{t('report.dust')}</option>
-                <option value="road_condition">{t('report.road')}</option>
-                <option value="other">{t('report.other')}</option>
+                {(draft.category_options||[{code:'dust_event',label:t('report.dust')},{code:'road_condition',label:t('report.road')},{code:'other',label:t('report.other')}]).map(c=><option key={c.code} value={c.code}>{c.label}</option>)}
               </select>
             </label>
 
@@ -1960,7 +2028,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     );
   }
 
-  const actionable = ['assigned', 'rework', 'in_progress'].includes(task.status);
+  const actionable = mayRecordTask(user, task) && (task.allowed_actions ? task.allowed_actions.includes(task.kind === 'inspection' ? 'inspections' : 'actions') : ['assigned', 'rework', 'in_progress'].includes(task.status));
   return (
     <div className="field-content">
       <Link to="/app/tasks" className="back">
@@ -2142,7 +2210,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 }
 
 function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) => void}) {
-  const reviewerMemberships = user.memberships.filter((m) => m.role === 'reviewer');
+  const reviewerMemberships = sitesFor(user, 'case.review');
   const [site, setSite] = useState(reviewerMemberships[0].site_id);
   const [status, setStatus] = useState('');
   const [from, setFrom] = useState('');
@@ -2268,7 +2336,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
               <div>
                 <strong>{c.landmark_text || 'Approximate location; review needed'}</strong>
                 <small>
-                  {c.id.slice(0, 8)} · {text(c.category)}
+                  {c.id.slice(0, 8)} · {c.category_label||text(c.category)}
                 </small>
                 <div className="tags">
                   {!c.media.length ? (
@@ -2313,12 +2381,17 @@ function RemoteImage({id}: {id: string}) {
   const [url, setUrl] = useState('');
   const [original, setOriginal] = useState('');
   const [error, setError] = useState('');
+  const activeId=useRef(id);
 
   useEffect(() => {
+    let active=true;activeId.current=id;
+    setUrl('');setOriginal('');setError('');
     api('/media/' + id + '/download')
-      .then((r) => setUrl(r.data.url))
-      .catch((e) => setError(e.message));
+      .then((r) => {if(active)setUrl(r.data.url)})
+      .catch((e) => {if(active)setError(e.message)});
+    return ()=>{active=false;activeId.current=''};
   }, [id]);
+  useEffect(()=>()=>{if(original.startsWith('blob:'))URL.revokeObjectURL(original)},[original]);
 
   return (
     <div>
@@ -2329,7 +2402,7 @@ function RemoteImage({id}: {id: string}) {
             <img loading="lazy" className="evidence-image" src={url} alt="Accepted evidence derivative; open full size" />
           </a>
           {original ? (
-            <a className="button" href={original}>
+            <a className="button" href={original} download={'shield-original-'+id}>
               Download original photo
             </a>
           ) : (
@@ -2337,9 +2410,9 @@ function RemoteImage({id}: {id: string}) {
               type="button"
               className="button"
               onClick={() =>
-                api('/media/' + id + '/download?variant=original')
-                  .then((r) => setOriginal(r.data.url))
-                  .catch((e) => setError(e.message))
+                originalPhotoURL(id)
+                  .then((value) => {if(activeId.current===id)setOriginal(value);else if(value.startsWith('blob:'))URL.revokeObjectURL(value)})
+                  .catch((e) => {if(activeId.current===id)setError(e.message)})
               }
             >
               Get original photo
@@ -2358,16 +2431,20 @@ function CaseDetail({user, id}: {user: User; id: string}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function load() {
+  async function load(signal?:AbortSignal) {
+    setError('');
     try {
-      setC((await api('/cases/' + id)).data);
+      const result=await api('/cases/' + id,{signal});
+      if(!signal?.aborted)setC(result.data);
     } catch (e) {
-      setError((e as Error).message);
+      if(!signal?.aborted)setError((e as Error).message);
     }
   }
 
   useEffect(() => {
-    void load();
+    const controller=new AbortController();setC(null);
+    void load(controller.signal);
+    return ()=>controller.abort();
   }, [id]);
 
   async function act(route: string, data: any) {
@@ -2387,7 +2464,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
     return (
       <>
         <Heading title="Case detail" />
-        {error ? <Notice error>{error}</Notice> : <p>Loading authorized evidence…</p>}
+        {error ? <Notice error>{error} <button className="button" onClick={()=>void load()}>Retry loading case</button></Notice> : <p>Loading authorized evidence…</p>}
       </>
     );
   }
@@ -2490,28 +2567,30 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               <h2>Next permitted action</h2>
               <LockKeyhole size={17} aria-hidden="true" />
             </div>
-            {['received', 'under_review'].includes(c.status) && (
+            {c.allowed_actions?.includes('review') && (
               <ReviewForm busy={busy} onSubmit={(d) => act('review', d)} />
             )}
-            {c.status === 'under_review' && (
-              <AssignmentForm users={c.assignees} mitigation={false} busy={busy} onSubmit={(d) => act('assign', d)} />
+            {c.allowed_actions?.includes('assign') && (
+              <AssignmentForm configuration={c.configuration?.configuration} users={c.assignees} mitigation={false} busy={busy} onSubmit={(d) => act('assign', d)} />
             )}
-            {c.status === 'inspected' && (
+            {c.allowed_actions?.includes('mitigation-tasks') && (
               <AssignmentForm
                 users={c.assignees}
+                configuration={c.configuration?.configuration}
                 mitigation
                 busy={busy}
                 onSubmit={(d) => act('mitigation-tasks', d)}
               />
             )}
-            {c.status === 'closure_review' && (
+            {c.allowed_actions?.includes('closure-decision') && (
               <DecisionForm
                 self={c.proof_actor_id === user.id}
                 busy={busy}
                 onSubmit={(d) => act('closure-decision', d)}
               />
             )}
-            {['closed', 'unsupported'].includes(c.status) && (
+            {c.status === 'closure_review' && c.proof_actor_id === user.id && <Notice>A different authorized reviewer must review your proof.</Notice>}
+            {c.allowed_actions?.includes('reopen') && (
               <ReopenForm disposition={c.disposition} busy={busy} onSubmit={(reason) => act('reopen', {reason})} />
             )}
             {['assigned', 'mitigation_pending'].includes(c.status) && (
@@ -2631,11 +2710,13 @@ function ReviewForm({busy, onSubmit}: {busy: boolean; onSubmit: (v: any) => void
 }
 
 function AssignmentForm({
+  configuration,
   users,
   mitigation,
   busy,
   onSubmit,
 }: {
+  configuration?:{action_types:{code:string;label:string}[];inspection_due_hours:number;mitigation_due_hours:number;response_contact:string};
   users: any[];
   mitigation: boolean;
   busy: boolean;
@@ -2707,20 +2788,12 @@ function AssignmentForm({
         </select>
         <FieldError id="assign-assignee-error" message={errors.assignee} />
       </div>
+      {configuration?.response_contact && <p className="notice">Response instructions: {configuration.response_contact}</p>}
       {mitigation && (
         <label>
           Approved action
           <select name="action_type">
-            {[
-              'road_cleaning_recorded',
-              'suppression_activity_recorded',
-              'monitoring_requested',
-              'referral_recorded',
-            ].map((a) => (
-              <option key={a} value={a}>
-                {text(a)}
-              </option>
-            ))}
+            {(configuration?.action_types||['road_cleaning_recorded','suppression_activity_recorded','monitoring_requested','referral_recorded'].map(code=>({code,label:text(code)}))).map(a=><option key={a.code} value={a.code}>{a.label}</option>)}
           </select>
         </label>
       )}
@@ -2733,6 +2806,7 @@ function AssignmentForm({
           id={mitigation ? 'mit-due' : 'insp-due'}
           ref={dueRef}
           name="due_at"
+          defaultValue={localDate(new Date(Date.now()+(configuration?(mitigation?configuration.mitigation_due_hours:configuration.inspection_due_hours):24)*3600000).toISOString())}
           type="datetime-local"
           required
           aria-invalid={Boolean(errors.due) || undefined}

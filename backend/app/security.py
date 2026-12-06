@@ -5,6 +5,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 from .db import transaction,one,rows
 from . import supabase_auth
+from .permissions import roles, OPERATIONAL_ROLES, assigned_task, permits
 KEY=os.environ['MEDIA_SIGNING_KEY'].encode()
 LOCAL=os.environ.get('SHIELD_LOCAL_DEMO')=='1'
 ORIGINS={o.strip().rstrip('/') for o in os.environ.get('ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180,http://127.0.0.1:5173,http://localhost:5173,http://testserver').split(',') if o.strip()}
@@ -39,16 +40,30 @@ def actor(request:Request):
             if not u:fail(401,'Sign in to send. Your local records are preserved.')
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
+        u['config_owner_sites']=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.user_id=%s AND o.active AND s.active',(u['id'],))]
     if request.method not in ('GET','HEAD','OPTIONS'):
         check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')
     u['request']=request
     return u
 
-def roles(u,site):return {m['role'] for m in u['memberships'] if str(m['site_id'])==str(site)}
-def operational(u,site):return roles(u,site).intersection({'reporter','inspector','contractor','reviewer'})
+def operational(u,site):return roles(u,site).intersection(OPERATIONAL_ROLES)
 def require(u,site,allowed):
     if not roles(u,site).intersection(allowed):fail(403,'This action is outside your allowed site or role.')
+def require_capability(u,site,capability):
+    if not permits(u,site,capability):fail(403,'This action is outside your allowed site or role.')
+
+def require_task(u,task):
+    if not assigned_task(u,task):fail(403,'This task kind is not assigned to your current site role.')
+
+def authorize_upload(c,u,asset):
+    if asset['uploader_id']!=u['id']:fail(403,'Only this asset’s uploader can transfer or finalize it.')
+    report=resource(c,'reports',asset['report_id'])
+    if asset['purpose']=='source':
+        require_capability(u,report['site_id'],'report.create')
+    else:
+        require_task(u,resource(c,'tasks',asset['task_id']))
+
 def resource(c,table,id):
     # Table names are controlled internal literals, never request data.
     from psycopg import sql
@@ -60,7 +75,7 @@ def can_case(c,u,case):
     if 'reviewer' in roles(u,case['site_id']):return
     r=resource(c,'reports',case['primary_report_id'])
     if r['reporter_id']==u['id'] and operational(u,case['site_id']):return
-    if roles(u,case['site_id']).intersection({'inspector','contractor'}) and one(c,'SELECT 1 FROM tasks WHERE case_id=%s AND assignee_id=%s',(case['id'],u['id'])):return
+    if any(assigned_task(u,t) for t in rows(c,'SELECT * FROM tasks WHERE case_id=%s AND assignee_id=%s',(case['id'],u['id']))):return
     fail(404,'This record is not available in your scope.')
 def can_report(c,u,r):
     if r['reporter_id']==u['id'] and operational(u,r['site_id']):return
@@ -73,7 +88,7 @@ def can_media(c,u,m,original=False):
         fail(403,'Original media is restricted to its uploader and authorized reviewers.')
     if m['purpose']=='source' or 'reviewer' in roles(u,r['site_id']):return
     task=resource(c,'tasks',m['task_id'])
-    if task['assignee_id']==u['id'] and roles(u,task['site_id']).intersection({'inspector','contractor'}):return
+    if assigned_task(u,task):return
     fail(403,'Task proof is restricted to its assigned staff and authorized reviewers.')
 def event(c,u,case,kind,payload):
     c.execute('INSERT INTO case_events(id,tenant_id,case_id,actor_id,event_type,payload,version) VALUES(%s,%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],case['id'],u['id'],kind,Jsonb(safe(payload)),case['version']))

@@ -8,10 +8,11 @@ async function login(page:Page,name='reporter'){
  await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).not.toHaveURL(/\/login$/);
 }
 test('E01: server-resolved routes and denied URL access for every seeded role',async({browser})=>{
- for(const [actor,route] of [['reporter','/app/report'],['inspector','/app/tasks'],['contractor','/app/tasks'],['reviewer','/console/review'],['admin','/app'],['unconfigured','/app']]){
+ for(const [actor,route] of [['reporter','/app/report'],['inspector','/app/tasks'],['contractor','/app/tasks'],['reviewer','/console/review'],['admin','/console/access'],['unconfigured','/app']]){
   const ctx=await browser.newContext();const page=await ctx.newPage();try{
    await login(page,actor);await expect(page).toHaveURL(route);
-   if(['admin','unconfigured'].includes(actor))await expect(page.getByRole('heading',{name:'Access not configured'})).toBeVisible();
+   if(actor==='admin')await expect(page.getByRole('heading',{name:'Site access',exact:true})).toBeVisible();
+   else if(actor==='unconfigured')await expect(page.getByRole('heading',{name:'Access not configured'})).toBeVisible();
    else if(actor!=='reviewer'){await page.goto('/console/review');await expect(page.getByRole('heading',{name:'This page is not available'})).toBeVisible()}
   }finally{await ctx.close()}
  }

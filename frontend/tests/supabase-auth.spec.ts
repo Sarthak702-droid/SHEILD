@@ -1,14 +1,15 @@
 import {test,expect,type Page} from '@playwright/test';
 import path from 'node:path';
+const base=process.env.SHIELD_TEST_URL||'http://127.0.0.1:4180';
 const actor='a1111111-1111-4111-8111-111111111111';
 const site='b2222222-2222-4222-8222-222222222222';
 const authUser='c3333333-3333-4333-8333-333333333333';
 const session='d4444444-4444-4444-8444-444444444444';
 const encode=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
-const accessToken=()=>encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub:authUser,session_id:session,aud:'authenticated',iss:'http://127.0.0.1:4180/_provider/auth/v1',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600})+'.fixture';
+const accessToken=()=>encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub:authUser,session_id:session,aud:'authenticated',iss:base+'/_provider/auth/v1',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600})+'.fixture';
 async function stubProvider(page:Page,{assigned=true}={}){
  let authenticated=false;const calls:{url:string;body:any;authorization:string|undefined}[]=[];
- await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'supabase',url:'http://127.0.0.1:4180/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true}}}));
+ await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'supabase',url:base+'/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true}}}));
  await page.route('**/_provider/auth/v1/**',async route=>{
   const request=route.request();let body:any;try{body=request.postDataJSON()}catch{}
   calls.push({url:request.url(),body,authorization:request.headers()['authorization']});
@@ -53,10 +54,25 @@ test('Google uses PKCE and exchanges its callback before opening a permitted wor
  const calls=await stubProvider(page);await page.goto('/login');
  await page.getByRole('button',{name:'Sign in with Google'}).click();await expect(page).toHaveURL(/\/_provider\/auth\/v1\/authorize/);
  const authorization=new URL(page.url());expect(authorization.searchParams.get('provider')).toBe('google');expect(authorization.searchParams.get('code_challenge_method')).toBe('s256');
- expect(authorization.searchParams.get('redirect_to')).toBe('http://127.0.0.1:4180/auth/callback');
+ expect(authorization.searchParams.get('redirect_to')).toBe(base+'/auth/callback');
  expect(authorization.searchParams.get('code_challenge')).toBeTruthy();expect(authorization.searchParams.get('prompt')).toBe('select_account');
  await page.goto('/auth/callback?code=fixture-single-use-code');await expect(page).toHaveURL('/app/report');
  const exchange=calls.find(call=>call.url.includes('grant_type=pkce'));expect(exchange?.body.auth_code).toBe('fixture-single-use-code');expect(exchange?.body.code_verifier).toBeTruthy();
+});
+
+test('Google callback survives one interrupted application session read without exchanging its code again',async({page})=>{
+ const calls=await stubProvider(page);let reads=0;
+ await page.route('**/api/v1/session',route=>{
+  if(!route.request().headers()['authorization']?.startsWith('Bearer '))return route.fulfill({status:401,json:{detail:'Sign in to send.'}});
+  if(++reads===1)return route.abort('connectionreset');
+  return route.fulfill({json:{data:{id:actor,identifier:'invited@example.test',display_name:'Fixture reporter',csrf_token:'fixture-csrf',memberships:[{site_id:site,site_name:'Fixture site',role:'reporter'}]}}});
+ });
+ await page.goto('/login');await page.getByRole('button',{name:'Sign in with Google'}).click();
+ await expect(page).toHaveURL(/\/_provider\/auth\/v1\/authorize/);
+ await page.goto('/auth/callback?code=fixture-recoverable-code');
+ await expect(page).toHaveURL('/app/report');
+ expect(reads).toBe(2);
+ expect(calls.filter(call=>call.url.includes('grant_type=pkce'))).toHaveLength(1);
 });
 
 test('A code-authenticated account without SHIELD access remains blocked',async({page})=>{
@@ -66,7 +82,7 @@ test('A code-authenticated account without SHIELD access remains blocked',async(
 
 test('Email codes are requested only for existing accounts and resend respects cooldown',async({page})=>{
  await page.clock.install();const calls=await stubProvider(page);await page.goto('/login');await requestCode(page);
- await expect(page.getByRole('status')).toContainText('If this email has an invited account');
+ await expect(page.getByRole('status').filter({hasText:'If this email has an invited account'})).toBeVisible();
  const request=calls.find(call=>call.url.includes('/otp'));expect(request?.body.create_user).toBe(false);expect(request?.body.email).toBe('invited@example.test');
  await expect(page.getByRole('button',{name:/Resend code in/})).toBeDisabled();
  await page.clock.fastForward(61000);await page.getByRole('button',{name:'Resend code',exact:true}).click();
@@ -90,7 +106,7 @@ test('Changing email clears the prior code and verifies the new requested addres
 
 test('Unknown invited address does not reveal account existence',async({page})=>{
  await stubProvider(page);await page.route('**/_provider/auth/v1/otp',route=>route.fulfill({status:400,json:{code:'signup_disabled',msg:'Signups not allowed'}}));
- await page.goto('/login');await requestCode(page);await expect(page.getByRole('status')).toContainText('If this email has an invited account');
+ await page.goto('/login');await requestCode(page);await expect(page.getByRole('status').filter({hasText:'If this email has an invited account'})).toBeVisible();
  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
@@ -125,7 +141,7 @@ test('Google and OTP sign-in reflow on a narrow phone and preserve keyboard acce
 
 test('Failed sign-in settings offer a working retry without reloading',async({page})=>{
  await stubProvider(page);let attempts=0;
- await page.route('**/api/v1/auth/config',route=>{attempts++;return attempts<=2?route.fulfill({status:503,json:{detail:'Unavailable'}}):route.fulfill({json:{data:{mode:'supabase',url:'http://127.0.0.1:4180/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true}}})});
+ await page.route('**/api/v1/auth/config',route=>{attempts++;return attempts<=2?route.fulfill({status:503,json:{detail:'Unavailable'}}):route.fulfill({json:{data:{mode:'supabase',url:base+'/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true}}})});
  await page.goto('/login');await page.getByRole('button',{name:'Retry sign-in options'}).click();
  await expect(page.getByRole('button',{name:'Sign in with Google'})).toBeEnabled();await expect(page.getByRole('alert')).toHaveCount(0);
 });
@@ -133,7 +149,7 @@ test('Failed sign-in settings offer a working retry without reloading',async({pa
 
 test('Email delivery pending keeps code requests disabled instead of sending a magic link',async({page})=>{
  const calls=await stubProvider(page);
- await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'supabase',url:'http://127.0.0.1:4180/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true,email_otp_enabled:false}}}));
+ await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'supabase',url:base+'/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true,email_otp_enabled:false}}}));
  await page.goto('/login');await expect(page.getByRole('button',{name:'Sign in with Google'})).toBeEnabled();
  await expect(page.getByRole('button',{name:'Send sign-in code'})).toBeDisabled();await expect(page.getByText('Email codes are not available yet. Contact your coordinator.')).toBeVisible();
  expect(calls.filter(call=>call.url.includes('/otp'))).toHaveLength(0);
@@ -182,4 +198,15 @@ test('Sign out recovers cleanly to login when server session already expired wit
  await page.route('**/api/v1/session/logout',route=>route.fulfill({status:401,json:{detail:'Expired'}}));
  await page.getByRole('button',{name:'Sign out',exact:true}).click();
  await expect(page).toHaveURL('/login');
+});
+
+test('Verified pending recipient explicitly accepts an invitation before role routing',async({page})=>{
+ await stubProvider(page,{assigned:false});let accepted=false;
+ await page.route('**/api/v1/invitations/preview',route=>route.fulfill({json:{data:{email:'invited@example.test',role:'contractor',site_name:'Invited fixture site',status:'sent',csrf_token:'invitation-csrf'}}}));
+ await page.route('**/api/v1/invitations/accept',route=>{expect(route.request().headers()['x-csrf-token']).toBe('invitation-csrf');accepted=true;return route.fulfill({json:{data:{accepted:true}}})});
+ await page.route('**/api/v1/session',route=>accepted?route.fulfill({json:{data:{id:actor,identifier:'invited@example.test',display_name:'Invited contractor',csrf_token:'fixture-csrf',memberships:[{site_id:site,site_name:'Invited fixture site',role:'contractor'}]}}}):route.fulfill({status:403,json:{detail:'Access not configured.'}}));
+ await page.route('**/api/v1/tasks?**',route=>route.fulfill({json:{data:[]}}));
+ await page.goto('/login');await requestCode(page);await page.getByLabel('Verification code',{exact:true}).fill('12345678');await page.getByRole('button',{name:'Verify and sign in'}).click();
+ await expect(page.getByRole('heading',{name:'Accept site invitation',exact:true})).toBeVisible();expect(accepted).toBe(false);await expect(page.getByText('invited@example.test',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Accept invitation and continue'}).click();await expect(page).toHaveURL('/app/tasks');expect(accepted).toBe(true);await expect(page.getByRole('link',{name:'Report',exact:true})).toHaveCount(0);
 });

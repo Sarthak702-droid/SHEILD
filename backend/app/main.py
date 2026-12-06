@@ -13,17 +13,27 @@ from .db import transaction,one,rows,ROOT
 from . import supabase_auth
 from .object_store import configured_store
 from .models import Login,Report,Review,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media
-from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL
-app=FastAPI(title='SHIELD M0 · synthetic demonstration',version='0.1.0')
+from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL,require_capability,require_task,authorize_upload
+from .permissions import ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
+PRODUCTION=os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'
+app=FastAPI(title='SHIELD',version='0.1.0',docs_url=None if PRODUCTION else '/docs',redoc_url=None if PRODUCTION else '/redoc',openapi_url=None if PRODUCTION else '/openapi.json')
+from .access import router as access_router
+app.include_router(access_router)
+from .invitations import router as invitation_router
+from .configuration import router as configuration_router,configuration,validate_choice
+app.include_router(invitation_router)
+app.include_router(configuration_router)
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
 OBJECTS=configured_store(MEDIA)
 ph=PasswordHasher();dummy=ph.hash(secrets.token_hex(16))
+UPLOAD_CHUNK_BYTES=3*1024*1024
 def envelope(x,request=None):return {'data':safe(x),'request_id':request.state.request_id if request else ident()}
 @app.middleware('http')
 async def security(request,call_next):
     request.state.request_id=ident()
     response=await call_next(request)
     response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'})
+    if PRODUCTION:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
     if getattr(request.state,'supabase_token',None) and response.status_code<400 and request.url.path!='/api/v1/session/logout':
         response.set_cookie('shield_supabase_session',request.state.supabase_token,httponly=True,secure=not LOCAL,samesite='strict',max_age=max(0,request.state.supabase_expires-int(time.time())),path='/')
@@ -43,6 +53,10 @@ def live():return {'status':'alive'}
 def ready():
     with transaction() as c:one(c,'SELECT 1')
     return {'status':'ready','mode':'synthetic-demo','ai':'disabled'}
+@app.post('/api/v1/internal/worker')
+def scheduled_worker(request:Request):
+    from .scheduled import run_jobs
+    return run_jobs(request)
 @app.get('/api/v1/auth/config')
 def auth_config(request:Request):return envelope(supabase_auth.public_config(),request)
 @app.get('/api/v1/session/status')
@@ -74,8 +88,8 @@ def session(request:Request,u=Depends(actor)):
         memberships=[]
         for m in u['memberships']:
             s=one(c,'SELECT name FROM sites WHERE id=%s AND active',(m['site_id'],))
-            if s:memberships.append({**m,'site_name':s['name']})
-    return envelope({'id':u['id'],'identifier':u['identifier'],'display_name':u['display_name'],'memberships':memberships,'csrf_token':u['csrf'],'expires_in_policy_hours':12,'demo':True},request)
+            if s:memberships.append({**m,'site_name':s['name'],'capabilities':sorted(set(ROLE_CAPABILITIES.get(m['role'],())) | ({'settings.read','settings.approve'} if m['site_id'] in u.get('config_owner_sites',[]) else set()))})
+    return envelope({'id':u['id'],'identifier':u['identifier'],'display_name':u['display_name'],'memberships':memberships,'csrf_token':u['csrf'],'expires_in_policy_hours':12,'demo':True,'default_route':default_route(u)},request)
 @app.post('/api/v1/session/logout')
 def logout(request:Request,response:Response,u=Depends(actor)):
     if supabase_auth.AUTH_MODE=='supabase':
@@ -85,10 +99,12 @@ def logout(request:Request,response:Response,u=Depends(actor)):
     response.delete_cookie('shield_session',path='/');response.delete_cookie('shield_supabase_session',path='/');return envelope({'signed_out':True},request)
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
-    require(u,site_id,{'reporter','inspector','contractor','reviewer'})
-    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':['dust_event','road_condition','other'],'action_types':['road_cleaning_recorded','suppression_activity_recorded','monitoring_requested','referral_recorded'],'optional_flags':{'priority_rules':False,'related_observations':False,'observation_map':False,'visual_cue_ai':False,'public_landing':False}},request)
+    require_capability(u,site_id,'field.sync')
+    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id)
+    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{'priority_rules':False,'related_observations':False,'observation_map':False,'visual_cue_ai':False,'public_landing':False}},request)
 @app.post('/api/v1/devices',status_code=201)
 def device(request:Request,u=Depends(actor)):
+    if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')
     with transaction(u['tenant_id']) as c:
         id=ident();c.execute('INSERT INTO devices(id,tenant_id,user_id) VALUES(%s,%s,%s)',(id,u['tenant_id'],u['id']))
     return envelope({'device_id':id,'offline_hours':24},request)
@@ -97,15 +113,20 @@ def report_view(c,u,r):
     case=one(c,'SELECT * FROM cases WHERE primary_report_id=%s',(r['id'],))
     if r['location'] is not None:
         point=one(c,'SELECT ST_X(location::geometry) AS longitude,ST_Y(location::geometry) AS latitude FROM reports WHERE id=%s',(r['id'],));r={**r,'location':point}
-    media=rows(c,'SELECT id,purpose,state,rejection_reason FROM media_assets WHERE report_id=%s ORDER BY created_at',(r['id'],))
+    media=rows(c,'SELECT id,purpose,state,rejection_reason,task_id FROM media_assets WHERE report_id=%s ORDER BY created_at',(r['id'],))
+    if not permits(u,r['site_id'],'case.review'):
+        media=[m for m in media if m['purpose']=='source' or (m['task_id'] and assigned_task(u,resource(c,'tasks',m['task_id'])))]
+    media=[{k:v for k,v in m.items() if k!='task_id'} for m in media]
     # Resident-readable history contains no actor identities, task instructions or staff notes.
     timeline=rows(c,'SELECT event_type,occurred_at,version FROM case_events WHERE case_id=%s ORDER BY version LIMIT 200',(case['id'],))
     return {**{k:v for k,v in r.items() if k not in ['payload_hash','tenant_id','reporter_id']},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'ai_status':'disabled'}
 @app.post('/api/v1/reports',status_code=201)
 def create(body:Report,request:Request,u=Depends(actor)):
-    require(u,body.site_id,{'reporter','inspector','reviewer'})
+    require_capability(u,body.site_id,'report.create')
     payload=body.model_dump(mode='json')
+    if body.config_revision is None:payload.pop('config_revision',None)
     with transaction(u['tenant_id']) as c:
+        validate_choice(c,body.site_id,'categories',body.category,body.config_revision)
         def perform():
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_report_id),))
             old=one(c,'SELECT * FROM reports WHERE client_report_id=%s',(body.client_report_id,))
@@ -116,7 +137,7 @@ def create(body:Report,request:Request,u=Depends(actor)):
                 d=resource(c,'devices',body.device_id)
                 if d['user_id']!=u['id'] or d['revoked_at']:fail(403,'Device not authorized.')
             rid,cid=ident(),ident();loc=body.location
-            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version))
+            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,body.config_revision or 1))
             c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) VALUES(%s,%s,%s,%s)',(cid,u['tenant_id'],body.site_id,rid))
             case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category})
             return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered'}
@@ -125,7 +146,8 @@ def create(body:Report,request:Request,u=Depends(actor)):
 @app.get('/api/v1/reports')
 def own(request:Request,mine:bool=True,client_report_id:uuid.UUID|None=None,cursor:str|None=None,u=Depends(actor)):
     if not mine:fail(403,'Own-report lookup is required.')
-    if set(request.query_params)-{'mine','client_report_id','cursor'}:fail(422,'Unsupported lookup filter.')
+    unsupported=set(request.query_params)-{'mine','client_report_id','cursor'}
+    if unsupported:fail(422,'Unsupported lookup filter: '+', '.join(sorted(unsupported))+'.')
     try:
         offset=int(cursor or '0')
         if not 0<=offset<=10000:raise ValueError
@@ -142,7 +164,7 @@ def report_get(report_id:uuid.UUID,request:Request,u=Depends(actor)):
 
 @app.get('/api/v1/cases')
 def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,u=Depends(actor)):
-    require(u,site_id,{'reviewer'})
+    require_capability(u,site_id,'case.review')
     with transaction(u['tenant_id']) as c:
         anchor=None
         if cursor:
@@ -153,24 +175,27 @@ def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:d
         if anchor:
             where+=" AND (CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id)>(%s,%s,%s)"
             args.extend([anchor['band'],anchor['received_at'],anchor['id']])
-        rs=rows(c,"SELECT c.id,c.status,c.version,r.landmark_text,r.category,r.observed_at,r.received_at FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE "+where+" ORDER BY CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id LIMIT 21",args)
+        rs=rows(c,"SELECT c.id,c.status,c.version,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE "+where+" ORDER BY CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id LIMIT 21",args)
         result=[]
         for x in rs[:20]:
+            policy=configuration(c,site_id,x['config_revision'])['configuration'];x['category_label']=next((i['label'] for i in policy['categories'] if i['code']==x['category']),x['category'])
             x['media']=rows(c,'SELECT m.id,m.state,m.purpose FROM media_assets m JOIN cases ca ON ca.primary_report_id=m.report_id WHERE ca.id=%s',(x['id'],))
             x['tasks']=rows(c,'SELECT t.id,t.assignee_id,t.kind,t.status,t.due_at,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(x['id'],));result.append(x)
     return {**envelope(result,request),'next_cursor':str(rs[19]['id']) if len(rs)>20 else None, 'refresh_policy':'Bounded keyset pages; refresh when states change'}
 @app.get('/api/v1/cases/{case_id}')
 def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
-        x=resource(c,'cases',case_id);require(u,x['site_id'],{'reviewer'});r=resource(c,'reports',x['primary_report_id'])
+        x=resource(c,'cases',case_id);require_capability(u,x['site_id'],'case.review');r=resource(c,'reports',x['primary_report_id'])
         x['report']=report_view(c,u,r);x['events']=rows(c,'SELECT event_type,payload,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(case_id,))
         x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
         x['assignees']=rows(c,"SELECT u.id,u.display_name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.site_id=%s AND m.active AND u.active AND m.role IN ('inspector','contractor')",(x['site_id'],))
+        x['allowed_actions']=case_actions(u,x)
+        x['configuration']=configuration(c,x['site_id'])
     return envelope(x,request)
 
 def case_command(id,body,request,u,run):
     with transaction(u['tenant_id']) as c:
-        x=resource(c,'cases',id);require(u,x['site_id'],{'reviewer'})
+        x=resource(c,'cases',id);require_capability(u,x['site_id'],'case.review')
         def perform():
             case=lock_case(c,id,body.expected_version)
             return run(c,case)
@@ -185,7 +210,8 @@ def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
         event(c,u,x,'review_recorded',body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 def new_task(c,u,x,body,kind):
-    who=one(c,'SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=%s AND m.site_id=%s AND u.active AND m.active AND m.role=ANY(%s)',(body.assignee_id,x['site_id'],['inspector'] if kind=='inspection' else ['inspector','contractor']))
+    if kind=='mitigation':validate_choice(c,x['site_id'],'action_types',body.action_type,configuration(c,x['site_id'])['version'])
+    who=one(c,'SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=%s AND m.site_id=%s AND u.active AND m.active AND m.role=ANY(%s)',(body.assignee_id,x['site_id'],list(TASK_ROLES[kind])))
     if not who:fail(422,'Choose an active authorized assignee for this site and task kind.')
     if not body.due_at.tzinfo:fail(422,'Due time must include its timezone.')
     tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,body.due_at,body.instructions,getattr(body,'action_type',None)))
@@ -208,17 +234,17 @@ def tasks(request:Request,mine:bool=True,u=Depends(actor)):
     if not mine:fail(403,'Only your assigned tasks are available here.')
     with transaction(u['tenant_id']) as c:
         rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
-        rs=[x for x in rs if roles(u,x['site_id']).intersection({'inspector','contractor'})]
+        rs=[x for x in rs if assigned_task(u,x)]
     return envelope(rs,request)
 @app.get('/api/v1/tasks/{task_id}')
 def task_get(task_id:uuid.UUID,request:Request,u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
         t=resource(c,'tasks',task_id)
-        if t['assignee_id']!=u['id'] and 'reviewer' not in roles(u,t['site_id']):fail(404,'Task not available.')
-        require(u,t['site_id'],{'inspector','contractor','reviewer'})
+        if not assigned_task(u,t) and not permits(u,t['site_id'],'case.review'):fail(404,'Task not available.')
         ca=resource(c,'cases',t['case_id']);r=resource(c,'reports',ca['primary_report_id'])
         t.update(case_version=ca['version'],case_status=ca['status'],primary_report_id=r['id'],landmark_text=r['landmark_text'])
         t['media']=rows(c,'SELECT id,state,purpose,rejection_reason FROM media_assets WHERE task_id=%s',(task_id,))
+        t['allowed_actions']=task_actions(u,t,ca)
     return envelope(t,request)
 def validate_evidence(c,u,case,task,ids):
     for id in ids:
@@ -228,8 +254,7 @@ def validate_evidence(c,u,case,task,ids):
 def result_command(task_id,body,request,u,kind):
     with transaction(u['tenant_id']) as c:
         t=resource(c,'tasks',task_id)
-        require(u,t['site_id'],{'inspector'} if kind=='inspection' else {'inspector','contractor'})
-        if t['assignee_id']!=u['id']:fail(403,'Only the assigned actor may record this result.')
+        require_task(u,t)
         def perform():
             ca=one(c,'SELECT * FROM cases WHERE id=%s FOR UPDATE',(t['case_id'],))
             task=one(c,'SELECT * FROM tasks WHERE id=%s FOR UPDATE',(task_id,))
@@ -261,7 +286,7 @@ def closure_request(case_id:uuid.UUID,body:Closure,request:Request,u=Depends(act
             isaction=result['kind']=='action'
             if isaction!=(body.outcome=='action_recorded'):fail(422,'Outcome must match the recorded work.')
             if not isaction and (result['payload']['finding'] not in ['not_observed_during_visit','referred','wrong_location'] or body.outcome!=result['payload']['finding']):fail(422,'This finding requires further inspection/mitigation, not this closure.')
-            t=resource(c,'tasks',result['task_id']);validate_evidence(c,u,x,t,body.evidence_media_ids)
+            t=resource(c,'tasks',result['task_id']);require_task(u,t);validate_evidence(c,u,x,t,body.evidence_media_ids)
             if isaction and not body.evidence_media_ids and not (body.exception_reason or '').strip():fail(422,'Ready action proof or a reason for independent exception review is required.')
             # Do not allow a pending proof claim to bypass readiness with an unrelated image.
             if isaction and body.evidence_media_ids and not set(map(str,body.evidence_media_ids)).issubset(set(result['payload']['evidence_media_ids'])):fail(422,'Proof must be linked to the accepted action result.')
@@ -291,11 +316,11 @@ def reserve(report_id:uuid.UUID,body:Media,request:Request,u=Depends(actor)):
         r=resource(c,'reports',report_id)
         if body.purpose=='source':
             if r['reporter_id']!=u['id'] and 'reviewer' not in roles(u,r['site_id']):fail(403,'Source upload is not permitted.')
-            require(u,r['site_id'],{'reporter','inspector','reviewer'})
+            require_capability(u,r['site_id'],'report.create')
         else:
             t=resource(c,'tasks',body.task_id);ca=resource(c,'cases',t['case_id'])
             if ca['primary_report_id']!=report_id or t['kind']!=('inspection' if body.purpose=='inspection_evidence' else 'mitigation') or t['assignee_id']!=u['id']:fail(403,'Proof must match your assigned task and case.')
-            require(u,t['site_id'],{'inspector','contractor'})
+            require_task(u,t)
         def perform():
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(report_id)+'media',))
             old=one(c,'SELECT * FROM media_assets WHERE client_media_id=%s',(body.client_media_id,))
@@ -306,33 +331,72 @@ def reserve(report_id:uuid.UUID,body:Media,request:Request,u=Depends(actor)):
             if n>=3:fail(422,'Maximum three active images per report or task.')
             mid=ident();c.execute('INSERT INTO media_assets(id,tenant_id,report_id,client_media_id,uploader_id,purpose,task_id,mime,size_bytes,claimed_sha256) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(mid,u['tenant_id'],report_id,body.client_media_id,u['id'],body.purpose,body.task_id,body.mime,body.size_bytes,body.sha256));return {'media_id':mid}
         out=command(c,u,request,body.model_dump(mode='json'),perform);m=resource(c,'media_assets',out['media_id'])
-        out={**out,'upload_url':signed_url(m,u,'upload'),'expires_in':300,'state':m['state']}
+        out={**out,'upload_url':signed_url(m,u,'upload'),'expires_in':300,'state':m['state'],'upload_chunk_bytes':UPLOAD_CHUNK_BYTES}
     return envelope(out,request)
 @app.put('/api/v1/media/{media_id}/bytes')
 async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
         m=resource(c,'media_assets',media_id);verify_url(request,m,u,'upload')
-        if m['uploader_id']!=u['id']:fail(403,'Only this asset’s uploader can transfer it.')
-        r=resource(c,'reports',m['report_id']);require(u,r['site_id'],{'reporter','inspector','contractor','reviewer'})
-        if m['task_id']:
-            task=resource(c,'tasks',m['task_id'])
-            if task['assignee_id']!=u['id']:fail(403,'This proof task is no longer assigned to you.')
+        authorize_upload(c,u,m)
         if m['state'] not in ['reserved','uploading']:fail(409,'This upload was already finalized.')
+    offset=request.query_params.get('chunk_offset')
+    if offset is not None:
+        try:offset=int(offset)
+        except ValueError:fail(422,'Invalid upload chunk offset.')
+        if offset not in (0,UPLOAD_CHUNK_BYTES) or offset>=m['size_bytes']:fail(422,'Invalid upload chunk offset.')
     key=ident()+'.upload';data=bytearray();linked=False;stored=False
+    from starlette.concurrency import run_in_threadpool
     try:
         async for chunk in request.stream():
-            if len(data)+len(chunk)>5242880:fail(413,'Image exceeds 5 MB. Replace it; your report is retained.')
+            if len(data)+len(chunk)>(UPLOAD_CHUNK_BYTES if offset is not None else 5242880):fail(413,'Upload chunk exceeds the permitted size.')
             data.extend(chunk)
+        if offset is not None:
+            expected=min(UPLOAD_CHUNK_BYTES,m['size_bytes']-offset)
+            if len(data)!=expected:fail(422,'Upload chunk size does not match the reservation.')
+            if m['state']=='uploading' and m['object_key']:
+                recorded=await run_in_threadpool(OBJECTS.read,m['object_key'])
+                selected=recorded[offset:offset+expected]
+                if len(recorded)!=m['size_bytes'] or not secrets.compare_digest(hashlib.sha256(selected).digest(),hashlib.sha256(data).digest()):
+                    fail(409,'This upload already contains different bytes. Replace the photo.')
+                return envelope({'uploaded':True,'media_id':media_id},request)
+            part_key=str(media_id)+'-part-'+str(offset)+'.upload'
+            present=await run_in_threadpool(OBJECTS.exists,part_key)
+            if not present:
+                try:await run_in_threadpool(OBJECTS.write,part_key,bytes(data),m['mime'])
+                except OSError:
+                    # Another identical attempt may have won an immutable write.
+                    if not await run_in_threadpool(OBJECTS.exists,part_key):raise
+            previous=await run_in_threadpool(OBJECTS.read,part_key)
+            if not secrets.compare_digest(hashlib.sha256(previous).digest(),hashlib.sha256(data).digest()):fail(409,'That chunk already contains different bytes. Replace the photo.')
+            if offset+len(data)<m['size_bytes']:
+                return envelope({'uploaded':False,'media_id':media_id,'next_offset':offset+len(data)},request)
+            parts=[]
+            for start in range(0,m['size_bytes'],UPLOAD_CHUNK_BYTES):
+                part=await run_in_threadpool(OBJECTS.read,str(media_id)+'-part-'+str(start)+'.upload')
+                if len(part)!=min(UPLOAD_CHUNK_BYTES,m['size_bytes']-start):fail(422,'Incomplete upload chunks. Retry the saved photo.')
+                parts.append(part)
+            data=bytearray(b''.join(parts))
         if len(data)!=m['size_bytes']:fail(422,'Uploaded size does not match the reservation.')
+        if m['state']=='uploading' and m['object_key']:
+            recorded=await run_in_threadpool(OBJECTS.read,m['object_key'])
+            if not secrets.compare_digest(hashlib.sha256(recorded).digest(),hashlib.sha256(data).digest()):fail(409,'This upload already contains different bytes. Replace the photo.')
+            return envelope({'uploaded':True,'media_id':media_id},request)
         # Network I/O happens outside the DB transaction; only a completed object is published.
-        from starlette.concurrency import run_in_threadpool
         await run_in_threadpool(OBJECTS.write,key,bytes(data),m['mime']);stored=True
-        with transaction(u['tenant_id']) as c:
+        current_actor=await run_in_threadpool(actor,request)
+        with transaction(current_actor['tenant_id']) as c:
             current=one(c,'SELECT * FROM media_assets WHERE id=%s FOR UPDATE',(media_id,))
+            if not current:fail(404,'Photo is no longer in your scope.')
+            authorize_upload(c,current_actor,current)
             if current['state'] not in ['reserved','uploading']:fail(409,'Upload already finalized.')
+            if current['object_key']!=m['object_key']:fail(409,'Another upload was recorded. Retry the saved photo.')
             # Preserve bytes if the database commit result is ambiguous.
             linked=True
             c.execute("UPDATE media_assets SET state='uploading',object_key=%s WHERE id=%s",(key,media_id))
+        if offset is not None:
+            for start in range(0,m['size_bytes'],UPLOAD_CHUNK_BYTES):
+                try:await run_in_threadpool(OBJECTS.delete,str(media_id)+'-part-'+str(start)+'.upload')
+                except OSError:pass  # Retain selected bytes if temporary-part cleanup fails.
     except OSError:
         fail(503,'Private storage is unavailable. Your report is retained; retry the photo.')
     finally:
@@ -344,11 +408,7 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
 def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
     def authorized(c):
         asset=resource(c,'media_assets',media_id)
-        if asset['uploader_id']!=u['id']:fail(403,'Only this uploader can finalize the asset.')
-        report=resource(c,'reports',asset['report_id']);require(u,report['site_id'],{'reporter','inspector','contractor','reviewer'})
-        if asset['task_id']:
-            task=resource(c,'tasks',asset['task_id'])
-            if task['assignee_id']!=u['id']:fail(403,'This proof task is no longer assigned to you.')
+        authorize_upload(c,u,asset)
         return asset
     with transaction(u['tenant_id']) as c:
         snapshot=authorized(c)
@@ -376,7 +436,7 @@ def download(media_id:uuid.UUID,request:Request,variant:Literal['derivative','or
         m=resource(c,'media_assets',media_id);can_media(c,u,m,original=(variant=='original'))
         if m['state']!='ready':fail(409,'This photo is not ready. The report remains available.')
         c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'media_original_view' if variant=='original' else 'media_view',media_id,request.state.request_id))
-        out={'url':signed_url(m,u,'original' if variant=='original' else 'download'),'expires_in':300,'variant':variant}
+        out={'url':signed_url(m,u,'original' if variant=='original' else 'download'),'expires_in':300,'variant':variant,'size_bytes':m['size_bytes'],'mime':m['mime'],'download_chunk_bytes':UPLOAD_CHUNK_BYTES}
     return envelope(out,request)
 @app.get('/api/v1/media/{media_id}/bytes')
 def media_bytes(media_id:uuid.UUID,request:Request,u=Depends(actor)):
@@ -391,6 +451,14 @@ def media_bytes(media_id:uuid.UUID,request:Request,u=Depends(actor)):
     try:data=OBJECTS.read(key)
     except (OSError,ValueError):fail(503,'Private storage is unavailable. Reconnect and retry.')
     headers={'Cache-Control':'private, no-store'}
+    offset=request.query_params.get('chunk_offset')
+    if original and offset is not None:
+        try:offset=int(offset)
+        except ValueError:fail(416,'Invalid photo byte range.')
+        if offset not in (0,UPLOAD_CHUNK_BYTES) or offset>=len(data):fail(416,'Invalid photo byte range.')
+        total=len(data);data=data[offset:offset+UPLOAD_CHUNK_BYTES]
+        headers['Content-Range']=f'bytes {offset}-{offset+len(data)-1}/{total}'
+        return Response(data,status_code=206,media_type=m['mime'],headers=headers)
     if original:headers['Content-Disposition']='attachment; filename="shield-original-'+str(media_id)+('.png' if m['mime']=='image/png' else '.jpg')+'"'
     return Response(data,media_type=m['mime'] if original else 'image/jpeg',headers=headers)
 

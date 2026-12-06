@@ -28,6 +28,12 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
             c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
         else:
             c.execute('GRANT SELECT ON users,memberships,tenants,sites TO shield_app')
+            c.execute('GRANT INSERT,UPDATE ON memberships TO shield_app')
+            c.execute('GRANT INSERT ON users TO shield_app')
+            c.execute('GRANT SELECT,INSERT,UPDATE ON invitations TO shield_app')
+            c.execute('GRANT SELECT ON site_config_owners TO shield_app')
+            c.execute('GRANT SELECT,INSERT ON invitation_events,site_config_versions,site_config_publications TO shield_app')
+            c.execute('GRANT SELECT,INSERT ON membership_changes TO shield_app')
             c.execute('GRANT SELECT,INSERT,UPDATE ON sessions,login_attempts,devices,cases,tasks,media_assets,jobs TO shield_app')
             c.execute('GRANT SELECT,INSERT ON reports,results,evidence_links,case_events,audit_events,sync_operations,change_log TO shield_app')
     tables=['sites','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log']

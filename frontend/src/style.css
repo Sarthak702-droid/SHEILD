@@ -2224,3 +2224,15 @@ footer {
   flex: 1;
   border-top: 1px solid var(--line);
 }
+
+.access-accounts {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:16px; margin-block:20px}
+.access-accounts .panel {margin:0; overflow-wrap:anywhere}
+.access-form {max-width:680px}
+.access-form label, .access-search label {display:grid; gap:8px; margin-block:16px}
+.access-search {display:flex; flex-wrap:wrap; align-items:end; gap:16px}
+.access-search label {flex:1; min-width:min(100%,240px)}
+.access-search button {margin-block:16px}
+.access-pagination {display:flex; flex-wrap:wrap; gap:12px}
+.scope-bar {flex-wrap:wrap; gap:8px 20px}
+.access-form textarea {min-height:120px}
+.panel dd {overflow-wrap:anywhere;white-space:pre-line}
