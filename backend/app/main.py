@@ -1,7 +1,10 @@
+from unittest import result
 import hashlib,os,secrets,uuid,time,json
 from datetime import datetime,timezone,timedelta,date
 from pathlib import Path
 from typing import Literal
+
+from matplotlib.pylab import where
 from fastapi import FastAPI,Request,Response,Depends,HTTPException
 from fastapi.responses import JSONResponse,FileResponse
 from fastapi.exceptions import RequestValidationError
@@ -48,7 +51,7 @@ async def problem(request,exc):
 async def invalid(request,exc):
     return JSONResponse({'type':'about:blank','title':'Check the entered fields','status':422,'detail':'Check required fields, permitted values and time/location.','field_errors':[{'field':'.'.join(map(str,e['loc'])),'message':e['msg']} for e in exc.errors()],'request_id':request.state.request_id},status_code=422,media_type='application/problem+json')
 from .permissions import capabilities
-from .extensions import router as extensions_router,feature_flags
+from .extensions import router as extensions_router,feature_flags,date_bounds
 app.include_router(extensions_router)
 @app.get('/api/v1/health/live')
 def live():return {'status':'alive'}
@@ -130,21 +133,31 @@ def create(body:Report,request:Request,u=Depends(actor)):
     if body.config_revision is None:payload.pop('config_revision',None)
     with transaction(u['tenant_id']) as c:
         validate_choice(c,body.site_id,'categories',body.category,body.config_revision)
-        def perform():
-            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_report_id),))
-            old=one(c,'SELECT * FROM reports WHERE client_report_id=%s',(body.client_report_id,))
-            if old:
-                if old['reporter_id']!=u['id'] or old['payload_hash']!=digest(payload):fail(409,'Report ID already used for different source input.')
-                v=report_view(c,u,old);return {'report_id':old['id'],'case_id':v['case_id'],'received_at':old['received_at'],'version':old['version'],'case_status':v['case_status']}
-            if body.device_id:
-                d=resource(c,'devices',body.device_id)
-                if d['user_id']!=u['id'] or d['revoked_at']:fail(403,'Device not authorized.')
-            rid,cid=ident(),ident();loc=body.location
-            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,body.config_revision or 1))
-            c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) VALUES(%s,%s,%s,%s)',(cid,u['tenant_id'],body.site_id,rid))
-            case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category})
-            return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered'}
-        result=command(c,u,request,payload,perform)
+        @app.get('/api/v1/cases')
+        def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,tz:str|None=None,cursor:uuid.UUID|None=None,u=Depends(actor)):
+            require_capability(u,site_id,'case.review')
+            start_at,end_at=date_bounds(received_from,received_to,tz)
+            with transaction(u['tenant_id']) as c:
+                anchor=None
+                if cursor:
+                    anchor=one(c,"SELECT CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END AS band,r.received_at,c.id FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.id=%s AND c.site_id=%s",(cursor,site_id))
+                    if not anchor:fail(400,'Queue cursor is outside this site. Refresh its first page.')
+                if status=='active':
+                    where="c.site_id=%s AND c.status NOT IN ('closed','unsupported') AND (%s::timestamptz IS NULL OR r.received_at>=%s) AND (%s::timestamptz IS NULL OR r.received_at<%s)"
+                    args=[site_id,start_at,start_at,end_at,end_at]
+                else:
+                    where="c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::timestamptz IS NULL OR r.received_at>=%s) AND (%s::timestamptz IS NULL OR r.received_at<%s)"
+                    args=[site_id,status,status,start_at,start_at,end_at,end_at]
+                if anchor:
+                    where+=" AND (CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id)>(%s,%s,%s)"
+                    args.extend([anchor['band'],anchor['received_at'],anchor['id']])
+                rs=rows(c,"SELECT c.id,c.status,c.version,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE "+where+" ORDER BY CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id LIMIT 21",args)
+                result=[]
+                for x in rs[:20]:
+                    policy=configuration(c,site_id,x['config_revision'])['configuration'];x['category_label']=next((i['label'] for i in policy['categories'] if i['code']==x['category']),x['category'])
+                    x['media']=rows(c,'SELECT m.id,m.state,m.purpose FROM media_assets m JOIN cases ca ON ca.primary_report_id=m.report_id WHERE ca.id=%s',(x['id'],))
+                    x['tasks']=rows(c,'SELECT t.id,t.assignee_id,t.kind,t.status,t.due_at,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(x['id'],));result.append(x)
+            return {**envelope(result,request),'next_cursor':str(rs[19]['id']) if len(rs)>20 else None, 'refresh_policy':'Bounded keyset pages; refresh when states change'}
     return envelope(result,request)
 @app.get('/api/v1/reports')
 def own(request:Request,mine:bool=True,client_report_id:uuid.UUID|None=None,cursor:str|None=None,u=Depends(actor)):

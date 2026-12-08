@@ -1,6 +1,10 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,post,type User} from './api';import {sitesFor} from './permissions';
-const today=()=>new Date().toISOString().slice(0,10);
+const localTimezone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+const today=()=>{
+  const d=new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+};
 function ErrorNotice({error}:{error:string}){return error?<p className="notice error" role="alert">{error}</p>:null}
 export function PublicExplanation(){return <div className="reading"><h1>Field evidence. Accountable response.</h1><p>SHIELD helps invited reporters record suspected dust observations and authorized teams track review, field work and independent disposition.</p><h2>Who uses it</h2><p>Reporters, inspectors, contractors and reviewers work within assigned sites.</p><h2>Report → review → action</h2><p>Save a safe observation, sync when connected, and follow its receipt. A human reviews it, assigns permitted field work and independently reviews the outcome.</p><h2>Limitations</h2><p>Synthetic demonstration with no live sponsor response. Photographs and report counts do not measure AQI or establish a legal violation. Closed does not mean the air is safe.</p><a className="button" href="/login">Sign in</a> <a href="/help">Help</a> · <a href="/privacy">Privacy</a></div>}
 type PriorityInputs = {
@@ -58,7 +62,7 @@ export function Exports({user}:{user:User}){
     const opSeq=++opSeqRef.current;
     const controller=startDetailRequest();
     setBusy(true);setError('');
-    const body={site_id:targetSite,received_from:from,received_to:to,states:state?[state]:[],format:'csv'},serialized=JSON.stringify(body);
+    const body={site_id:targetSite,received_from:from,received_to:to,states:state?[state]:[],format:'csv',tz:localTimezone()},serialized=JSON.stringify(body);
     if(op.current?.body!==serialized)op.current={body:serialized,key:crypto.randomUUID()};
     try{
       const r=await post('/exports',body,op.current.key);
@@ -125,7 +129,7 @@ export function ObservationMap({user}:{user:User}){
   const sites=sitesFor(user,'case.review').filter(s=>s.features?.observation_map),[site,setSite]=useState(sites[0]?.site_id||''),[from,setFrom]=useState(today()),[to,setTo]=useState(today()),[data,setData]=useState<any>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const activeSite=sites.some(s=>s.site_id===site)?site:(sites[0]?.site_id??'');
   useEffect(()=>{if(site!==activeSite)setSite(activeSite)},[site,activeSite]);
-  useEffect(()=>{setData(null);setError('');if(!activeSite)return;const controller=new AbortController();void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setData(r.data)}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
+  useEffect(()=>{setData(null);setError('');if(!activeSite)return;const controller=new AbortController();void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to,tz:localTimezone()}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setData(r.data)}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
   const points=data?.points||[],xs=points.map((p:any)=>Number(p.longitude)),ys=points.map((p:any)=>Number(p.latitude)),minX=Math.min(...xs),minY=Math.min(...ys),dx=Math.max(.02,Math.max(...xs)-minX),dy=Math.max(.02,Math.max(...ys)-minY);
   return <><h1>Observation map</h1><p>Reported observations; not a measured pollution surface</p><div className="panel access-form"><label>Map site<select value={activeSite} onChange={e=>setSite(e.target.value)}>{sites.map(s=><option value={s.site_id} key={s.site_id}>{s.site_name}</option>)}</select></label><label>Map received from<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>Map received to<input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label><button className="button secondary" disabled={!activeSite} onClick={()=>setTick(x=>x+1)}>Refresh map</button></div><ErrorNotice error={error}/>{data&&<><p>Last refreshed {data.as_of}. {data.location_notice}</p>{!points.length?<p>No reports in this view.</p>:<><svg className="observation-map" viewBox="0 0 640 360" role="img" aria-label="Approximate longitude and latitude observation map"><rect x="1" y="1" width="638" height="358" fill="#F4F7F8" stroke="#52616B"/><text x="20" y="22">North ↑ · approximate geographic view</text>{points.map((p:any,i:number)=><a href={'/console/cases/'+p.id} key={p.id}><circle cx={40+(Number(p.longitude)-minX)/dx*540} cy={310-(Number(p.latitude)-minY)/dy*260} r="12" fill="#006B64"/><text x={40+(Number(p.longitude)-minX)/dx*540} y={310-(Number(p.latitude)-minY)/dy*260} textAnchor="middle" fill="white" fontSize="12">{i+1}</text><title>Observation {i+1}; uncertainty at least {p.uncertainty_m} meters</title></a>)}</svg><ol>{points.map((p:any)=><li key={p.id}><a href={'/console/cases/'+p.id}>{p.landmark_text||'Reported location'} · {p.status}</a> · {p.observed_at} · rounded {p.latitude}, {p.longitude} · uncertainty ≥ {p.uncertainty_m}m</li>)}</ol></>}</>}</>;
 }
