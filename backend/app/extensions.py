@@ -2,6 +2,7 @@
 import csv,hashlib,hmac,io,json,math,os,uuid
 import psycopg
 from datetime import date,datetime,timezone,timedelta
+from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from fastapi import APIRouter,Depends,Query,Request
 from pydantic import Field,model_validator
 from psycopg.types.json import Jsonb
@@ -14,6 +15,22 @@ router=APIRouter(prefix='/api/v1')
 FLAGS=('priority_rules','related_observations','observation_map','visual_cue_ai')
 LIMITATION='Synthetic demonstration; reported observations are not AQI measurements, proof of a violation or a safe-air declaration.'
 STATES={'received','under_review','assigned','inspected','mitigation_pending','closure_review','closed','unsupported'}
+def resolve_tz(tz_name:str|None=None):
+    if tz_name:
+        try:return ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:fail(422,'Unknown timezone.')
+    configured=os.environ.get('SHIELD_TIMEZONE')
+    if configured:
+        try:return ZoneInfo(configured)
+        except ZoneInfoNotFoundError:pass
+    return datetime.now().astimezone().tzinfo or timezone.utc
+def date_bounds(received_from:date|None,received_to:date|None,tz_name:str|None=None):
+    # Calendar dates are local to the requesting reviewer; compare as half-open timestamptz ranges.
+    if received_from is None and received_to is None:return None,None
+    tz=resolve_tz(tz_name)
+    start=datetime.combine(received_from,datetime.min.time(),tzinfo=tz) if received_from else None
+    end=datetime.combine(received_to+timedelta(days=1),datetime.min.time(),tzinfo=tz) if received_to else None
+    return start,end
 def feature_flags(c,site):return {name:bool(configuration(c,site)['configuration'].get('features',{}).get(name,False)) for name in FLAGS}
 def enabled(c,u,site,flag):
     require_capability(u,site,'case.review')
@@ -46,6 +63,7 @@ class ExportRequest(Strict):
     received_to:date
     states:list[str]=Field(default_factory=list,max_length=8)
     format:str=Field(default='csv',pattern='^csv$')
+    tz:str|None=Field(default=None,max_length=64)
     @model_validator(mode='after')
     def window(self):
         if self.received_to<self.received_from or (self.received_to-self.received_from).days>366:raise ValueError('Choose an ordered date range of at most 366 days.')
@@ -58,6 +76,7 @@ def export_access(c,u,site):
     if not latest or not latest['active']:fail(403,'A separate site export grant is required.')
 @router.post('/exports',status_code=201)
 def create_export(body:ExportRequest,request:Request,u=Depends(actor)):
+    start_at,end_at=date_bounds(body.received_from,body.received_to,body.tz)
     # Repeatable read fixes the snapshot before the idempotency lock is taken, so a concurrent
     # retry with the same key cannot see the first commit and fails on the sync_operations
     # key instead. Retry once: the new snapshot then replays the first export's receipt.
@@ -66,7 +85,7 @@ def create_export(body:ExportRequest,request:Request,u=Depends(actor)):
             with transaction(u['tenant_id'],repeatable_read=True) as c:
                 export_access(c,u,body.site_id)
                 def perform():
-                    data=rows(c,"SELECT c.id AS case_id,c.status,c.disposition,r.id AS report_id,r.category,r.landmark_text,r.description,r.observed_at,r.received_at FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND r.received_at >= %s::date AND r.received_at < %s::date+1 AND (%s OR c.status=ANY(%s)) ORDER BY r.received_at,c.id LIMIT 501",(body.site_id,body.received_from,body.received_to,not body.states,body.states))
+                    data=rows(c,"SELECT c.id AS case_id,c.status,c.disposition,r.id AS report_id,r.category,r.landmark_text,r.description,r.observed_at,r.received_at FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND r.received_at >= %s AND r.received_at < %s AND (%s OR c.status=ANY(%s)) ORDER BY r.received_at,c.id LIMIT 501",(body.site_id,start_at,end_at,not body.states,body.states))
                     if len(data)>500:fail(422,'More than 500 cases match. Narrow the date range or state filter.')
                     for item in data:
                         item['timeline']=rows(c,'SELECT event_type,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(item['case_id'],))
@@ -107,8 +126,9 @@ def download_export(export_id:uuid.UUID,u=Depends(actor)):
 def public_config():return {'data':{'public_landing':os.environ.get('SHIELD_PUBLIC_LANDING','1')!='0'}}
 
 @router.get('/sites/{site_id}/map')
-def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,u=Depends(actor)):
+def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,tz:str|None=Query(default=None,max_length=64),u=Depends(actor)):
     if received_to<received_from or (received_to-received_from).days>31:fail(422,'Map date window must be at most 31 days.')
+    start_at,end_at=date_bounds(received_from,received_to,tz)
     with transaction(u['tenant_id']) as c:
         enabled(c,u,site_id,'observation_map')
         points=rows(c,"""
@@ -128,9 +148,9 @@ def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,u=Depe
             FROM cases c
             JOIN reports r ON r.id=c.primary_report_id
             JOIN sites s ON s.id=c.site_id
-            WHERE c.site_id=%s AND r.location IS NOT NULL AND r.received_at >= %s::date AND r.received_at < %s::date+1
+            WHERE c.site_id=%s AND r.location IS NOT NULL AND r.received_at >= %s AND r.received_at < %s
             ORDER BY r.received_at,c.id LIMIT 501
-        """,(site_id,received_from,received_to))
+        """,(site_id,start_at,end_at))
         if len(points)>500:fail(422,'Narrow the map window to 500 located observations or fewer.')
         geofence=site_geofence_summary(c,site_id)
         places=list_sensitive_places(c,site_id)
@@ -155,12 +175,24 @@ def link_related(case_id:uuid.UUID,body:LinkRequest,request:Request,u=Depends(ac
     with transaction(u['tenant_id']) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'related_observations')
         def perform():
+            if case_id==body.related_case_id:fail(422,'Choose a different observation to link.')
             pair=sorted([str(case_id),str(body.related_case_id)]);c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('related:'+':'.join(pair),))
-            current=lock_case(c,case_id,body.expected_version)
+            # Both cases change: lock them in sorted id order so concurrent opposite-direction links cannot deadlock.
+            locked={}
+            for cid in pair:
+                if cid==str(case_id):locked[cid]=lock_case(c,case_id,body.expected_version)
+                else:
+                    other_row=one(c,'SELECT * FROM cases WHERE id=%s FOR UPDATE',(body.related_case_id,))
+                    if not other_row or other_row['site_id']!=case['site_id']:fail(422,'Choose a current direct candidate from this site and window.')
+                    locked[cid]=other_row
+            current=locked[str(case_id)];other=locked[str(body.related_case_id)]
             if str(body.related_case_id) not in {str(x['id']) for x in candidates(c,current)}:fail(422,'Choose a current direct candidate from this site and window.')
             exists=one(c,'SELECT id FROM case_links WHERE (case_id=%s AND related_case_id=%s) OR (case_id=%s AND related_case_id=%s)',(case_id,body.related_case_id,body.related_case_id,case_id))
             if exists:fail(409,'These observations are already directly linked.')
-            lid=ident();c.execute('INSERT INTO case_links(id,tenant_id,site_id,case_id,related_case_id,actor_id,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(lid,u['tenant_id'],current['site_id'],case_id,body.related_case_id,u['id'],body.reason));current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'related_observation_linked',body.model_dump(mode='json'));return {'id':lid,'case_version':current['version']}
+            lid=ident();c.execute('INSERT INTO case_links(id,tenant_id,site_id,case_id,related_case_id,actor_id,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(lid,u['tenant_id'],current['site_id'],case_id,body.related_case_id,u['id'],body.reason))
+            current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'related_observation_linked',body.model_dump(mode='json'))
+            other['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(other['version'],body.related_case_id));event(c,u,other,'related_observation_linked',{'case_id':str(case_id),'related_case_id':str(body.related_case_id),'reason':body.reason})
+            return {'id':lid,'case_version':current['version'],'related_case_version':other['version']}
         result=command(c,u,request,body.model_dump(mode='json'),perform)
     return {'data':result}
 
@@ -185,10 +217,14 @@ def priority_context(c,case,as_of):
     case_id=case['id']
     report=resource(c,'reports',case['primary_report_id'])
     history=rows(c,'SELECT id,inputs,reason,created_at FROM priority_reviews WHERE case_id=%s AND created_at<=%s ORDER BY created_at DESC,id DESC LIMIT 30',(case_id,as_of));inputs=history[0]['inputs'] if history else {}
-    # Location-quality uncertainty is retained; no fabricated proximity dataset.
-    usable=report['location'] is not None and report['accuracy_m'] is not None and report['accuracy_m']<=250
+    # Location-quality uncertainty is retained; no fabricated proximity dataset. A reviewer-verified
+    # distance with provenance populates N even when the raw reporter GPS is missing or imprecise.
+    gps_usable=report['location'] is not None and report['accuracy_m'] is not None and report['accuracy_m']<=250
+    reviewer_distance=inputs.get('verified_distance_m')
+    reviewer_verified=reviewer_distance is not None and bool(str(inputs.get('sensitive_place_source') or '').strip())
+    usable=gps_usable or reviewer_verified
     count=None
-    if usable and feature_flags(c,case['site_id'])['related_observations']:
+    if gps_usable and feature_flags(c,case['site_id'])['related_observations']:
         count=one(c,"SELECT LEAST(count(DISTINCT r.reporter_id), count(DISTINCT COALESCE((SELECT min(m.sha256) FROM media_assets m WHERE m.report_id=r.id AND m.sha256 IS NOT NULL AND m.purpose='source'),r.reporter_id::text))) n FROM reports r JOIN reports s ON s.id=%s WHERE r.site_id=%s AND r.received_at<=%s AND r.location IS NOT NULL AND r.accuracy_m<=250 AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400",(report['id'],case['site_id'],as_of))['n']
     suggested_sensitive=None
     verified_sensitive=None
@@ -200,10 +236,11 @@ def priority_context(c,case,as_of):
             if suggested_sensitive and suggested_sensitive.get('verified')
             else nearest_sensitive_for_report(c,case['site_id'],pt['lon'],pt['lat'],verified_only=True)
         )
-    distance=inputs.get('verified_distance_m')
-    if distance is None and verified_sensitive:
-        distance=verified_sensitive['distance_m']
-    result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,None if distance is None or not usable else max(0,1-distance/500),count,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
+    # Reviewer verification wins; a geofenced verified place only counts when the raw GPS is precise enough.
+    if reviewer_verified:nearby=max(0,1-reviewer_distance/500)
+    elif gps_usable and verified_sensitive:nearby=max(0,1-verified_sensitive['distance_m']/500)
+    else:nearby=None
+    result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,nearby,count,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
     return {**result,'override_band':inputs.get('override_band'),'suggested_sensitive':suggested_sensitive,'history':history}
 
 @router.get('/cases/{case_id}/priority')
@@ -227,9 +264,16 @@ def visual_cues(case_id:uuid.UUID,u=Depends(actor)):
     return {'data':{'state':'unavailable','model_version':None,'suggestions':[],'reason':'No evaluated, licensed local model is configured. Continue human review.','limitations':'Photos do not measure concentration or establish cargo, source ownership or a violation.'}}
 
 @router.get('/sites/{site_id}/priority-queue')
-def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,as_of:datetime|None=None,snapshot:str|None=Query(default=None,pattern='^[0-9a-f]{64}$'),u=Depends(actor)):
+def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,tz:str|None=Query(default=None,max_length=64),cursor:uuid.UUID|None=None,as_of:datetime|None=None,snapshot:str|None=Query(default=None,pattern='^[0-9a-f]{64}$'),u=Depends(actor)):
     provided_as_of=as_of is not None
     if as_of and not as_of.tzinfo:fail(409,'Priority view expired. Refresh its first page.')
+    start_at,end_at=date_bounds(received_from,received_to,tz)
+    # An unfiltered first load scores the newest active cases instead of failing once a site has 201 cases.
+    effective_status='active' if status is None and received_from is None and received_to is None else status
+    if effective_status=='active':status_clause,status_args="c.status NOT IN ('closed','unsupported')",()
+    else:status_clause,status_args="(%s::text IS NULL OR c.status=%s)",(effective_status,effective_status)
+    bounded_default=effective_status=='active' and received_from is None and received_to is None
+    order_and_limit="ORDER BY r.received_at DESC,c.id DESC LIMIT 200" if bounded_default else "ORDER BY r.received_at,c.id LIMIT 201"
     with transaction(u['tenant_id'],repeatable_read=True) as c:
         enabled(c,u,site_id,'priority_rules')
         c.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))',('geofence:'+str(site_id),))
@@ -249,8 +293,8 @@ def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|Non
                 (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,site_id,as_of,site_id,as_of,site_id,as_of),
             )['changed']
             if changed:fail(409,'Priority queue changed. Refresh its first page.')
-        data=rows(c,"SELECT c.*,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::date IS NULL OR r.received_at::date>=%s) AND (%s::date IS NULL OR r.received_at::date<=%s) AND r.received_at<=%s ORDER BY r.received_at,c.id LIMIT 201",(site_id,status,status,received_from,received_from,received_to,received_to,as_of))
-        if len(data)>200:fail(422,'Priority calculation is bounded to 200 cases. Narrow the dates or case state.')
+        data=rows(c,"SELECT c.*,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND "+status_clause+" AND (%s::timestamptz IS NULL OR r.received_at>=%s) AND (%s::timestamptz IS NULL OR r.received_at<%s) AND r.received_at<=%s "+order_and_limit,(site_id,*status_args,start_at,start_at,end_at,end_at,as_of))
+        if not bounded_default and len(data)>200:fail(422,'Priority calculation is bounded to 200 cases. Narrow the dates or case state.')
         for item in data:
             item['priority']=priority_context(c,item,as_of)
             item['tasks']=rows(c,'SELECT t.id,t.assignee_id,t.kind,t.status,t.due_at,u.display_name assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s AND t.created_at<=%s ORDER BY t.created_at',(item['id'],as_of))

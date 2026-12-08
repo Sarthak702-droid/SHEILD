@@ -2,7 +2,7 @@ import hashlib,os,secrets,uuid,time,json
 from datetime import datetime,timezone,timedelta,date
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI,Request,Response,Depends,HTTPException
+from fastapi import FastAPI,Request,Response,Depends,HTTPException,Query
 from fastapi.responses import JSONResponse,FileResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
@@ -48,7 +48,7 @@ async def problem(request,exc):
 async def invalid(request,exc):
     return JSONResponse({'type':'about:blank','title':'Check the entered fields','status':422,'detail':'Check required fields, permitted values and time/location.','field_errors':[{'field':'.'.join(map(str,e['loc'])),'message':e['msg']} for e in exc.errors()],'request_id':request.state.request_id},status_code=422,media_type='application/problem+json')
 from .permissions import capabilities
-from .extensions import router as extensions_router,feature_flags
+from .extensions import router as extensions_router,feature_flags,date_bounds
 from .geofencing import router as geofencing_router,evaluate_report_geofence,nearest_sensitive_for_report,site_geofence_summary
 app.include_router(extensions_router)
 app.include_router(geofencing_router)
@@ -191,15 +191,23 @@ def report_get(report_id:uuid.UUID,request:Request,u=Depends(actor)):
     return envelope(result,request)
 
 @app.get('/api/v1/cases')
-def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,u=Depends(actor)):
+def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,tz:str|None=Query(default=None,max_length=64),cursor:uuid.UUID|None=None,u=Depends(actor)):
     require_capability(u,site_id,'case.review')
+    start_at,end_at=date_bounds(received_from,received_to,tz)
     with transaction(u['tenant_id']) as c:
         anchor=None
         if cursor:
             anchor=one(c,"SELECT CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END AS band,r.received_at,c.id FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.id=%s AND c.site_id=%s",(cursor,site_id))
             if not anchor:fail(400,'Queue cursor is outside this site. Refresh its first page.')
-        where="c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::date IS NULL OR r.received_at::date>=%s) AND (%s::date IS NULL OR r.received_at::date<=%s)"
-        args=[site_id,status,status,received_from,received_from,received_to,received_to]
+        # 'active' excludes terminal states; dates are local calendar days as half-open timestamptz ranges.
+        if status=='active':
+            where="c.site_id=%s AND c.status NOT IN ('closed','unsupported')"
+            args=[site_id]
+        else:
+            where="c.site_id=%s AND (%s::text IS NULL OR c.status=%s)"
+            args=[site_id,status,status]
+        where+=" AND (%s::timestamptz IS NULL OR r.received_at>=%s) AND (%s::timestamptz IS NULL OR r.received_at<%s)"
+        args.extend([start_at,start_at,end_at,end_at])
         if anchor:
             where+=" AND (CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id)>(%s,%s,%s)"
             args.extend([anchor['band'],anchor['received_at'],anchor['id']])

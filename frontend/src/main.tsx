@@ -2459,7 +2459,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) => void}) {
   const reviewerMemberships = sitesFor(user, 'case.review');
   const [site, setSite] = useState(reviewerMemberships[0].site_id);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState('active');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [items, setItems] = useState<any[]>([]);
@@ -2471,6 +2471,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const priorityTime=useRef('');
   const prioritySnapshot=useRef('');
   const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   const load = async (cursor?: string, initialError = '') => {
     const request = ++sequence.current;
@@ -2488,6 +2489,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(status ? {status} : {}),
         ...(from ? {received_from: from} : {}),
         ...(to ? {received_to: to} : {}),
+        ...(from || to ? {tz} : {}),
         ...(cursor ? {cursor} : {}),
         ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
         ...(cursor&&priorityEnabled&&prioritySnapshot.current?{snapshot:prioritySnapshot.current}:{}),
@@ -2549,6 +2551,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         <label>
           Case state
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="active">Active cases</option>
             <option value="">All states</option>
             {[
               'received',

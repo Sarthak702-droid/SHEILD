@@ -7,6 +7,13 @@ from backend.app.configuration import DEFAULT
 from test_m0 import login,post,admin,USER,SITE,TENANT
 from test_admin_p1 import sandbox,owner
 
+def test_date_bounds_use_local_calendar_days():
+    from datetime import date
+    from backend.app.extensions import date_bounds
+    start,end=date_bounds(date(2026,12,10),date(2026,12,10),'Asia/Kolkata')
+    assert start.isoformat()=='2026-12-10T00:00:00+05:30' and end.isoformat()=='2026-12-11T00:00:00+05:30'
+    assert date_bounds(None,None,'Asia/Kolkata')==(None,None)
+
 def test_priority_worked_example_and_unknowns():
     r=priority_score(1,True,.8,3,12,0,'now');assert r['score']==71
     r=priority_score(None,False,None,None,12,None,'now');assert r['score'] is None and r['band']=='needs_review' and r['upper']>r['lower']
@@ -81,11 +88,21 @@ def test_optional_scope_and_preserved_direct_links(owner):
     assert reviewer.get('/api/v1/cases/'+ids[0]+'/related').status_code==404
     route='/sites/'+str(SITE)+'/configuration';current=manager.get('/api/v1'+route).json()['data'];config=copy.deepcopy(DEFAULT);config['features']={k:True for k in ['priority_rules','related_observations','observation_map','visual_cue_ai']}
     proposed=post(manager,route+'/proposals',{'expected_version':current['version'],'configuration':config,'reason':'Synthetic optional review tools'});post(manager,route+'/'+str(proposed['version'])+'/publish',{'expected_version':current['version'],'reason':'Synthetic owner approval'})
-    first='/cases/'+ids[0];detail=reviewer.get('/api/v1'+first).json()['data'];related=reviewer.get('/api/v1'+first+'/related').json()['data'];assert ids[1] in [x['id'] for x in related['candidates']] and ids[2] not in [x['id'] for x in related['candidates']]
+    first='/cases/'+ids[0];detail=reviewer.get('/api/v1'+first).json()['data'];second_before=reviewer.get('/api/v1/cases/'+ids[1]).json()['data']['version'];related=reviewer.get('/api/v1'+first+'/related').json()['data'];assert ids[1] in [x['id'] for x in related['candidates']] and ids[2] not in [x['id'] for x in related['candidates']]
     post(reviewer,first+'/related',{'expected_version':detail['version'],'related_case_id':ids[1],'reason':'Direct reviewed candidate only'})
     related=reviewer.get('/api/v1'+first+'/related').json()['data'];assert len(related['links'])==1
+    # Linking is symmetric: both cases advance their version and record the link in their own timeline.
+    assert reviewer.get('/api/v1/cases/'+ids[1]).json()['data']['version']==second_before+1
+    with admin() as c:assert c.execute("SELECT count(DISTINCT case_id) FROM case_events WHERE case_id=ANY(%s::uuid[]) AND event_type='related_observation_linked'",(ids[:2],)).fetchone()['count']==2
+    assert reviewer.post('/api/v1'+first+'/related',json={'expected_version':detail['version']+1,'related_case_id':ids[0],'reason':'Self link'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==422
     assert reporter.get('/api/v1'+first+'/related').status_code==403
     priority=reviewer.get('/api/v1'+first+'/priority').json()['data'];assert priority['band']=='needs_review' and priority['components']['N'] is None
+    # Reviewer-verified proximity with provenance populates N even for a landmark-only report.
+    landmark=post(reporter,'/reports',{'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':datetime.now(timezone.utc).isoformat(),'category':'dust_event','landmark_text':'SYNTHETIC landmark-only point'},status=201)
+    lv=reviewer.get('/api/v1/cases/'+landmark['case_id']).json()['data']['version']
+    assert reviewer.get('/api/v1/cases/'+landmark['case_id']+'/priority').json()['data']['components']['N'] is None
+    post(reviewer,'/cases/'+landmark['case_id']+'/priority',{'expected_version':lv,'verified_distance_m':100,'sensitive_place_source':'Synthetic site walk','reason':'Reviewer verified distance on site'})
+    assert reviewer.get('/api/v1/cases/'+landmark['case_id']+'/priority').json()['data']['components']['N']==pytest.approx(.8)
     assert reviewer.get('/api/v1'+first+'/visual-cues').json()['data']['state']=='unavailable'
     day=datetime.now(timezone.utc).date().isoformat();mapped=reviewer.get('/api/v1/sites/'+str(SITE)+'/map?received_from='+day+'&received_to='+day);assert mapped.status_code==200 and all(float(x['uncertainty_m'])>=1600 for x in mapped.json()['data']['points'])
     # Original reports and receipts survive direct linking; no transitive merge.
