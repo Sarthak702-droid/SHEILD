@@ -1,12 +1,6 @@
-import {test,expect,type Page} from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
-const root=path.resolve(import.meta.dirname,'../..');
-const creds=JSON.parse(fs.readFileSync(path.join(root,'.runtime/demo-accounts.json'),'utf8'));
-const photo=path.join(root,'.runtime/test-photo.png');
-async function login(page:Page,name='reporter'){
- await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).not.toHaveURL(/\/login$/);
-}
+import {test,expect} from '@playwright/test';
+import {getDemoAccounts,getTestPhotoPath,loginDemoUser as login} from './fixtures';
+test.beforeAll(()=>{getDemoAccounts()});
 test('E01: server-resolved routes and denied URL access for every seeded role',async({browser})=>{
  for(const [actor,route] of [['reporter','/app/report'],['inspector','/app/tasks'],['contractor','/app/tasks'],['reviewer','/console/review'],['admin','/console/access'],['unconfigured','/app']]){
   const ctx=await browser.newContext();const page=await ctx.newPage();try{
@@ -20,7 +14,7 @@ test('E01: server-resolved routes and denied URL access for every seeded role',a
 test('E02: immediate Help navigation retains the latest note, GPS and photo offline',async({page,context})=>{
  await login(page);await expect(page.locator('.field-checklist').getByText('Prepared',{exact:true})).toBeVisible();
  await context.grantPermissions(['geolocation']);await context.setGeolocation({latitude:22.1,longitude:85.38,accuracy:15});
- await page.locator('input[type=file]').setInputFiles(photo);await page.getByRole('button',{name:'Continue',exact:true}).click();await page.getByRole('button',{name:'Use GPS',exact:true}).click();await expect(page.getByText(/Approximate device location/)).toBeVisible();
+ await page.locator('input[type=file]').setInputFiles(getTestPhotoPath());await page.getByRole('button',{name:'Continue',exact:true}).click();await page.getByRole('button',{name:'Use GPS',exact:true}).click();await expect(page.getByText(/Approximate device location/)).toBeVisible();
  await context.setOffline(true);const note='SYNTHETIC immediate navigation '+Date.now();await page.getByLabel(/What did you observe/).fill(note);
  await page.getByRole('link',{name:'Safe capture & recovery help'}).click();await expect(page.getByRole('heading',{name:'Help for safe field work'})).toBeVisible();await page.getByRole('link',{name:'Report',exact:true}).click();await expect(page.getByAltText('Local evidence preview')).toBeVisible();await page.getByRole('button',{name:'Continue',exact:true}).click();await expect(page.getByLabel(/What did you observe/)).toHaveValue(note);await expect(page.getByText(/Approximate device location/)).toBeVisible();
  await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL(/\/app\/reports\//);await expect(page.getByRole('heading',{name:'Saved on this device',exact:true})).toBeVisible();await expect(page.getByText('Not received yet. Reconnect and use Sync now.',{exact:true})).toBeVisible();
