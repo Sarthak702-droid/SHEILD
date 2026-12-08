@@ -14,11 +14,28 @@ export const readMeta=async(key:string)=>(await db.meta.get(key))?.value;
 export const putMeta=(key:string,value:any)=>db.meta.put({key,value});
 export async function cacheUser(u:User){const {csrf_token,...safe}=u;await putMeta('actor',{...safe,offline_until:Date.now()+24*3600000});return safe}
 export async function cachedUser():Promise<User|null>{const u=await readMeta('actor');return u&&u.offline_until>Date.now()?u:null}
+export function preparedSiteIds(u:User):string[]{
+ return [...new Set([...sitesFor(u,'field.sync'),...sitesFor(u,'report.create')].map(s=>s.site_id))];
+}
 export async function prepare(u:User){
- const site=sitesFor(u,'field.sync')[0]?.site_id;if(!site)return;
+ const siteIds=preparedSiteIds(u);if(!siteIds.length)return;
  await ensureOfflineShell();
- const config=(await api('/bootstrap?site_id='+site)).data;
- await putMeta('config:'+u.id,config);await putMeta('config:'+u.id+':'+site,config);
+ const entries=await Promise.all(siteIds.map(async siteId=>[siteId,(await api('/bootstrap?site_id='+siteId)).data] as const));
+ const configMap=new Map(entries);
+ await putMeta('config:'+u.id,entries[0][1]);
+ await Promise.all(entries.map(([siteId,config])=>putMeta('config:'+u.id+':'+siteId,config)));
+ await db.transaction('rw',db.drafts,async()=>{
+  const drafts=await db.drafts.where('owner').equals(u.id).filter(d=>d.state==='draft').toArray();
+  for(const d of drafts){
+   const cfg=configMap.get(d.site_id);
+   const nextOptions=cfg?.configuration?.categories;
+   const nextRev=cfg?.config_revision||1;
+   if(nextOptions?.length&&(d.config_revision!==nextRev||!d.category_options?.length)){
+    const category=nextOptions.some((c:any)=>c.code===d.category)?d.category:nextOptions[0].code;
+    await db.drafts.put({...d,config_revision:nextRev,category_options:nextOptions,category});
+   }
+  }
+ });
  if(can(u,'task.assigned')){const ts=(await api('/tasks?mine=true')).data;await db.transaction('rw',db.tasks,async()=>{await db.tasks.where('owner').equals(u.id).delete();await db.tasks.bulkPut(ts.map((t:any)=>({id:t.id,owner:u.id,data:t,refreshed_at:new Date().toISOString()})))})}
  if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>false);
 }
@@ -36,7 +53,13 @@ async function ensureOfflineShell(){
  }
  throw new Error(t('error.shell'));
 }
-export function makeDraft(u:User):Draft{return {id:crypto.randomUUID(),owner:u.id,site_id:sitesFor(u,'report.create')[0]?.site_id||'',category:'dust_event',observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()}}
+export function makeDraft(u:User,cfg?:any):Draft{
+ const site_id=sitesFor(u,'report.create')[0]?.site_id||'';
+ const validCfg=cfg?.site_id===site_id?cfg:undefined;
+ const category_options=validCfg?.configuration?.categories;
+ const category=category_options?.[0]?.code||'dust_event';
+ return {id:crypto.randomUUID(),owner:u.id,site_id,category,...(validCfg?{config_revision:validCfg.config_revision||1,category_options}:{}),observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()};
+}
 export function toFiles(list:FileList|null):LocalFile[]{return Array.from(list||[]).map(f=>({id:crypto.randomUUID(),blob:f,name:f.name,mime:f.type,state:'local'}))}
 export async function saveDraft(draft:Draft){await db.transaction('rw',db.drafts,db.meta,async()=>{
  const old=await db.drafts.get(draft.id);
@@ -159,7 +182,6 @@ async function sendQueued(owner:string,manual:boolean){
    if(e.status===401){await pauseForSignIn(owner,e.message);throw e}
    const permanent=[403,409,413,415,422].includes(e.status);
    await db.outbox.update(op.id,{state:permanent?'blocked':'queued',last_status:e.status,attempts:op.attempts+1,next_at:Date.now()+Math.min(300000,2000*2**Math.min(op.attempts,8)+Math.random()*1000),error:(op.result?'Result recorded; review request pending. ':'')+e.message});emit();
-   if(e.status===403)break;
   }
  }
  await refreshOwn(u);

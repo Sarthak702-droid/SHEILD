@@ -33,6 +33,7 @@ import {
   offlineShellReady,
   pauseForSignIn,
   prepare,
+  preparedSiteIds,
   putMeta,
   queueReport,
   queueResult,
@@ -348,10 +349,18 @@ function App() {
       .catch(() => {
         if (active) setNotice({text: t('error.storage'), error: true});
       });
-    Promise.all([readMeta('config:' + user.id), offlineShellReady()])
-      .then(([config, shell]) => {
+    const fieldSiteIds = preparedSiteIds(user);
+    Promise.all([
+      Promise.all(fieldSiteIds.map((siteId) => readMeta('config:' + user.id + ':' + siteId))),
+      offlineShellReady(),
+    ])
+      .then(([configs, shell]) => {
         if (!active) return;
-        const remaining = config ? new Date(config.expires_at).getTime() - Date.now() : 0;
+        const expiries = fieldSiteIds.map((siteId, i) => {
+          const cfg = configs[i];
+          return cfg?.site_id === siteId ? new Date(cfg.expires_at).getTime() - Date.now() : 0;
+        });
+        const remaining = expiries.length ? Math.min(...expiries) : 0;
         setReady(shell && remaining > 0);
         if (shell && remaining > 0) expiry = setTimeout(() => setReady(false), Math.min(remaining, 2147483647));
       })
@@ -961,15 +970,40 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
         const d = id ? await db.drafts.get(id) : null;
         if (cancelled) return;
         if (d && d.owner === user.id && d.state === 'draft') {
-          currentDraft.current = d;
-          setDraft(d);
+          let cfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && d.site_id) {
+            try {
+              cfg = (await api('/bootstrap?site_id=' + d.site_id)).data;
+              await putMeta('config:' + user.id + ':' + d.site_id, cfg);
+            } catch {}
+          }
+          if (cancelled) return;
+          const nextOptions = cfg?.site_id === d.site_id ? cfg.configuration?.categories : undefined;
+          const nextRev = cfg?.site_id === d.site_id ? (cfg.config_revision || 1) : d.config_revision;
+          if (nextOptions?.length && (d.config_revision !== nextRev || !d.category_options?.length)) {
+            const category = nextOptions.some((c: any) => c.code === d.category) ? d.category : nextOptions[0].code;
+            const updated = {...d, config_revision: nextRev, category_options: nextOptions, category};
+            await saveDraft(updated);
+            if (cancelled) return;
+            currentDraft.current = updated;
+            setDraft(updated);
+          } else {
+            currentDraft.current = d;
+            setDraft(d);
+          }
         } else {
-          const fresh=makeDraft(user);
-          let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
-          if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
-          if(cancelled)return;
-          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event'}
-          currentDraft.current=fresh;setDraft(fresh);
+          const defaultSite = sitesFor(user, 'report.create')[0]?.site_id || '';
+          let cfg = (await readMeta('config:' + user.id + ':' + defaultSite)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && defaultSite) {
+            try {
+              cfg = (await api('/bootstrap?site_id=' + defaultSite)).data;
+              await putMeta('config:' + user.id + ':' + defaultSite, cfg);
+            } catch {}
+          }
+          if (cancelled) return;
+          const fresh = makeDraft(user, cfg);
+          currentDraft.current = fresh;
+          setDraft(fresh);
         }
         setLoaded(true);
       } catch {
@@ -1125,6 +1159,11 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
             {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
           </select>
         </label>
+        {!draft.category_options && (
+          <Notice>
+            Site categories have not been prepared offline for this site. Connect and prepare if your site uses custom categories.
+          </Notice>
+        )}
         {!can(user, 'report.create', draft.site_id) && <Notice error>This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact your coordinator.</Notice>}
         {step === 1 ? (
           <>
@@ -2251,7 +2290,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) => void}) {
   const reviewerMemberships = sitesFor(user, 'case.review');
   const [site, setSite] = useState(reviewerMemberships[0].site_id);
-  const [status, setStatus] = useState('active');
+  const [status, setStatus] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [items, setItems] = useState<any[]>([]);
@@ -2262,7 +2301,6 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const sequence = useRef(0);
   const priorityTime=useRef('');
   const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   const load = async (cursor?: string) => {
     const request = ++sequence.current;
@@ -2279,7 +2317,6 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(status ? {status} : {}),
         ...(from ? {received_from: from} : {}),
         ...(to ? {received_to: to} : {}),
-        ...(from || to ? {tz} : {}),
         ...(cursor ? {cursor} : {}),
         ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
       });
@@ -2331,7 +2368,6 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         <label>
           Case state
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="active">Active cases</option>
             <option value="">All states</option>
             {[
               'received',
