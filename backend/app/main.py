@@ -242,8 +242,8 @@ def case_result(case):return {'case_id':case['id'],'case_version':case['version'
 @app.post('/api/v1/cases/{case_id}/review')
 def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
     def run(c,x):
-        if x['status'] not in ['received','under_review']:fail(409,'Case is not awaiting review.')
-        advance(c,x,'unsupported' if body.decision=='unsupported' else 'under_review',visual_relevance=body.visual_relevance,disposition=body.note if body.decision=='unsupported' else None)
+        if x['status']!='received':fail(409,'Case is not awaiting review.')
+        advance(c,x,'unsupported' if body.decision=='unsupported' else 'under_review',visual_relevance=body.visual_relevance,disposition=body.note if body.decision=='unsupported' else None,closure_outcome=None)
         event(c,u,x,'review_recorded',body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 def new_task(c,u,x,body,kind):
@@ -257,8 +257,11 @@ def new_task(c,u,x,body,kind):
     due_at=body.due_at if body.due_at is not None else now+timedelta(hours=max_hours)
     if not due_at.tzinfo:fail(422,'Due time must include its timezone.')
     if due_at>now+timedelta(hours=max_hours):fail(422,f'Due time cannot exceed the configured {max_hours}-hour SLA.')
+    if due_at<=now:fail(422,'Due time must be in the future.')
+    # One active task per case: a new assignment retires unfinished tasks from earlier cycles.
+    c.execute("UPDATE tasks SET status='blocked',version=version+1 WHERE case_id=%s AND status IN ('assigned','in_progress','rework')",(x['id'],))
     tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,due_at,body.instructions,getattr(body,'action_type',None)))
-    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending');event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':due_at})
+    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending',closure_outcome=None,disposition=None);event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':due_at})
     return {**case_result(x),'task_id':tid,'task_version':1,'kind':kind}
 @app.post('/api/v1/cases/{case_id}/assign')
 def assign(case_id:uuid.UUID,body:Assign,request:Request,u=Depends(actor)):
@@ -276,7 +279,7 @@ def mitigation(case_id:uuid.UUID,body:Mitigation,request:Request,u=Depends(actor
 def tasks(request:Request,mine:bool=True,u=Depends(actor)):
     if not mine:fail(403,'Only your assigned tasks are available here.')
     with transaction(u['tenant_id']) as c:
-        rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
+        rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s AND t.status!='blocked' ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
         rs=[x for x in rs if assigned_task(u,x)]
     return envelope(rs,request)
 @app.get('/api/v1/tasks/{task_id}')
@@ -314,7 +317,7 @@ def result_command(task_id,body,request,u,kind):
             c.execute('INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload,visit_location,visit_accuracy_m,visit_distance_m) VALUES(%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s)',(rid,u['tenant_id'],ca['id'],task_id,u['id'],kind,Jsonb(data),vloc.longitude if vloc else None,vloc.longitude if vloc else None,vloc.latitude if vloc else None,vloc.accuracy_m if vloc else None,visit_dist))
             for mid in body.evidence_media_ids:c.execute('INSERT INTO evidence_links(tenant_id,result_id,media_id) VALUES(%s,%s,%s)',(u['tenant_id'],rid,mid))
             c.execute("UPDATE tasks SET status='submitted',version=version+1 WHERE id=%s",(task_id,))
-            advance(c,ca,'inspected' if kind=='inspection' else 'mitigation_pending',proof_actor_id=u['id'])
+            advance(c,ca,'inspected' if kind=='inspection' else 'mitigation_pending',proof_actor_id=u['id'],closure_outcome=None,disposition=None)
             event(c,u,ca,kind+'_recorded',{'record_id':rid,'visit_distance_m':visit_dist,**data});return {**case_result(ca),'record_id':rid,'task_version':task['version']+1,'visit_distance_m':visit_dist}
         out=command(c,u,request,body.model_dump(mode='json',exclude_none=True),perform)
     return envelope(out,request)
@@ -345,16 +348,21 @@ def close(case_id:uuid.UUID,body:Decision,request:Request,u=Depends(actor)):
     def run(c,x):
         if x['status']!='closure_review':fail(409,'Case is not awaiting independent closure review.')
         if x['proof_actor_id']==u['id']:fail(403,'You cannot approve or review your own proof, even with several roles.')
+        # Decide only the task whose result is under review, never every historical submitted task.
+        target=one(c,'SELECT task_id FROM results WHERE case_id=%s ORDER BY created_at DESC,id DESC LIMIT 1',(case_id,))
+        if not target:fail(409,'No submitted task result is available for closure review.')
         status='closed' if body.decision=='approve' else ('mitigation_pending' if x['closure_outcome']=='action_recorded' else 'assigned')
-        if body.decision=='request_rework':c.execute("UPDATE tasks SET status='rework',version=version+1 WHERE id=(SELECT task_id FROM results WHERE case_id=%s ORDER BY created_at DESC,id DESC LIMIT 1)",(case_id,))
-        else:c.execute("UPDATE tasks SET status='accepted',version=version+1 WHERE case_id=%s AND status='submitted'",(case_id,))
+        if body.decision=='request_rework':c.execute("UPDATE tasks SET status='rework',version=version+1 WHERE id=%s AND status='submitted'",(target['task_id'],))
+        else:c.execute("UPDATE tasks SET status='accepted',version=version+1 WHERE id=%s AND status='submitted'",(target['task_id'],))
         advance(c,x,status,disposition=body.reason);event(c,u,x,'closure_'+body.decision,body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 @app.post('/api/v1/cases/{case_id}/reopen')
 def reopen(case_id:uuid.UUID,body:Reopen,request:Request,u=Depends(actor)):
     def run(c,x):
         if x['status'] not in ['closed','unsupported']:fail(409,'Only a disposed case can be reopened.')
-        advance(c,x,'under_review',disposition=body.reason,proof_actor_id=None);event(c,u,x,'case_reopened',body.model_dump());return case_result(x)
+        # Retire the previous cycle's unaccepted tasks so a new assignment is unambiguous.
+        c.execute("UPDATE tasks SET status='blocked',version=version+1 WHERE case_id=%s AND status NOT IN ('accepted','blocked')",(case_id,))
+        advance(c,x,'under_review',disposition=body.reason,proof_actor_id=None,closure_outcome=None);event(c,u,x,'case_reopened',body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 
 @app.post('/api/v1/reports/{report_id}/media',status_code=201)

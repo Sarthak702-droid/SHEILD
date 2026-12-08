@@ -179,8 +179,9 @@ def test_priority_queue_rejects_cursor_drift_after_as_of(owner):
             post(reviewer2,f'/cases/{task_case_id}/review',{'expected_version':task_case_detail['version'],'decision':'accept_for_inspection','visual_relevance':'relevant','note':'Accept for overdue task test'})
             task_case_detail=reviewer2.get('/api/v1/cases/'+task_case_id).json()['data']
         assert 'assign' in task_case_detail.get('allowed_actions',[])
-        due_past=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
-        post(reviewer2,f'/cases/{task_case_id}/assign',{'expected_version':task_case_detail['version'],'assignee_id':str(USER['inspector']['id']),'due_at':due_past,'instructions':'Overdue task pagination check','task_kind':'inspection'})
+        # New tasks must be due in the future; simulate the passage of time to make this one overdue.
+        assigned=post(reviewer2,f'/cases/{task_case_id}/assign',{'expected_version':task_case_detail['version'],'assignee_id':str(USER['inspector']['id']),'due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),'instructions':'Overdue task pagination check','task_kind':'inspection'})
+        with admin() as c:c.execute("UPDATE tasks SET due_at=now()-interval '1 hour' WHERE id=%s",(assigned['task_id'],))
         refreshed4=reviewer.get(queue_url).json()
         task_id=refreshed4['data'][0]['tasks'][-1]['id']
         task_obj=inspector.get('/api/v1/tasks/'+task_id).json()['data']
