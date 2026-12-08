@@ -24,7 +24,7 @@ try:
     checksum=hashlib.sha256(restored.read_bytes()).hexdigest();assert checksum==hashlib.sha256(live.read_bytes()).hexdigest();manifest[key]=checksum
     if key==f['object_key'] and f['sha256']:assert checksum==f['sha256']
   (backup/'referenced-media-sha256.json').write_text(json.dumps(manifest,indent=2))
-  policies=c.execute("SELECT count(*) AS n FROM pg_policies WHERE policyname='scoped'").fetchone()['n'];assert policies==13
+  policies=c.execute("SELECT count(*) AS n FROM pg_policies WHERE policyname='scoped'").fetchone()['n'];assert policies==22
   c.execute('SET ROLE shield_app');assert c.execute('SELECT count(*) AS n FROM reports').fetchone()['n']==0
  result={'status':'passed','scope':'Disposable local demo restore; all nonexpired referenced source/derivative objects verified; no RPO/RTO promise','counts':counts,'ready_media_verified':sum(f['state']=='ready' for f in files),'referenced_objects_verified':len(manifest),'rls_policies':policies,'duration_seconds':round(time.monotonic()-start,2),'backup':str(backup.relative_to(R))}
  (R/'.runtime/restore-result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))

@@ -1,5 +1,5 @@
 """Scoped P1 exports and opt-in M1 review context; no external feeds or automatic decisions."""
-import csv,io,math,os,uuid
+import csv,io,json,math,os,uuid
 from datetime import date,datetime,timezone,timedelta
 from fastapi import APIRouter,Depends,Request
 from pydantic import Field,model_validator
@@ -91,7 +91,6 @@ def download_export(export_id:uuid.UUID,u=Depends(actor)):
         output=io.StringIO(newline='');w=csv.writer(output)
         fields=['case_id','report_id','status','category','landmark_text','description','observed_at','received_at','disposition']
         w.writerow(fields+['timeline','results','limitations'])
-        import json
         for row in item['snapshot']:w.writerow([cell(row.get(k)) for k in fields]+[cell(json.dumps(row['timeline'])),cell(json.dumps(row['results'])),LIMITATION])
     return {'data':safe({'id':export_id,'format':'csv','content':output.getvalue(),'cases':item['snapshot'],'limitations':LIMITATION,'created_at':item['created_at'],'expires_at':item['expires_at']})}
 
