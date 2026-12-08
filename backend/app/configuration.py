@@ -8,9 +8,26 @@ from .db import transaction,one,rows
 from .models import ConfigurationProposal,ConfigurationPublish
 from .security import actor,require_capability,fail,command,ident,safe
 
-DEFAULT={'categories':[{'code':'dust_event','label':'Suspected dust event'},{'code':'road_condition','label':'Road condition'},{'code':'other','label':'Other observation'}],
- 'action_types':[{'code':'road_cleaning_recorded','label':'Road cleaning recorded'},{'code':'suppression_activity_recorded','label':'Suppression activity recorded'},{'code':'monitoring_requested','label':'Monitoring requested'},{'code':'referral_recorded','label':'Referral recorded'}],
- 'inspection_due_hours':24,'mitigation_due_hours':48,'response_contact':''}
+# Replace with your actual FLAGS tuple/import if defined in .models
+FLAGS = ('dust_monitoring', 'action_tracking', 'external_referrals')
+
+DEFAULT={
+    'categories':[
+        {'code':'dust_event','label':'Suspected dust event'},
+        {'code':'road_condition','label':'Road condition'},
+        {'code':'other','label':'Other observation'}
+    ],
+    'action_types':[
+        {'code':'road_cleaning_recorded','label':'Road cleaning recorded'},
+        {'code':'suppression_activity_recorded','label':'Suppression activity recorded'},
+        {'code':'monitoring_requested','label':'Monitoring requested'},
+        {'code':'referral_recorded','label':'Referral recorded'}
+    ],
+    'inspection_due_hours':24,
+    'mitigation_due_hours':48,
+    'response_contact':'',
+    'features':{flag:False for flag in FLAGS}
+}
 router=APIRouter(prefix='/api/v1/sites')
 
 def configuration(c,site,version=None):
@@ -23,7 +40,7 @@ def configuration(c,site,version=None):
     return found
 
 def validate_choice(c,site,kind,value,version=None):
-    cfg=configuration(c,site,version or 1)
+    cfg=configuration(c,site,version)
     if value not in {x['code'] for x in cfg['configuration'][kind]}:fail(422,'This choice is not approved in the saved site configuration revision.')
     return cfg['version']
 
