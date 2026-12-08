@@ -56,7 +56,7 @@ def export_access(c,u,site):
     if not latest or not latest['active']:fail(403,'A separate site export grant is required.')
 @router.post('/exports',status_code=201)
 def create_export(body:ExportRequest,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with transaction(u['tenant_id'],repeatable_read=True) as c:
         export_access(c,u,body.site_id)
         def perform():
             data=rows(c,"SELECT c.id AS case_id,c.status,c.disposition,r.id AS report_id,r.category,r.landmark_text,r.description,r.observed_at,r.received_at FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND r.received_at >= %s::date AND r.received_at < %s::date+1 AND (%s OR c.status=ANY(%s)) ORDER BY r.received_at,c.id LIMIT 501",(body.site_id,body.received_from,body.received_to,not body.states,body.states))
@@ -183,21 +183,21 @@ def visual_cues(case_id:uuid.UUID,u=Depends(actor)):
 
 @router.get('/sites/{site_id}/priority-queue')
 def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,as_of:datetime|None=None,u=Depends(actor)):
-    now=datetime.now(timezone.utc)
-    if as_of and (not as_of.tzinfo or as_of>now or as_of<now-timedelta(minutes=5)):fail(409,'Priority view expired. Refresh its first page.')
-    provided_as_of=as_of is not None
-    as_of=as_of or now
-    with transaction(u['tenant_id']) as c:
+    with transaction(u['tenant_id'],repeatable_read=True) as c:
+        now=one(c,'SELECT now() AS now')['now']
+        if as_of and (not as_of.tzinfo or as_of>now or as_of<now-timedelta(minutes=5)):fail(409,'Priority view expired. Refresh its first page.')
+        provided_as_of=as_of is not None
+        as_of=as_of or now
         enabled(c,u,site_id,'priority_rules')
         if cursor:
             if not provided_as_of:fail(409,'Priority queue changed. Refresh its first page.')
             changed=one(c,
                 "SELECT EXISTS(SELECT 1 FROM priority_reviews pr JOIN cases ca ON ca.id=pr.case_id JOIN reports r ON r.id=ca.primary_report_id WHERE pr.site_id=%s AND r.received_at<=%s AND pr.created_at>%s)"
                 " OR EXISTS(SELECT 1 FROM case_links cl WHERE cl.site_id=%s AND cl.created_at>%s)"
-                " OR EXISTS(SELECT 1 FROM case_events ce JOIN cases ca ON ca.id=ce.case_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND ce.occurred_at>%s AND ce.event_type<>'report_received')"
+                " OR EXISTS(SELECT 1 FROM case_events ce JOIN cases ca ON ca.id=ce.case_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND (ce.occurred_at>%s OR (ce.event_type='report_received' AND ca.id<>%s)))"
                 " OR EXISTS(SELECT 1 FROM media_assets m JOIN cases ca ON ca.primary_report_id=m.report_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND m.created_at>%s)"
                 " OR EXISTS(SELECT 1 FROM site_config_publications WHERE site_id=%s AND published_at>%s) AS changed",
-                (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,site_id,as_of),
+                (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,cursor,site_id,as_of,as_of,site_id,as_of),
             )['changed']
             if changed:fail(409,'Priority queue changed. Refresh its first page.')
         data=rows(c,"SELECT c.*,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::date IS NULL OR r.received_at::date>=%s) AND (%s::date IS NULL OR r.received_at::date<=%s) AND r.received_at<=%s ORDER BY r.received_at,c.id LIMIT 201",(site_id,status,status,received_from,received_from,received_to,received_to,as_of))

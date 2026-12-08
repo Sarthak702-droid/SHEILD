@@ -2290,8 +2290,16 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
       );
       setNext(r.next_cursor);
       setRefreshed(new Date().toISOString());
-    } catch (e) {
-      if (request === sequence.current) setError((e as Error).message);
+     } catch (e) {
+      if (request !== sequence.current) return;
+      if (cursor && e instanceof ApiError && e.status === 409) {
+        priorityTime.current = '';
+        setNext(null);
+        setError('Queue order changed while paging. Reloaded from page 1.');
+        void load();
+        return;
+      }
+      setError((e as Error).message);
     } finally {
       if (request === sequence.current) setBusy(false);
     }

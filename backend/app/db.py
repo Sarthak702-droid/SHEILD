@@ -20,9 +20,11 @@ def configured_pool_size():
 # Avoid startup options rejected by some poolers. Scope settings inside each transaction.
 POOL=ConnectionPool(os.environ['DATABASE_URL'],min_size=0 if os.environ.get('VERCEL') else 1,max_size=configured_pool_size(),kwargs={'row_factory':dict_row,'prepare_threshold':None},open=True)
 @contextmanager
-def transaction(tenant=None):
+def transaction(tenant=None,repeatable_read=False):
     with POOL.connection() as conn:
         with conn.transaction():
+            if repeatable_read:
+                conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             conn.execute(sql.SQL('SET LOCAL search_path TO {},extensions,public').format(sql.Identifier(SCHEMA)))
             conn.execute("SELECT set_config('app.tenant_id',%s,true)",(str(tenant) if tenant else '',))
             conn.execute("SET LOCAL statement_timeout='5s'")
