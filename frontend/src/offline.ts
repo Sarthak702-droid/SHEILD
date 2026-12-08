@@ -12,9 +12,30 @@ class FieldDB extends Dexie{
 export const db=new FieldDB();
 export const readMeta=async(key:string)=>(await db.meta.get(key))?.value;
 export const putMeta=(key:string,value:any)=>db.meta.put({key,value});
-export async function cacheUser(u:User){const {csrf_token,...safe}=u;await putMeta('actor',{...safe,offline_until:Date.now()+24*3600000});return safe}
+const ACTOR_META_PREFIXES=['config:','working:','last-sync:','retired-op:','taskwork:','sync-pause:'];
+export async function clearActorStorage(keepOwnerId?:string){
+ await db.transaction('rw',db.drafts,db.tasks,db.meta,async()=>{
+  if(!keepOwnerId){
+   await db.drafts.clear();
+   await db.tasks.clear();
+   await db.meta.delete('actor');
+   await db.meta.filter(entry=>ACTOR_META_PREFIXES.some(p=>entry.key.startsWith(p))).delete();
+   return;
+  }
+  await db.drafts.where('owner').notEqual(keepOwnerId).delete();
+  await db.tasks.where('owner').notEqual(keepOwnerId).delete();
+  const actor=await db.meta.get('actor');
+  if(actor?.value?.id&&actor.value.id!==keepOwnerId)await db.meta.delete('actor');
+  await db.meta.filter(entry=>ACTOR_META_PREFIXES.some(p=>entry.key.startsWith(p))&&!entry.key.includes(':'+keepOwnerId)).delete();
+ });
+}
+export async function cacheUser(u:User){
+ if((await db.outbox.count())===0)await clearActorStorage(u.id);
+ const {csrf_token,...safe}=u;await putMeta('actor',{...safe,offline_until:Date.now()+24*3600000});return safe;
+}
 export async function cachedUser():Promise<User|null>{const u=await readMeta('actor');return u&&u.offline_until>Date.now()?u:null}
 export async function prepare(u:User){
+ if((await db.outbox.count())===0)await clearActorStorage(u.id);
  const site=sitesFor(u,'field.sync')[0]?.site_id;if(!site)return;
  await ensureOfflineShell();
  const config=(await api('/bootstrap?site_id='+site)).data;

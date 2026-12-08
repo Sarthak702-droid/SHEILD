@@ -121,6 +121,39 @@ const taskStatusLabel = (kind: string, status: string) =>
 const time = (v: string) =>
   v ? new Date(v).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'}) : 'Not available';
 
+const ACTOR_META_PREFIXES = ['config:', 'working:', 'last-sync:', 'retired-op:', 'taskwork:', 'sync-pause:'];
+
+const metaKeyOf = (entry: any) => String(entry?.key ?? entry?.id ?? '');
+
+async function purgeOfflineStorage(keepOwnerId?: string) {
+  await db.transaction('rw', db.drafts, db.tasks, db.meta, async () => {
+    if (!keepOwnerId) {
+      await db.drafts.clear();
+      await db.tasks.clear();
+      await db.meta.delete('actor');
+      await db.meta
+        .filter((entry: any) => ACTOR_META_PREFIXES.some((prefix) => metaKeyOf(entry).startsWith(prefix)))
+        .delete();
+      return;
+    }
+    await db.drafts.where('owner').notEqual(keepOwnerId).delete();
+    await db.tasks.where('owner').notEqual(keepOwnerId).delete();
+    const cachedActor = await db.meta.get('actor');
+    if (cachedActor && (cachedActor as any)?.value?.id && (cachedActor as any).value.id !== keepOwnerId) {
+      await db.meta.delete('actor');
+    }
+    await db.meta
+      .filter((entry: any) => {
+        const k = metaKeyOf(entry);
+        return (
+          ACTOR_META_PREFIXES.some((prefix) => k.startsWith(prefix)) &&
+          !k.includes(':' + keepOwnerId)
+        );
+      })
+      .delete();
+  });
+}
+
 function usePath() {
   const [p, set] = useState(location.pathname);
   const current = useRef(location.pathname);
@@ -316,6 +349,9 @@ function App() {
             error: true,
           });
         } else {
+          if ((await db.outbox.count()) === 0) {
+            await purgeOfflineStorage(u.id);
+          }
           authGen.current += 1;
           setUser(u);
           await cacheUser(u);
@@ -404,6 +440,9 @@ useEffect(() => {
       await post('/session/logout', {});
       throw new Error('This device has unsent evidence. Sign in as its original author before switching accounts.');
     }
+    if ((await db.outbox.count()) === 0) {
+      await purgeOfflineStorage(u.id);
+    }
     authGen.current += 1;
     activeUserRef.current = u;
     await cacheUser(u);
@@ -447,7 +486,7 @@ useEffect(() => {
       }
       authGen.current += 1;
       activeUserRef.current = null;
-      await db.meta.delete('actor');
+      await purgeOfflineStorage();
       commitLeavingPage();
       setUser(null);
       setSyncNotice('');
