@@ -1,5 +1,5 @@
 """Bounded private-media jobs. Lease ownership fences both authoritative rows and object pointers."""
-import hashlib,os,time,uuid,warnings
+import hashlib,json,os,struct,time,uuid,warnings,zlib
 from io import BytesIO
 from pathlib import Path
 from PIL import Image,ImageOps,UnidentifiedImageError
@@ -52,21 +52,28 @@ def process(job):
                     im.verify()
                 with Image.open(BytesIO(data)) as im:
                     im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((1600,1600))
-            except (OSError,SyntaxError,EOFError) as exc:raise ValueError('Photo decoding failed.') from exc
-            output=str(job['id'])+'-'+str(job['lease_token'])+'.jpg'
-            rendered=BytesIO();im.save(rendered,'JPEG',quality=82)
+                output=str(job['id'])+'-'+str(job['lease_token'])+'.jpg'
+                rendered=BytesIO();im.save(rendered,'JPEG',quality=82)
+            except (OSError,SyntaxError,EOFError,zlib.error,struct.error,RuntimeError) as exc:raise ValueError('Photo decoding failed.') from exc
             OBJECTS.write(output,rendered.getvalue(),'image/jpeg')
         # Keep attempt bytes after any publication attempt: a lost COMMIT reply
         # can still mean the pointer is committed. Later orphan collection is safe.
         publication_attempted=True
         publish(job,True,output,sha)
-    except (ValueError,UnidentifiedImageError,Image.DecompressionBombError,Image.DecompressionBombWarning) as exc:
-        if output and not publication_attempted:OBJECTS.delete(output)
+        return True
+    except (ValueError,UnidentifiedImageError,Image.DecompressionBombError,Image.DecompressionBombWarning):
+        if output and not publication_attempted:
+            try:OBJECTS.delete(output)
+            except OSError:pass
         publish(job,False,error='Photo could not be validated. Replace it with a valid JPEG or PNG.')
-    except Exception:
-        if output and not publication_attempted:OBJECTS.delete(output)
+        return False
+    except Exception as exc:
+        if output and not publication_attempted:
+            try:OBJECTS.delete(output)
+            except OSError:pass
         retry(job)
-        raise
+        print(json.dumps({'event':'worker_job_retry','job_id':str(job['id']),'tenant_id':str(job['tenant_id']),'attempt':job.get('attempts'),'error_type':type(exc).__name__}),flush=True)
+        return False
 
 def repair(tenant):
     with transaction(tenant) as c:
@@ -113,7 +120,11 @@ def once():
     tenants=tenant_ids()
     for t in tenants:
         j=claim(t)
-        if j:process(j);did=True
+        if j:
+            did=True
+            try:process(j)
+            except Exception as exc:
+                print(json.dumps({'event':'worker_once_error','job_id':str(j['id']),'tenant_id':str(t),'error_type':type(exc).__name__}),flush=True)
     return did
 if __name__=='__main__':
     ticks=0
