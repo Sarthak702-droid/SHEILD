@@ -1,15 +1,7 @@
-import {test, expect, type Page} from '@playwright/test';
-import fs from 'node:fs';
+import {test, expect} from '@playwright/test';
 import path from 'node:path';
-const root = path.resolve(import.meta.dirname, '../..');
-const credentials = JSON.parse(fs.readFileSync(path.join(root, '.runtime/demo-accounts.json'), 'utf8'));
-async function login(page: Page, name: string) {
-  await page.goto('/login');
-  await page.getByLabel('Identifier', {exact: true}).fill(name + '@shield.demo');
-  await page.getByLabel('Password', {exact: true}).fill(credentials.password);
-  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-  await expect(page).not.toHaveURL(/\/login$/);
-}
+import {getDemoAccounts, loginDemoUser as login, root} from './fixtures';
+test.beforeAll(() => { getDemoAccounts(); });
 
 test('admin workspace manages an explicit grant and revocation with an audited reason', async ({page, browser}) => {
   await login(page, 'admin');
