@@ -392,13 +392,12 @@ function App() {
       removeEventListener('online', reconnect);
     };
   }, [user]);
-
-  useEffect(() => {
-    if (loading || (path==='/' && publicLanding===null)) return;
+useEffect(() => {
+    if (loading || (!user && path==='/' && publicLanding===null)) return;
     if (path === '/' || path === '/app' || path === '/dashboard') {
       go(user ? defaultRoute(user) : path==='/'&&publicLanding ? '/about' : '/login');
     }
-  }, [path, user, loading,publicLanding]);
+  }, [path, user, loading, publicLanding]);
 
   const signIn = async (u: User) => {
     if (await db.outbox.filter((op) => op.owner !== u.id).count()) {

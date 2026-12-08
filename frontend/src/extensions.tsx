@@ -17,14 +17,39 @@ export function Exports({user}:{user:User}){
   const op=useRef<{body:string;key:string}|null>(null);
   const siteRef=useRef(activeSite);siteRef.current=activeSite;
   const mountedRef=useRef(true);
-  const detailAbortRef=useRef<AbortController|null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const printAbortRef = useRef<AbortController | null>(null);
+  const printRafIdsRef = useRef<number[]>([]);
   const opSeqRef=useRef(0);
 
-  useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;detailAbortRef.current?.abort()}},[]);
+  function cancelPendingPrint(){
+    for(const id of printRafIdsRef.current)cancelAnimationFrame(id);
+    printRafIdsRef.current=[];
+    document.body.classList.remove('is-printing-summary');
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const onAfterPrint = () => {
+      document.body.classList.remove('is-printing-summary');
+    };
+    window.addEventListener('afterprint', onAfterPrint);
+
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('afterprint', onAfterPrint);
+      detailAbortRef.current?.abort();
+      printAbortRef.current?.abort();
+      cancelPendingPrint();
+    };
+  }, []);
 
   useEffect(()=>{if(site!==activeSite)setSite(activeSite)},[site,activeSite]);
 
   useEffect(()=>{
+    printAbortRef.current?.abort();
+    printAbortRef.current = null;
+    cancelPendingPrint();
     detailAbortRef.current?.abort();
     detailAbortRef.current=null;
     op.current=null;
@@ -100,35 +125,81 @@ export function Exports({user}:{user:User}){
     }
   }
 
-  async function printSummary(){
-    if(!snapshot||!activeSite)return;
-    const targetSite=activeSite;
-    const snapshotId=snapshot.id;
-    const controller=startDetailRequest();
+  async function printSummary() {
+    if (!snapshot || !activeSite || busy) return;
+
+    const targetSite = activeSite;
+    const snapshotId = snapshot.id;
+
+    printAbortRef.current?.abort();
+    cancelPendingPrint();
+
+    const controller = new AbortController();
+    printAbortRef.current = controller;
+
     setError('');
-    try{
-      const fresh=(await api('/exports/'+snapshotId,{signal:controller.signal})).data;
-      if(controller.signal.aborted||siteRef.current!==targetSite||!mountedRef.current)return;
+
+    try {
+      const fresh = (
+        await api('/exports/' + snapshotId, {
+          signal: controller.signal
+        })
+      ).data;
+
+      if (
+        controller.signal.aborted ||
+        siteRef.current !== targetSite ||
+        !mountedRef.current ||
+        fresh.id !== snapshotId
+      ) return;
+
       setSnapshot(fresh);
-      requestAnimationFrame(()=>requestAnimationFrame(()=>window.print()));
-    }catch(err){
-      if(!controller.signal.aborted&&siteRef.current===targetSite&&mountedRef.current){
+
+      const raf1 = requestAnimationFrame(() => {
+        const raf2 = requestAnimationFrame(() => {
+          printRafIdsRef.current = [];
+          if (
+            !controller.signal.aborted &&
+            mountedRef.current &&
+            siteRef.current === targetSite
+          ) {
+            document.body.classList.add('is-printing-summary');
+            try {
+              window.print();
+            } finally {
+              document.body.classList.remove('is-printing-summary');
+            }
+          }
+        });
+        printRafIdsRef.current = [raf2];
+      });
+      printRafIdsRef.current = [raf1];
+    } catch (err) {
+      if (
+        !controller.signal.aborted &&
+        siteRef.current === targetSite &&
+        mountedRef.current
+      ) {
         setSnapshot(null);
         setError((err as Error).message);
       }
     }
   }
 
-  return <><h1>Private evidence exports</h1><p>Separate site grant required. Your snapshots expire after 15 minutes; each download checks your current access. Reporter identity fields are excluded. Files already downloaded follow your organization's device policy.</p><ErrorNotice error={error}/><form className="panel access-form" onSubmit={create}><label>Export site<select value={activeSite} onChange={e=>setSite(e.target.value)}>{sites.map(s=><option key={s.site_id} value={s.site_id}>{s.site_name}</option>)}</select></label><label>Received from<input type="date" required value={from} onChange={e=>setFrom(e.target.value)}/></label><label>Received to<input type="date" required value={to} onChange={e=>setTo(e.target.value)}/></label><label>Case state<select value={state} onChange={e=>setState(e.target.value)}><option value="">All permitted states</option>{['received','under_review','assigned','inspected','mitigation_pending','closure_review','closed','unsupported'].map(s=><option key={s}>{s}</option>)}</select></label><button className="button" disabled={busy||!activeSite||!navigator.onLine}>Generate private export</button></form><h2>My export history</h2>{items.length===0&&<p>No exports at this site.</p>}{items.map(x=><article className="panel" key={x.id}><p>{x.created_at} · {x.state} · expires {x.expires_at}</p><button className="button secondary" disabled={busy||x.state!=='ready'} onClick={()=>void download(x.id)}>Download CSV {x.id.slice(0,8)}</button></article>)}{snapshot&&<section className="export-summary panel"><h2>Evidence summary</h2><p>Snapshot {snapshot.id} · generated {snapshot.created_at}</p><p>{snapshot.limitations}</p><button className="button no-print" onClick={()=>void printSummary()}>Print case summary</button>{snapshot.cases.length===0&&<p>No matching cases.</p>}{snapshot.cases.map((c:any)=><article key={c.case_id}><h3>Case {c.case_id}</h3><p>{c.status} · {c.category} · {c.landmark_text}</p><p>Observed {c.observed_at}; received {c.received_at}</p><p>{c.description}</p><p>Outcome: {c.disposition||'Not recorded'}</p><h4>Timeline</h4><ol>{c.timeline.map((x:any)=><li key={x.version}>{x.occurred_at} · {x.event_type} · revision {x.version}</li>)}</ol><h4>Recorded field work</h4>{c.results.map((r:any,i:number)=><p key={i}>{r.kind} · {r.finding||r.action_type} · {r.visited_at||r.occurred_at||r.created_at} · {r.note}</p>)}</article>)}</section>}</>;
+  return <><h1>Private evidence exports</h1><p>Separate site grant required. Your snapshots expire after 15 minutes; each download checks your current access. Reporter identity fields are excluded. Files already downloaded follow your organization's device policy.</p><ErrorNotice error={error}/><form className="panel access-form" onSubmit={create}><label>Export site<select value={activeSite} onChange={e=>setSite(e.target.value)}>{sites.map(s=><option key={s.site_id} value={s.site_id}>{s.site_name}</option>)}</select></label><label>Received from<input type="date" required value={from} onChange={e=>setFrom(e.target.value)}/></label><label>Received to<input type="date" required value={to} onChange={e=>setTo(e.target.value)}/></label><label>Case state<select value={state} onChange={e=>setState(e.target.value)}><option value="">All permitted states</option>{['received','under_review','assigned','inspected','mitigation_pending','closure_review','closed','unsupported'].map(s=><option key={s}>{s}</option>)}</select></label><button className="button" disabled={busy||!activeSite||!navigator.onLine}>Generate private export</button></form><h2>My export history</h2>{items.length===0&&<p>No exports at this site.</p>}{items.map(x=><article className="panel" key={x.id}><p>{x.created_at} · {x.state} · expires {x.expires_at}</p><button className="button secondary" disabled={busy||x.state!=='ready'} onClick={()=>void download(x.id)}>Download CSV {x.id.slice(0,8)}</button></article>)}{snapshot&&<section className="export-summary panel"><h2>Evidence summary</h2><p>Snapshot {snapshot.id} · generated {snapshot.created_at}</p><p>{snapshot.limitations}</p><button className="button no-print" disabled={busy} onClick={()=>void printSummary()}>Print case summary</button>{snapshot.cases.length===0&&<p>No matching cases.</p>}{snapshot.cases.map((c:any)=><article key={c.case_id}><h3>Case {c.case_id}</h3><p>{c.status} · {c.category} · {c.landmark_text}</p><p>Observed {c.observed_at}; received {c.received_at}</p><p>{c.description}</p><p>Outcome: {c.disposition||'Not recorded'}</p><h4>Timeline</h4><ol>{c.timeline.map((x:any)=><li key={x.version}>{x.occurred_at} · {x.event_type} · revision {x.version}</li>)}</ol><h4>Recorded field work</h4>{c.results.map((r:any,i:number)=><p key={i}>{r.kind} · {r.finding||r.action_type} · {r.visited_at||r.occurred_at||r.created_at} · {r.note}</p>)}</article>)}</section>}</>;
 }
+
 export function ObservationMap({user}:{user:User}){
-  const sites=sitesFor(user,'case.review').filter(s=>s.features?.observation_map),[site,setSite]=useState(sites[0]?.site_id||''),[from,setFrom]=useState(today()),[to,setTo]=useState(today()),[data,setData]=useState<any>(null),[error,setError]=useState(''),[tick,setTick]=useState(0);
+  const sites=sitesFor(user,'case.review').filter(s=>s.features?.observation_map),[site,setSite]=useState(sites[0]?.site_id||''),[from,setFrom]=useState(today()),[to,setTo]=useState(today()),[mapState,setMapState]=useState<{key:string;data:any}>({key:'',data:null}),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const activeSite=sites.some(s=>s.site_id===site)?site:(sites[0]?.site_id??'');
+  const filterKey=`${activeSite}|${from}|${to}|${tick}`;
   useEffect(()=>{if(site!==activeSite)setSite(activeSite)},[site,activeSite]);
-  useEffect(()=>{setData(null);setError('');if(!activeSite)return;const controller=new AbortController();void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setData(r.data)}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
-  const points=data?.points||[],xs=points.map((p:any)=>Number(p.longitude)),ys=points.map((p:any)=>Number(p.latitude)),minX=Math.min(...xs),minY=Math.min(...ys),dx=Math.max(.02,Math.max(...xs)-minX),dy=Math.max(.02,Math.max(...ys)-minY);
-  return <><h1>Observation map</h1><p>Reported observations; not a measured pollution surface</p><div className="panel access-form"><label>Map site<select value={activeSite} onChange={e=>setSite(e.target.value)}>{sites.map(s=><option value={s.site_id} key={s.site_id}>{s.site_name}</option>)}</select></label><label>Map received from<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>Map received to<input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label><button className="button secondary" disabled={!activeSite} onClick={()=>setTick(x=>x+1)}>Refresh map</button></div><ErrorNotice error={error}/>{data&&<><p>Last refreshed {data.as_of}. {data.location_notice}</p>{!points.length?<p>No reports in this view.</p>:<><svg className="observation-map" viewBox="0 0 640 360" role="img" aria-label="Approximate longitude and latitude observation map"><rect x="1" y="1" width="638" height="358" fill="#F4F7F8" stroke="#52616B"/><text x="20" y="22">North ↑ · approximate geographic view</text>{points.map((p:any,i:number)=><a href={'/console/cases/'+p.id} key={p.id}><circle cx={40+(Number(p.longitude)-minX)/dx*540} cy={310-(Number(p.latitude)-minY)/dy*260} r="12" fill="#006B64"/><text x={40+(Number(p.longitude)-minX)/dx*540} y={310-(Number(p.latitude)-minY)/dy*260} textAnchor="middle" fill="white" fontSize="12">{i+1}</text><title>Observation {i+1}; uncertainty at least {p.uncertainty_m} meters</title></a>)}</svg><ol>{points.map((p:any)=><li key={p.id}><a href={'/console/cases/'+p.id}>{p.landmark_text||'Reported location'} · {p.status}</a> · {p.observed_at} · rounded {p.latitude}, {p.longitude} · uncertainty ≥ {p.uncertainty_m}m</li>)}</ol></>}</>}</>;
+  useEffect(()=>{setMapState({key:'',data:null});setError('');if(!activeSite)return;const controller=new AbortController();const reqKey=`${activeSite}|${from}|${to}|${tick}`;void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setMapState({key:reqKey,data:r.data})}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
+  const activeData=mapState.key===filterKey?mapState.data:null;
+  const points=activeData?.points||[],xs=points.map((p:any)=>Number(p.longitude)),ys=points.map((p:any)=>Number(p.latitude)),minX=Math.min(...xs),minY=Math.min(...ys),dx=Math.max(.02,Math.max(...xs)-minX),dy=Math.max(.02,Math.max(...ys)-minY);
+  return <><h1>Observation map</h1><p>Reported observations; not a measured pollution surface</p><div className="panel access-form"><label>Map site<select value={activeSite} onChange={e=>setSite(e.target.value)}>{sites.map(s=><option value={s.site_id} key={s.site_id}>{s.site_name}</option>)}</select></label><label>Map received from<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>Map received to<input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label><button className="button secondary" disabled={!activeSite} onClick={()=>setTick(x=>x+1)}>Refresh map</button></div><ErrorNotice error={error}/>{activeData&&<><p>Last refreshed {activeData.as_of}. {activeData.location_notice}</p>{!points.length?<p>No reports in this view.</p>:<><svg className="observation-map" viewBox="0 0 640 360" role="img" aria-label="Approximate longitude and latitude observation map"><rect x="1" y="1" width="638" height="358" fill="#F4F7F8" stroke="#52616B"/><text x="20" y="22">North ↑ · approximate geographic view</text>{points.map((p:any,i:number)=><a href={'/console/cases/'+p.id} key={p.id}><circle cx={40+(Number(p.longitude)-minX)/dx*540} cy={310-(Number(p.latitude)-minY)/dy*260} r="12" fill="#006B64"/><text x={40+(Number(p.longitude)-minX)/dx*540} y={310-(Number(p.latitude)-minY)/dy*260} textAnchor="middle" fill="white" fontSize="12">{i+1}</text><title>Observation {i+1}; uncertainty at least {p.uncertainty_m} meters</title></a>)}</svg><ol>{points.map((p:any)=><li key={p.id}><a href={'/console/cases/'+p.id}>{p.landmark_text||'Reported location'} · {p.status}</a> · {p.observed_at} · rounded {p.latitude}, {p.longitude} · uncertainty ≥ {p.uncertainty_m}m</li>)}</ol></>}</>}</>;
 }
+
 export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:any;onChanged:()=>void}){
   const features=user.memberships.find(m=>m.site_id===caseData.site_id&&m.features)?.features||{};
   const [priority,setPriority]=useState<any>(null);
@@ -137,6 +208,9 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [priorityReason,setPriorityReason]=useState('');
+  const [priorityConflict, setPriorityConflict] = useState(false);
+  const [priorityDirty, setPriorityDirty] = useState(false);
+  const [loadedVersion, setLoadedVersion] = useState<number | null>(null);
   const [linkReason,setLinkReason]=useState('');
   const [distance,setDistance]=useState('');
   const [source,setSource]=useState('');
@@ -147,6 +221,8 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   const caseIdRef=useRef(caseData.id);caseIdRef.current=caseData.id;
   const mountedRef=useRef(true);
   const opSeqRef=useRef(0);
+  const priorityDirtyRef = useRef(false);
+  priorityDirtyRef.current = priorityDirty;
 
   useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false}},[]);
 
@@ -158,11 +234,33 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
     setOverride(inputs?.override_band??'');
   }
 
+  function markPriorityDirty(){
+    priorityDirtyRef.current = true;
+    setPriorityDirty(true);
+  }
+
+  function acceptLatestPriority(){
+    syncPriorityInputs(priority?.history?.[0]?.inputs);
+    priorityDirtyRef.current = false;
+    setPriorityDirty(false);
+    setPriorityConflict(false);
+    setLoadedVersion(caseData.version);
+  }
+
+  function keepDirtyPriorityEdits(){
+    setPriorityConflict(false);
+    setLoadedVersion(caseData.version);
+  }
+
   useEffect(()=>{
     op.current=null;
     opSeqRef.current+=1;
     setBusy(false);
     setPriority(null);
+    priorityDirtyRef.current = false;
+    setPriorityDirty(false);
+    setPriorityConflict(false);
+    setLoadedVersion(null);
     setRelated(null);
     setVisual(null);
     setError('');
@@ -174,15 +272,22 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   useEffect(()=>{
     const controller=new AbortController();
     const targetCaseId=caseData.id;
+    const targetVersion=caseData.version;
     async function load(){
       const tasks:Promise<void>[]=[];
       if(features.priority_rules){
         tasks.push((async()=>{
           try{
             const r=await api('/cases/'+targetCaseId+'/priority',{signal:controller.signal});
-            if(!controller.signal.aborted&&caseIdRef.current===targetCaseId&&mountedRef.current){
+            if (!controller.signal.aborted && caseIdRef.current === targetCaseId && mountedRef.current) {
               setPriority(r.data);
-              syncPriorityInputs(r.data?.history?.[0]?.inputs);
+              if (priorityDirtyRef.current) {
+                setPriorityConflict(true);
+              } else {
+                syncPriorityInputs(r.data?.history?.[0]?.inputs);
+                setPriorityConflict(false);
+                setLoadedVersion(targetVersion);
+              }
             }
           }catch(e){
             if(!controller.signal.aborted&&caseIdRef.current===targetCaseId&&mountedRef.current){
@@ -217,17 +322,26 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
     return()=>controller.abort();
   },[caseData.id,caseData.version,features.priority_rules,features.related_observations,features.visual_cue_ai]);
 
-  async function mutate(path:string,body:any){
+  async function mutate(path:string,body:any,expectedVersion=caseData.version){
     const targetCaseId=caseData.id;
     const opSeq=++opSeqRef.current;
     setBusy(true);setError('');
-    const payload={...body,expected_version:caseData.version};
+    const payload={...body,expected_version:expectedVersion};
     const serialized=`${targetCaseId}:${path}:${JSON.stringify(payload)}`;
     if(op.current?.body!==serialized)op.current={body:serialized,key:crypto.randomUUID()};
     try{
       await post('/cases/'+targetCaseId+'/'+path,payload,op.current.key);
       if(caseIdRef.current!==targetCaseId||!mountedRef.current)return;
-      op.current=null;if(path==='priority')setPriorityReason('');else if(path==='related')setLinkReason('');onChanged();
+      op.current=null;
+      if(path==='priority'){
+        setPriorityReason('');
+        priorityDirtyRef.current=false;
+        setPriorityDirty(false);
+        setPriorityConflict(false);
+      }else if(path==='related'){
+        setLinkReason('');
+      }
+      onChanged();
     }catch(e){
       if(caseIdRef.current===targetCaseId&&mountedRef.current)setError((e as Error).message);
     }finally{
@@ -236,5 +350,6 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   }
 
   if(!Object.values(features).some(Boolean))return null;
-  return <section className="panel"><h2>Optional review context</h2><ErrorNotice error={error}/>{features.priority_rules&&<><h3>Inspection priority</h3>{priority&&<><p>{priority.override_band?'Reviewer override: '+priority.override_band:priority.band} · {priority.score??`${priority.lower}–${priority.upper}`} · {priority.rule_version} · calculated {priority.as_of}</p><p>{priority.limitations}</p><dl>{Object.entries(priority.components).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v===null?'Unknown':String(v)}</dd></div>)}</dl><details><summary>Review priority context and override</summary><form className="access-form" onSubmit={e=>{e.preventDefault();void mutate('priority',{verified_distance_m:distance!==''?Number(distance):null,sensitive_place_source:source,corroboration:corroboration!==''?Number(corroboration):null,corroboration_source:corroborationSource,override_band:override||null,reason:priorityReason})}}><label>Verified sensitive-place distance in meters<input type="number" min="0" max="1000000" value={distance} onChange={e=>setDistance(e.target.value)}/></label><label>Sensitive-place source and verification<input value={source} maxLength={500} onChange={e=>setSource(e.target.value)} required={distance!==''}/></label><label>Corroboration<select value={corroboration} onChange={e=>setCorroboration(e.target.value)}><option value="">Unknown</option><option value="0">Reviewed: none</option><option value="0.5">Independent corroboration</option><option value="1">Field observation</option></select></label><label>Corroboration source<input value={corroborationSource} maxLength={500} required={corroboration!==''} onChange={e=>setCorroborationSource(e.target.value)}/></label><label>Priority override<select value={override} onChange={e=>setOverride(e.target.value)}><option value="">Use calculated band</option><option value="inspect_first">Inspect first</option><option value="routine">Routine</option><option value="lower">Lower</option></select></label><label>Priority reason<textarea value={priorityReason} required onChange={e=>setPriorityReason(e.target.value)}/></label><button className="button" disabled={busy||!navigator.onLine}>Record priority review</button></form><h4>Context history</h4>{priority.history.map((h:any)=><p key={h.id}>{h.created_at} · {h.reason} · {JSON.stringify(h.inputs)}</p>)}</details></>}</>}{features.related_observations&&<><h3>Related observations</h3>{related&&<><p>{related.limitations}</p><label>Link reason<input value={linkReason} maxLength={2000} onChange={e=>setLinkReason(e.target.value)}/></label>{!related.candidates.length&&<p>No direct located candidates in this window.</p>}{related.candidates.map((x:any)=><article key={x.id}><a href={'/console/cases/'+x.id}>{x.landmark_text||x.id.slice(0,8)}</a><p>{x.distance_m}m{x.accuracy_m!=null?` · ±${Math.round(x.accuracy_m)}m`:''} · {x.observed_at} · {x.byte_reuse?'Exact byte reuse; independence not established':'No matched byte hash'}</p><button className="button secondary" disabled={busy||!linkReason.trim()||!navigator.onLine||related.links.some((l:any)=>l.related_case_id===x.id||l.case_id===x.id)} onClick={()=>void mutate('related',{related_case_id:x.id,reason:linkReason})}>Link observation {x.id.slice(0,8)}</button></article>)}<h4>Direct link history</h4>{related.links.map((l:any,i:number)=><p key={i}>{l.created_at} · {l.reason} · <a href={'/console/cases/'+(l.case_id===caseData.id?l.related_case_id:l.case_id)}>Open linked case</a></p>)}</>}</>}{features.visual_cue_ai&&<details><summary>Visual-cue assistance</summary><p>{visual?.state||'Loading'} · {visual?.reason}</p><p>{visual?.limitations}</p></details>}</section>;
+  const priorityVersionReady=loadedVersion!==null&&loadedVersion===caseData.version&&!priorityConflict;
+  return <section className="panel"><h2>Optional review context</h2><ErrorNotice error={error}/>{features.priority_rules&&<><h3>Inspection priority</h3>{priority&&<><p>{priority.override_band?'Reviewer override: '+priority.override_band:priority.band} · {priority.score??`${priority.lower}–${priority.upper}`} · {priority.rule_version} · calculated {priority.as_of}</p><p>{priority.limitations}</p><dl>{Object.entries(priority.components).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v===null?'Unknown':String(v)}</dd></div>)}</dl><details><summary>Review priority context and override</summary>{priorityConflict&&<div className="notice error" role="alert"><p>This case updated to revision {caseData.version} while you had unsaved priority edits.</p><button type="button" className="button secondary" onClick={acceptLatestPriority}>Load latest values</button> <button type="button" className="button secondary" onClick={keepDirtyPriorityEdits}>Keep my edits for revision {caseData.version}</button></div>}<form className="access-form" onSubmit={e=>{e.preventDefault();if(!priorityVersionReady||loadedVersion===null)return;void mutate('priority',{verified_distance_m:distance!==''?Number(distance):null,sensitive_place_source:source,corroboration:corroboration!==''?Number(corroboration):null,corroboration_source:corroborationSource,override_band:override||null,reason:priorityReason},loadedVersion)}}><label>Verified sensitive-place distance in meters<input type="number" min="0" max="1000000" value={distance} onChange={e=>{markPriorityDirty();setDistance(e.target.value)}}/></label><label>Sensitive-place source and verification<input value={source} maxLength={500} onChange={e=>{markPriorityDirty();setSource(e.target.value)}} required={distance!==''}/></label><label>Corroboration<select value={corroboration} onChange={e=>{markPriorityDirty();setCorroboration(e.target.value)}}><option value="">Unknown</option><option value="0">Reviewed: none</option><option value="0.5">Independent corroboration</option><option value="1">Field observation</option></select></label><label>Corroboration source<input value={corroborationSource} maxLength={500} required={corroboration!==''} onChange={e=>{markPriorityDirty();setCorroborationSource(e.target.value)}}/></label><label>Priority override<select value={override} onChange={e=>{markPriorityDirty();setOverride(e.target.value)}}><option value="">Use calculated band</option><option value="inspect_first">Inspect first</option><option value="routine">Routine</option><option value="lower">Lower</option></select></label><label>Priority reason<textarea value={priorityReason} required onChange={e=>{markPriorityDirty();setPriorityReason(e.target.value)}}/></label><button className="button" disabled={busy||!navigator.onLine||!priorityVersionReady}>Record priority review</button></form><h4>Context history</h4>{priority.history.map((h:any)=><p key={h.id}>{h.created_at} · {h.reason} · {JSON.stringify(h.inputs)}</p>)}</details></>}</>}{features.related_observations&&<><h3>Related observations</h3>{related&&<><p>{related.limitations}</p><label>Link reason<input value={linkReason} maxLength={2000} onChange={e=>setLinkReason(e.target.value)}/></label>{!related.candidates.length&&<p>No direct located candidates in this window.</p>}{related.candidates.map((x:any)=><article key={x.id}><a href={'/console/cases/'+x.id}>{x.landmark_text||x.id.slice(0,8)}</a><p>{x.distance_m}m{x.accuracy_m!=null?` · ±${Math.round(x.accuracy_m)}m`:''} · {x.observed_at} · {x.byte_reuse?'Exact byte reuse; independence not established':'No matched byte hash'}</p><button className="button secondary" disabled={busy||!linkReason.trim()||!navigator.onLine||related.links.some((l:any)=>l.related_case_id===x.id||l.case_id===x.id)} onClick={()=>void mutate('related',{related_case_id:x.id,reason:linkReason})}>Link observation {x.id.slice(0,8)}</button></article>)}<h4>Direct link history</h4>{related.links.map((l:any,i:number)=><p key={i}>{l.created_at} · {l.reason} · <a href={'/console/cases/'+(l.case_id===caseData.id?l.related_case_id:l.case_id)}>Open linked case</a></p>)}</>}</>}{features.visual_cue_ai&&<details><summary>Visual-cue assistance</summary><p>{visual?.state||'Loading'} · {visual?.reason}</p><p>{visual?.limitations}</p></details>}</section>;
 }
