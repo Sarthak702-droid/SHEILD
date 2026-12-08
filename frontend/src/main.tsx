@@ -60,6 +60,8 @@ import {
   offlineShellReady,
   pauseForSignIn,
   prepare,
+  preparedSiteIds,
+  draftWithConfig,
   putMeta,
   readActorEpoch,
   queueReport,
@@ -387,10 +389,18 @@ function App() {
       .catch(() => {
         if (active) setNotice({text: t('error.storage'), error: true});
       });
-    Promise.all([readMeta('config:' + user.id), offlineShellReady()])
-      .then(([config, shell]) => {
+    // "Prepared" means every field site has an unexpired cached configuration, not just the first.
+    const fieldSiteIds = preparedSiteIds(user);
+    Promise.all([
+      Promise.all(fieldSiteIds.map((siteId) => readMeta('config:' + user.id + ':' + siteId))),
+      offlineShellReady(),
+    ])
+      .then(([configs, shell]) => {
         if (!active) return;
-        const remaining = config ? new Date(config.expires_at).getTime() - Date.now() : 0;
+        const expiries = fieldSiteIds.map((siteId, i) =>
+          configs[i]?.site_id === siteId ? new Date(configs[i].expires_at).getTime() - Date.now() : 0,
+        );
+        const remaining = expiries.length ? Math.min(...expiries) : 0;
         setReady(shell && remaining > 0);
         if (shell && remaining > 0) expiry = setTimeout(() => setReady(false), Math.min(remaining, 2147483647));
       })
@@ -1093,15 +1103,38 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
         if (d && d.owner === user.id && d.state === 'draft') {
           currentDraft.current = d;
           setDraft(d);
-          const cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
-          if (!cancelled && cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
+          let cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && d.site_id) {
+            try {
+              cachedCfg = (await api('/bootstrap?site_id=' + d.site_id)).data;
+              await putMeta('config:' + user.id + ':' + d.site_id, cachedCfg);
+            } catch {}
+          }
+          if (cancelled) return;
+          if (cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
+          // Site configuration changed since this draft was started: refresh its category choices.
+          const latest = currentDraft.current?.id === d.id ? currentDraft.current : null;
+          const updated = latest && draftWithConfig(latest, cachedCfg);
+          if (updated) {
+            await saveDraft(updated);
+            if (cancelled) return;
+            currentDraft.current = updated;
+            setDraft(updated);
+          }
         } else {
-          const fresh=makeDraft(user);
-          let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
-          if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
-          if(cancelled)return;
-          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event';setSiteGeofence(cfg.geofence||null)}
-          currentDraft.current=fresh;setDraft(fresh);
+          const defaultSite = sitesFor(user, 'report.create')[0]?.site_id || '';
+          let cfg = (await readMeta('config:' + user.id + ':' + defaultSite)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && defaultSite) {
+            try {
+              cfg = (await api('/bootstrap?site_id=' + defaultSite)).data;
+              await putMeta('config:' + user.id + ':' + defaultSite, cfg);
+            } catch {}
+          }
+          if (cancelled) return;
+          const fresh = makeDraft(user, cfg);
+          if (cfg?.site_id === fresh.site_id) setSiteGeofence(cfg.geofence || null);
+          currentDraft.current = fresh;
+          setDraft(fresh);
         }
         setLoaded(true);
       } catch {
@@ -1257,6 +1290,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
             {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
           </select>
         </label>
+        {!draft.category_options && <Notice>Site categories have not been prepared offline for this site. Connect and prepare if your site uses custom categories.</Notice>}
         {!can(user, 'report.create', draft.site_id) && <Notice error>This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact your coordinator.</Notice>}
         {step === 1 ? (
           <>

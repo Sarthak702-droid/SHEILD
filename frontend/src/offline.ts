@@ -158,6 +158,18 @@ export async function cacheUser(u:User,sinceEpoch?:number):Promise<boolean>{
  });
 }
 export async function cachedUser():Promise<User|null>{const u=await readMeta('actor');return u&&u.offline_until>Date.now()?u:null}
+// Every site the actor can capture for or sync tasks from; each needs its own cached configuration.
+export function preparedSiteIds(u:User):string[]{
+ return [...new Set([...sitesFor(u,'field.sync'),...sitesFor(u,'report.create')].map(s=>s.site_id))];
+}
+// Refresh a still-editable draft's category choices when its site configuration changed.
+export function draftWithConfig(d:Draft,cfg:any):Draft|null{
+ if(!cfg||cfg.site_id!==d.site_id)return null;
+ const options=cfg.configuration?.categories,revision=cfg.config_revision||1;
+ if(!options?.length||(d.config_revision===revision&&d.category_options?.length))return null;
+ const category=options.some((c:any)=>c.code===d.category)?d.category:options[0].code;
+ return {...d,config_revision:revision,category_options:options,category};
+}
 export async function prepare(u:User){
  // Runs one at a time, so an older response can never overwrite a newer run's config or tasks.
  const run=prepareChain.catch(()=>{}).then(()=>prepareOnce(u));
@@ -176,16 +188,19 @@ async function prepareOnce(u:User){
   const actor=await readMeta('actor');
   return !actor||actor.id!==u.id;
  };
- const site=sitesFor(u,'field.sync')[0]?.site_id;if(!site)return;
+ const siteIds=preparedSiteIds(u);if(!siteIds.length)return;
  await ensureOfflineShell();
  if(await isStale())return;
- const config=(await api('/bootstrap?site_id='+site)).data;
+ const configs=await Promise.all(siteIds.map(async siteId=>(await api('/bootstrap?site_id='+siteId)).data));
  if(await isStale())return;
- await db.transaction('rw',db.meta,async()=>{
+ await db.transaction('rw',db.meta,db.drafts,async()=>{
   const actor=await db.meta.get('actor');
   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
-  await db.meta.put({key:'config:'+u.id,value:config});
-  await db.meta.put({key:'config:'+u.id+':'+site,value:config});
+  await db.meta.put({key:'config:'+u.id,value:configs[0]});
+  for(let i=0;i<siteIds.length;i++)await db.meta.put({key:'config:'+u.id+':'+siteIds[i],value:configs[i]});
+  const bySite=new Map(siteIds.map((siteId,i)=>[siteId,configs[i]]));
+  const drafts=await db.drafts.where('owner').equals(u.id).filter(d=>d.state==='draft').toArray();
+  for(const d of drafts){const updated=draftWithConfig(d,bySite.get(d.site_id));if(updated)await db.drafts.put(updated)}
  });
  if(can(u,'task.assigned')){
   const ts=(await api('/tasks?mine=true')).data;
@@ -213,7 +228,12 @@ async function ensureOfflineShell(){
  }
  throw new Error(t('error.shell'));
 }
-export function makeDraft(u:User):Draft{return {id:crypto.randomUUID(),owner:u.id,site_id:sitesFor(u,'report.create')[0]?.site_id||'',category:'dust_event',observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()}}
+export function makeDraft(u:User,cfg?:any):Draft{
+ const site_id=sitesFor(u,'report.create')[0]?.site_id||'';
+ const valid=cfg?.site_id===site_id?cfg:undefined;
+ const category_options=valid?.configuration?.categories;
+ return {id:crypto.randomUUID(),owner:u.id,site_id,category:category_options?.[0]?.code||'dust_event',...(valid?{config_revision:valid.config_revision||1,category_options}:{}),observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()};
+}
 export function toFiles(list:FileList|null):LocalFile[]{return Array.from(list||[]).map(f=>({id:crypto.randomUUID(),blob:f,name:f.name,mime:f.type,state:'local'}))}
 export async function saveDraft(draft:Draft){await db.transaction('rw',db.drafts,db.meta,async()=>{
  await assertActorWritable(draft.owner);
@@ -342,7 +362,6 @@ async function sendQueued(owner:string,manual:boolean){
    if(e.status===401){await pauseForSignIn(owner,e.message);throw e}
    const permanent=[403,409,413,415,422].includes(e.status);
    await db.outbox.update(op.id,{state:permanent?'blocked':'queued',last_status:e.status,attempts:op.attempts+1,next_at:Date.now()+Math.min(300000,2000*2**Math.min(op.attempts,8)+Math.random()*1000),error:(op.result?'Result recorded; review request pending. ':'')+e.message});emit();
-   if(e.status===403)break;
   }
  }
  await refreshOwn(u);
