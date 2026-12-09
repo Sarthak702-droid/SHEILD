@@ -8,6 +8,7 @@ from .db import transaction,one,rows
 from .security import actor,require_capability,fail,ident,safe,command,resource,lock_case,event
 from .models import Explain,Strict
 from .configuration import configuration
+from .geofencing import evaluate_report_geofence,list_sensitive_places,nearest_sensitive_for_report,site_geofence_summary
 router=APIRouter(prefix='/api/v1')
 FLAGS=('priority_rules','related_observations','observation_map','visual_cue_ai')
 LIMITATION='Synthetic demonstration; reported observations are not AQI measurements, proof of a violation or a safe-air declaration.'
@@ -95,16 +96,40 @@ def download_export(export_id:uuid.UUID,u=Depends(actor)):
     return {'data':safe({'id':export_id,'format':'csv','content':output.getvalue(),'cases':item['snapshot'],'limitations':LIMITATION,'created_at':item['created_at'],'expires_at':item['expires_at']})}
 
 @router.get('/public/config')
-def public_config():return {'data':{'public_landing':os.environ.get('SHIELD_PUBLIC_LANDING')=='1'}}
+def public_config():return {'data':{'public_landing':os.environ.get('SHIELD_PUBLIC_LANDING','1')!='0'}}
 
 @router.get('/sites/{site_id}/map')
 def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,u=Depends(actor)):
     if received_to<received_from or (received_to-received_from).days>31:fail(422,'Map date window must be at most 31 days.')
     with transaction(u['tenant_id']) as c:
         enabled(c,u,site_id,'observation_map')
-        points=rows(c,"SELECT c.id,c.status,r.observed_at,r.landmark_text,round(ST_X(r.location::geometry)::numeric,2) longitude,round(ST_Y(r.location::geometry)::numeric,2) latitude,GREATEST(COALESCE(r.accuracy_m,0),1600) AS uncertainty_m FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND r.location IS NOT NULL AND r.received_at >= %s::date AND r.received_at < %s::date+1 ORDER BY r.received_at,c.id LIMIT 501",(site_id,received_from,received_to))
+        points=rows(c,"""
+            SELECT c.id,c.status,r.observed_at,r.landmark_text,
+              round(ST_X(r.location::geometry)::numeric,2) longitude,
+              round(ST_Y(r.location::geometry)::numeric,2) latitude,
+              GREATEST(COALESCE(r.accuracy_m,0),1600) AS uncertainty_m,
+              CASE
+                WHEN s.boundary IS NULL THEN 'unconfigured'
+                WHEN ST_Covers(s.boundary, r.location) THEN 'inside_site'
+                WHEN ST_DWithin(s.boundary, r.location, s.buffer_m) THEN 'buffer_zone'
+                ELSE 'outside_site'
+              END AS geofence_status,
+              (SELECT round(ST_Distance(sp.location, ST_SetSRID(ST_MakePoint(round(ST_X(r.location::geometry)::numeric,2)::float, round(ST_Y(r.location::geometry)::numeric,2)::float), 4326)::geography)::numeric,1)::float
+               FROM sensitive_places sp WHERE sp.site_id=c.site_id AND ST_DWithin(sp.location, ST_SetSRID(ST_MakePoint(round(ST_X(r.location::geometry)::numeric,2)::float, round(ST_Y(r.location::geometry)::numeric,2)::float), 4326)::geography, 50000)
+               ORDER BY ST_Distance(sp.location, ST_SetSRID(ST_MakePoint(round(ST_X(r.location::geometry)::numeric,2)::float, round(ST_Y(r.location::geometry)::numeric,2)::float), 4326)::geography) ASC, sp.id ASC LIMIT 1) AS nearest_sensitive_m
+            FROM cases c
+            JOIN reports r ON r.id=c.primary_report_id
+            JOIN sites s ON s.id=c.site_id
+            WHERE c.site_id=%s AND r.location IS NOT NULL AND r.received_at >= %s::date AND r.received_at < %s::date+1
+            ORDER BY r.received_at,c.id LIMIT 501
+        """,(site_id,received_from,received_to))
         if len(points)>500:fail(422,'Narrow the map window to 500 located observations or fewer.')
-    return {'data':safe({'points':points,'as_of':datetime.now(timezone.utc),'legend':'Reported observations; not a measured pollution surface','location_notice':'Coordinates rounded to 0.01 degree; uncertainty at least 1.6 km. No resident home pins or external tiles.'})}
+        geofence=site_geofence_summary(c,site_id)
+        places=list_sensitive_places(c,site_id)
+        summary={k:0 for k in ('inside_site','buffer_zone','outside_site','unconfigured')}
+        for p in points:
+            summary[p['geofence_status']]=summary.get(p['geofence_status'],0)+1
+    return {'data':safe({'points':points,'boundary_geojson':geofence['boundary_geojson'],'buffer_m':geofence['buffer_m'],'boundary_source':geofence['boundary_source'],'sensitive_places':places,'geofence_summary':summary,'as_of':datetime.now(timezone.utc),'legend':'Reported observations; not a measured pollution surface','location_notice':'Coordinates rounded to 0.01 degree; uncertainty at least 1.6 km. No resident home pins. Base tiles loaded online from OpenStreetMap when available.'})}
 
 def candidates(c,case):
     return rows(c,"SELECT x.id,x.status,r.landmark_text,r.observed_at,r.accuracy_m,round(ST_Distance(r.location,s.location)) distance_m,EXISTS(SELECT 1 FROM media_assets a JOIN media_assets b ON b.sha256=a.sha256 AND b.sha256 IS NOT NULL WHERE a.report_id=s.id AND b.report_id=r.id) AS byte_reuse FROM cases x JOIN reports r ON r.id=x.primary_report_id JOIN reports s ON s.id=%s WHERE x.site_id=%s AND x.id<>%s AND r.location IS NOT NULL AND s.location IS NOT NULL AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 ORDER BY distance_m,x.id LIMIT 50",(case['primary_report_id'],case['site_id'],case['id']))
@@ -157,9 +182,21 @@ def priority_context(c,case,as_of):
     count=None
     if usable and feature_flags(c,case['site_id'])['related_observations']:
         count=one(c,"SELECT LEAST(count(DISTINCT r.reporter_id), count(DISTINCT COALESCE((SELECT min(m.sha256) FROM media_assets m WHERE m.report_id=r.id AND m.sha256 IS NOT NULL AND m.purpose='source'),r.reporter_id::text))) n FROM reports r JOIN reports s ON s.id=%s WHERE r.site_id=%s AND r.received_at<=%s AND r.location IS NOT NULL AND r.accuracy_m<=250 AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400",(report['id'],case['site_id'],as_of))['n']
+    suggested_sensitive=None
+    verified_sensitive=None
+    if report['location'] is not None:
+        pt=one(c,'SELECT ST_X(location::geometry) AS lon,ST_Y(location::geometry) AS lat FROM reports WHERE id=%s',(report['id'],))
+        suggested_sensitive=nearest_sensitive_for_report(c,case['site_id'],pt['lon'],pt['lat'])
+        verified_sensitive=(
+            suggested_sensitive
+            if suggested_sensitive and suggested_sensitive.get('verified')
+            else nearest_sensitive_for_report(c,case['site_id'],pt['lon'],pt['lat'],verified_only=True)
+        )
     distance=inputs.get('verified_distance_m')
+    if distance is None and verified_sensitive:
+        distance=verified_sensitive['distance_m']
     result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,None if distance is None or not usable else max(0,1-distance/500),count,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
-    return {**result,'override_band':inputs.get('override_band'),'history':history}
+    return {**result,'override_band':inputs.get('override_band'),'suggested_sensitive':suggested_sensitive,'history':history}
 
 @router.get('/cases/{case_id}/priority')
 def priority(case_id:uuid.UUID,u=Depends(actor)):
@@ -183,12 +220,14 @@ def visual_cues(case_id:uuid.UUID,u=Depends(actor)):
 
 @router.get('/sites/{site_id}/priority-queue')
 def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,as_of:datetime|None=None,u=Depends(actor)):
-    now=datetime.now(timezone.utc)
-    if as_of and (not as_of.tzinfo or as_of>now or as_of<now-timedelta(minutes=5)):fail(409,'Priority view expired. Refresh its first page.')
     provided_as_of=as_of is not None
-    as_of=as_of or now
+    if as_of and not as_of.tzinfo:fail(409,'Priority view expired. Refresh its first page.')
     with transaction(u['tenant_id']) as c:
         enabled(c,u,site_id,'priority_rules')
+        c.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))',('geofence:'+str(site_id),))
+        now=one(c,'SELECT clock_timestamp() AS now')['now']
+        if as_of and (as_of>now or as_of<now-timedelta(minutes=5)):fail(409,'Priority view expired. Refresh its first page.')
+        as_of=as_of or now
         if cursor:
             if not provided_as_of:fail(409,'Priority queue changed. Refresh its first page.')
             changed=one(c,
@@ -196,8 +235,10 @@ def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|Non
                 " OR EXISTS(SELECT 1 FROM case_links cl WHERE cl.site_id=%s AND cl.created_at>%s)"
                 " OR EXISTS(SELECT 1 FROM case_events ce JOIN cases ca ON ca.id=ce.case_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND ce.occurred_at>%s AND ce.event_type<>'report_received')"
                 " OR EXISTS(SELECT 1 FROM media_assets m JOIN cases ca ON ca.primary_report_id=m.report_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND m.created_at>%s)"
-                " OR EXISTS(SELECT 1 FROM site_config_publications WHERE site_id=%s AND published_at>%s) AS changed",
-                (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,site_id,as_of),
+                " OR EXISTS(SELECT 1 FROM site_config_publications WHERE site_id=%s AND published_at>%s)"
+                " OR EXISTS(SELECT 1 FROM sensitive_places sp WHERE sp.site_id=%s AND sp.created_at>%s)"
+                " OR EXISTS(SELECT 1 FROM audit_events ae WHERE ae.resource_id=%s AND ae.action IN ('site_sensitive_places_changed','sensitive_places_osm_imported','site_geofence_demo_seeded') AND ae.created_at>%s) AS changed",
+                (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,site_id,as_of,site_id,as_of,site_id,as_of),
             )['changed']
             if changed:fail(409,'Priority queue changed. Refresh its first page.')
         data=rows(c,"SELECT c.*,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::date IS NULL OR r.received_at::date>=%s) AND (%s::date IS NULL OR r.received_at::date<=%s) AND r.received_at<=%s ORDER BY r.received_at,c.id LIMIT 201",(site_id,status,status,received_from,received_from,received_to,received_to,as_of))

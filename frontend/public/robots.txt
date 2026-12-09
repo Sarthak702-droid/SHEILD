@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /app$
+Disallow: /app/
+Disallow: /console/
+Disallow: /account/
+Disallow: /auth/
+Sitemap: https://shield-field-evidence.vercel.app/sitemap.xml

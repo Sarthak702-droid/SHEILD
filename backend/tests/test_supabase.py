@@ -47,6 +47,7 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_geofencing.sql')).read_text().replace('shield_app',name+'_app'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -235,7 +236,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
     f=isolated_identity_db
     with psycopg.connect(f['url']) as connection:
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==29 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==30 and all(row[1] and row[2] for row in checks)
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         assert connection.execute('SELECT count(*) FROM shield.sites').fetchone()[0]==0
         connection.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(f['auth'])}),))
@@ -562,3 +563,34 @@ def test_enrolled_authenticator_requires_verified_aal2_for_writes(isolated_ident
     assert client.post('/api/v1/reports',json=body).status_code==403
     client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
     assert client.post('/api/v1/reports',json=body).status_code==201
+
+
+def test_transfer_skips_absent_geofencing_table_from_older_source(isolated_identity_db):
+    from scripts.supabase_transfer import transfer
+    f = isolated_identity_db
+    src = 'shield_src_pregeo_' + uuid.uuid4().hex[:12]
+    admin = os.environ['ADMIN_DATABASE_URL']
+    src_url = admin.rsplit('/', 1)[0] + '/' + src
+    with psycopg.connect(admin, autocommit=True) as conn:
+        conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(src)))
+    try:
+        with psycopg.connect(src_url) as conn:
+            for m in sorted((ROOT / 'migrations').glob('*.sql')):
+                if m.name.endswith('_geofencing.sql'):
+                    continue
+                conn.execute(m.read_text())
+            t, s, u = [uuid.uuid4() for _ in range(3)]
+            conn.execute("INSERT INTO tenants VALUES(%s,'PreGeo')", (t,))
+            conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')", (s, t))
+            conn.execute("INSERT INTO users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,'u@example.test','U','hash')", (u, t))
+        with psycopg.connect(f['url']) as conn:
+            conn.execute('TRUNCATE shield.tenants CASCADE')
+        class NoObjects:
+            def exists(self, k): return False
+        dry = transfer(src_url, f['url'], NoObjects(), apply=False)
+        assert dry['source_counts']['sensitive_places'] == 0
+        applied = transfer(src_url, f['url'], NoObjects(), apply=True)
+        assert applied['counts_verified']['users'] == 1
+    finally:
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(src)))

@@ -61,21 +61,20 @@ test('E12 local account security is honest and does not enroll a real factor',as
  await expect(page.getByRole('heading',{name:'Account security',exact:true})).toBeVisible();
  await expect(page.getByText(/Local synthetic demo accounts do not enroll/)).toBeVisible();
 });
-test('E16 default-off redirects to sign-in and opt-in explanation routes to implemented sign-in, help and privacy',async({page})=>{
+test('E16 public landing is served at / by default, and explicit opt-out routes to implemented sign-in',async({page})=>{
  await page.goto('/');
- await expect(page).toHaveURL('/login');
- await page.goto('/about');
- await expect(page.getByRole('heading',{name:'Sign in to SHIELD',exact:true})).toBeVisible();
- await expect(page.getByRole('heading',{name:'Who uses it',exact:true})).toHaveCount(0);
- await page.route('**/api/v1/public/config',r=>r.fulfill({json:{data:{public_landing:true}}}));
- await page.goto('/');
- await expect(page).toHaveURL('/about');
- await expect(page.getByRole('heading',{name:'Who uses it',exact:true})).toBeVisible();
- await page.locator('main').getByRole('link',{name:'Help',exact:true}).click();
+ await expect(page).toHaveURL('/');
+ await expect(page.getByRole('heading',{level:1})).toContainText('Prove what happened next.');
+ await page.locator('main').getByRole('link',{name:'Read the help guide',exact:true}).click();
  await expect(page).toHaveURL('/help');
  await page.goto('/about');
  await expect(page).toHaveURL('/about');
- await expect(page.getByRole('heading',{name:'Who uses it',exact:true})).toBeVisible();
- await page.getByRole('link',{name:'Sign in',exact:true}).click();
+ await page.getByRole('link',{name:'Sign in to your workspace',exact:true}).click();
+ await expect(page).toHaveURL('/login');
+ await expect(page.getByRole('heading',{name:'Sign in to SHIELD',exact:true})).toBeVisible();
+ await page.route('**/api/v1/public/config',r=>r.fulfill({json:{data:{public_landing:false}}}));
+ await page.goto('/');
+ await expect(page).toHaveURL('/login');
+ await page.goto('/about');
  await expect(page).toHaveURL('/login');
 });

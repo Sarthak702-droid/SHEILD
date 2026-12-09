@@ -38,7 +38,7 @@ async def security(request,call_next):
     if getattr(request.state,'supabase_token',None) and response.status_code<400 and request.url.path!='/api/v1/session/logout':
         response.set_cookie('shield_supabase_session',request.state.supabase_token,httponly=True,secure=not LOCAL,samesite='strict',max_age=max(0,request.state.supabase_expires-int(time.time())),path='/')
     if request.url.path not in ['/docs','/redoc']:
-        response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://a.tile.openstreetmap.org https://b.tile.openstreetmap.org https://c.tile.openstreetmap.org; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     print(json.dumps({'request_id':request.state.request_id,'method':request.method,'path':request.url.path,'status':response.status_code}),flush=True)
     return response
 @app.exception_handler(HTTPException)
@@ -49,7 +49,9 @@ async def invalid(request,exc):
     return JSONResponse({'type':'about:blank','title':'Check the entered fields','status':422,'detail':'Check required fields, permitted values and time/location.','field_errors':[{'field':'.'.join(map(str,e['loc'])),'message':e['msg']} for e in exc.errors()],'request_id':request.state.request_id},status_code=422,media_type='application/problem+json')
 from .permissions import capabilities
 from .extensions import router as extensions_router,feature_flags
+from .geofencing import router as geofencing_router,evaluate_report_geofence,nearest_sensitive_for_report,site_geofence_summary
 app.include_router(extensions_router)
+app.include_router(geofencing_router)
 @app.get('/api/v1/health/live')
 def live():return {'status':'alive'}
 @app.get('/api/v1/health/ready')
@@ -103,8 +105,8 @@ def logout(request:Request,response:Response,u=Depends(actor)):
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'field.sync')
-    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id)
-    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
+    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id);geo=site_geofence_summary(c,site_id)
+    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'geofence':geo,'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
 @app.post('/api/v1/devices',status_code=201)
 def device(request:Request,u=Depends(actor)):
     if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')
@@ -114,15 +116,27 @@ def device(request:Request,u=Depends(actor)):
 
 def report_view(c,u,r):
     case=one(c,'SELECT * FROM cases WHERE primary_report_id=%s',(r['id'],))
+    is_reviewer=permits(u,r['site_id'],'case.review')
+    nearest_sensitive=None
     if r['location'] is not None:
-        point=one(c,'SELECT ST_X(location::geometry) AS longitude,ST_Y(location::geometry) AS latitude FROM reports WHERE id=%s',(r['id'],));r={**r,'location':point}
+        point=one(c,'SELECT ST_X(location::geometry) AS longitude,ST_Y(location::geometry) AS latitude FROM reports WHERE id=%s',(r['id'],))
+        live_geo=evaluate_report_geofence(c,r['site_id'],point['longitude'],point['latitude'])
+        r={**r,'location':point,'geofence_status':live_geo['geofence_status'],'boundary_distance_m':live_geo['boundary_distance_m']}
+        if is_reviewer:
+            r={**r,'nearest_sensitive_id':live_geo['nearest_sensitive_id'],'nearest_sensitive_m':live_geo['nearest_sensitive_m']}
+            nearest_sensitive=nearest_sensitive_for_report(c,r['site_id'],point['longitude'],point['latitude'])
+    else:
+        r={**r,'geofence_status':'landmark_only'}
     media=rows(c,'SELECT id,purpose,state,rejection_reason,task_id FROM media_assets WHERE report_id=%s ORDER BY created_at',(r['id'],))
-    if not permits(u,r['site_id'],'case.review'):
+    if not is_reviewer:
         media=[m for m in media if m['purpose']=='source' or (m['task_id'] and assigned_task(u,resource(c,'tasks',m['task_id'])))]
     media=[{k:v for k,v in m.items() if k!='task_id'} for m in media]
     # Resident-readable history contains no actor identities, task instructions or staff notes.
     timeline=rows(c,'SELECT event_type,occurred_at,version FROM case_events WHERE case_id=%s ORDER BY version LIMIT 200',(case['id'],))
-    return {**{k:v for k,v in r.items() if k not in ['payload_hash','tenant_id','reporter_id']},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'ai_status':'disabled'}
+    hidden={'payload_hash','tenant_id','reporter_id'}
+    if not is_reviewer:
+        hidden.update({'nearest_sensitive_id','nearest_sensitive_m'})
+    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled'}
 @app.post('/api/v1/reports',status_code=201)
 def create(body:Report,request:Request,u=Depends(actor)):
     require_capability(u,body.site_id,'report.create')
@@ -140,10 +154,11 @@ def create(body:Report,request:Request,u=Depends(actor)):
                 d=resource(c,'devices',body.device_id)
                 if d['user_id']!=u['id'] or d['revoked_at']:fail(403,'Device not authorized.')
             rid,cid=ident(),ident();loc=body.location
-            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,body.config_revision or 1))
+            geo=evaluate_report_geofence(c,body.site_id,loc.longitude if loc else None,loc.latitude if loc else None)
+            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision,geofence_status,boundary_distance_m,nearest_sensitive_id,nearest_sensitive_m) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,body.config_revision or 1,geo['geofence_status'],geo['boundary_distance_m'],geo['nearest_sensitive_id'],geo['nearest_sensitive_m']))
             c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) VALUES(%s,%s,%s,%s)',(cid,u['tenant_id'],body.site_id,rid))
-            case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category})
-            return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered'}
+            case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category,'geofence_status':geo['geofence_status']})
+            return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered','geofence_status':geo['geofence_status'],'boundary_distance_m':geo['boundary_distance_m']}
         result=command(c,u,request,payload,perform)
     return envelope(result,request)
 @app.get('/api/v1/reports')
@@ -190,10 +205,11 @@ def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
         x=resource(c,'cases',case_id);require_capability(u,x['site_id'],'case.review');r=resource(c,'reports',x['primary_report_id'])
         x['report']=report_view(c,u,r);x['events']=rows(c,'SELECT event_type,payload,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(case_id,))
-        x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
+        x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id,visit_accuracy_m,visit_distance_m,ST_X(visit_location::geometry) AS visit_longitude,ST_Y(visit_location::geometry) AS visit_latitude FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
         x['assignees']=rows(c,"SELECT u.id,u.display_name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.site_id=%s AND m.active AND u.active AND m.role IN ('inspector','contractor')",(x['site_id'],))
         x['allowed_actions']=case_actions(u,x)
         x['configuration']=configuration(c,x['site_id'])
+        x['geofence']=site_geofence_summary(c,x['site_id'])
     return envelope(x,request)
 
 def case_command(id,body,request,u,run):
@@ -267,12 +283,16 @@ def result_command(task_id,body,request,u,kind):
             when=body.visited_at if kind=='inspection' else body.occurred_at
             if not when.tzinfo or when>datetime.now(timezone.utc)+timedelta(minutes=10):fail(422,'Check the result time and timezone.')
             if kind=='action' and body.action_type!=task['action_type']:fail(422,'Use the action type approved for this task.')
-            rid=ident();data=body.model_dump(mode='json');c.execute('INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload) VALUES(%s,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],ca['id'],task_id,u['id'],kind,Jsonb(data)))
+            rid=ident();data=body.model_dump(mode='json',exclude_none=True);vloc=body.location;visit_dist=None
+            if vloc is not None:
+                drow=one(c,'SELECT CASE WHEN location IS NULL THEN NULL ELSE round(ST_Distance(location,ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography)::numeric,1)::float END AS d FROM reports WHERE id=%s',(vloc.longitude,vloc.latitude,ca['primary_report_id']))
+                visit_dist=drow['d'] if drow else None
+            c.execute('INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload,visit_location,visit_accuracy_m,visit_distance_m) VALUES(%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s)',(rid,u['tenant_id'],ca['id'],task_id,u['id'],kind,Jsonb(data),vloc.longitude if vloc else None,vloc.longitude if vloc else None,vloc.latitude if vloc else None,vloc.accuracy_m if vloc else None,visit_dist))
             for mid in body.evidence_media_ids:c.execute('INSERT INTO evidence_links(tenant_id,result_id,media_id) VALUES(%s,%s,%s)',(u['tenant_id'],rid,mid))
             c.execute("UPDATE tasks SET status='submitted',version=version+1 WHERE id=%s",(task_id,))
             advance(c,ca,'inspected' if kind=='inspection' else 'mitigation_pending',proof_actor_id=u['id'])
-            event(c,u,ca,kind+'_recorded',{'record_id':rid,**data});return {**case_result(ca),'record_id':rid,'task_version':task['version']+1}
-        out=command(c,u,request,body.model_dump(mode='json'),perform)
+            event(c,u,ca,kind+'_recorded',{'record_id':rid,'visit_distance_m':visit_dist,**data});return {**case_result(ca),'record_id':rid,'task_version':task['version']+1,'visit_distance_m':visit_dist}
+        out=command(c,u,request,body.model_dump(mode='json',exclude_none=True),perform)
     return envelope(out,request)
 @app.post('/api/v1/tasks/{task_id}/inspections',status_code=201)
 def inspection(task_id:uuid.UUID,body:Inspection,request:Request,u=Depends(actor)):return result_command(task_id,body,request,u,'inspection')

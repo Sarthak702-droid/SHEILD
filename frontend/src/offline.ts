@@ -233,7 +233,7 @@ export async function reconcileTaskIntent(owner:string,id:string){
   const at=new Date(op.payload.visited_at||op.payload.occurred_at);
   const form={finding:op.payload.finding||'visible_dust_observed',note:op.payload.note,at:new Date(at.getTime()-at.getTimezoneOffset()*60000).toISOString().slice(0,16),exception:op.closure?.exception_reason||''};
   await putMeta('retired-op:'+owner+':'+op.id,{...op,retired_at:new Date().toISOString()});
-  await putMeta('taskwork:'+owner+':'+op.task_id,{form,files:op.files,base_version:current.version,reconciled_from:op.id});
+  await putMeta('taskwork:'+owner+':'+op.task_id,{form,files:op.files,visitLocation:op.payload.location||null,base_version:current.version,reconciled_from:op.id});
   await db.outbox.delete(op.id);
  });emit();return saved.task_id;
  });

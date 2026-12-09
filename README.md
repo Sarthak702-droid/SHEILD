@@ -42,7 +42,7 @@
 <table>
   <tr>
     <td width="150" align="center" valign="middle">
-      <img src="docs/assets/shield-logo.svg" width="128" alt="SHIELD Animated Logo" />
+      <img src="docs/brand/shield-lockup-stacked.svg" width="128" alt="SHIELD logo" />
     </td>
     <td valign="middle">
       <strong>SHIELD</strong> (<em>Field evidence. Accountable response.</em>) is an offline-first civic field-evidence PWA and case-accountability platform built with <strong>React 19 / TypeScript</strong>, <strong>FastAPI</strong>, <strong>PostgreSQL / PostGIS</strong>, <strong>Supabase Auth &amp; Private Storage</strong>, and a <strong>fenced PostgreSQL-backed worker</strong>.
@@ -260,6 +260,7 @@ python3 planning/tests/test_plan.py
 
 | Document | Focus |
 | :--- | :--- |
+| [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) | Identity system, design tokens, landing-page information architecture &amp; design decisions |
 | [`docs/PRODUCT_READINESS.md`](docs/PRODUCT_READINESS.md) | Product coverage, UI/UX decisions, CodeRabbit findings &amp; readiness |
 | [`docs/ROLE_ACCESS.md`](docs/ROLE_ACCESS.md) | Role/site access contract, epic traceability &amp; server policy invariants |
 | [`docs/HOSTED_OPERATIONS.md`](docs/HOSTED_OPERATIONS.md) | Production deployment on Vercel + Supabase &amp; operational recovery |
@@ -281,7 +282,7 @@ python3 planning/tests/test_plan.py
 
 <div align="center">
   <br />
-  <img src="docs/assets/shield-logo.svg" width="52" alt="SHIELD" />
+  <img src="docs/brand/shield-mark.svg" width="52" alt="SHIELD" />
   <br />
   <sub><b>SHIELD</b> — Field evidence. Accountable response.</sub>
 </div>
