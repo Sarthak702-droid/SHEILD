@@ -39,14 +39,15 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute("ALTER TABLE auth.users ENABLE ROW LEVEL SECURITY; ALTER TABLE auth.sessions ENABLE ROW LEVEL SECURITY; CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid $$")
             for role in ['anon','authenticated']:
                 if not connection.execute('SELECT 1 FROM pg_roles WHERE rolname=%s',(role,)).fetchone():connection.execute(sql.SQL('CREATE ROLE {} NOLOGIN').format(sql.Identifier(role)))
-            baseline=next((ROOT/'supabase/migrations').glob('*_shield_private_backend.sql')).read_text()
+            baseline=next((ROOT/'supabase/migrations').glob('*_shield_private_backend.sql')).read_text(encoding='utf-8')
             baseline=baseline.replace('shield_app',name+'_app').replace('shield_worker',name+'_worker')
             connection.execute(baseline)
             for suffix in ['*_harden_shield_advisors.sql','*_optimize_tenant_setting_initplan.sql','*_upload_part_cleanup_progress.sql']:
-                connection.execute(next((ROOT/'supabase/migrations').glob(suffix)).read_text())
-            connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text().replace('shield_app',name+'_app'))
-            connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text().replace('shield_app',name+'_app'))
-            connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text().replace('shield_app',name+'_app'))
+                connection.execute(next((ROOT/'supabase/migrations').glob(suffix)).read_text(encoding='utf-8'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_schema_hygiene.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -234,8 +235,12 @@ def test_scheduled_maintenance_precedes_a_job_that_consumes_its_budget(monkeypat
 def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
     f=isolated_identity_db
     with psycopg.connect(f['url']) as connection:
+        leaked=connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'").fetchone()[0]
+        assert leaked==0
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
         assert len(checks)==29 and all(row[1] and row[2] for row in checks)
+        constraints={row[0] for row in connection.execute("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='shield' AND c.contype='c'").fetchall()}
+        assert {'jobs_status_check','jobs_kind_check','media_assets_mime_check','results_kind_check'}<=constraints
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         assert connection.execute('SELECT count(*) FROM shield.sites').fetchone()[0]==0
         connection.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(f['auth'])}),))
@@ -369,7 +374,7 @@ def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db):
     with psycopg.connect(admin,autocommit=True) as conn:conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(src)))
     try:
         with psycopg.connect(src_url) as conn:
-            for m in sorted((ROOT/'migrations').glob('*.sql')):conn.execute(m.read_text())
+            for m in sorted((ROOT/'migrations').glob('*.sql')):conn.execute(m.read_text(encoding='utf-8'))
             t,s,u,a=[uuid.uuid4() for _ in range(4)]
             conn.execute("INSERT INTO tenants VALUES(%s,'Src')",(t,))
             conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')",(s,t))
@@ -474,7 +479,7 @@ def test_transfer_rejects_corrupted_original_bytes(isolated_identity_db,tmp_path
     with psycopg.connect(admin,autocommit=True) as conn:conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(src)))
     try:
         with psycopg.connect(src_url) as conn:
-            for m in sorted((ROOT/'migrations').glob('*.sql')):conn.execute(m.read_text())
+            for m in sorted((ROOT/'migrations').glob('*.sql')):conn.execute(m.read_text(encoding='utf-8'))
             t,s,u,r,mid=[uuid.uuid4() for _ in range(5)]
             conn.execute("INSERT INTO tenants VALUES(%s,'Src')",(t,))
             conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')",(s,t))
@@ -562,3 +567,4 @@ def test_enrolled_authenticator_requires_verified_aal2_for_writes(isolated_ident
     assert client.post('/api/v1/reports',json=body).status_code==403
     client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
     assert client.post('/api/v1/reports',json=body).status_code==201
+    
