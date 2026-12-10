@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   AlertCircle,
@@ -24,10 +24,13 @@ import {Login} from './login';
 import {AccountSecurity} from './account-security';
 import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
 import {AccessWorkspace} from './access';
-import {Exports,ObservationMap,ReviewExtensions,PublicExplanation} from './extensions';
+import {Exports, ObservationMap, ReviewExtensions, PublicExplanation} from './extensions';
 import {
+  bumpStorageEpoch,
   cacheUser,
   cachedUser,
+  clearActorStorage,
+  currentStorageEpoch,
   db,
   makeDraft,
   offlineShellReady,
@@ -120,6 +123,54 @@ const taskStatusLabel = (kind: string, status: string) =>
 
 const time = (v: string) =>
   v ? new Date(v).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'}) : 'Not available';
+
+class AppErrorBoundary extends Component<
+  {children: ReactNode},
+  {hasError: boolean; isChunkError: boolean}
+> {
+  state = {hasError: false, isChunkError: false};
+
+  static getDerivedStateFromError(error: Error) {
+    const msg = error?.message || '';
+    const isChunkError =
+      error?.name === 'ChunkLoadError' ||
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed') ||
+      msg.includes('Loading chunk');
+    return {hasError: true, isChunkError};
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[AppErrorBoundary] Uncaught render error:', error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="reading" role="alert">
+          <div className="page-heading">
+            <div>
+              <h1>{this.state.isChunkError ? 'App update required' : 'Something went wrong'}</h1>
+              <p>
+                {this.state.isChunkError
+                  ? 'A newer version of SHIELD was deployed while this tab was open. Reload to continue on this screen.'
+                  : 'An unexpected error interrupted this screen. Your saved local drafts remain on this device.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="button primary"
+            onClick={() => window.location.reload()}
+          >
+            Reload application
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function usePath() {
   const [p, set] = useState(location.pathname);
@@ -216,8 +267,15 @@ function focusInvalid(el: HTMLElement | null) {
 }
 
 function App() {
-  const [publicLanding,setPublicLanding]=useState<boolean|null>(null);
-  useEffect(()=>{const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(Boolean(r.data?.public_landing))).catch(()=>setPublicLanding(false));return()=>controller.abort()},[]);
+  const [publicLanding, setPublicLanding] = useState<boolean | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/v1/public/config', {signal: controller.signal})
+      .then((r) => r.json())
+      .then((r) => setPublicLanding(Boolean(r.data?.public_landing)))
+      .catch(() => setPublicLanding(false));
+    return () => controller.abort();
+  }, []);
   const path = usePath();
   const [user, setUser] = useState<User | null>(null);
   const authGen = useRef(0);
@@ -230,45 +288,88 @@ function App() {
   const [pending, setPending] = useState(0);
   const [notice, setNotice] = useState<{text: string; error?: boolean} | null>(null);
   const [syncNotice, setSyncNotice] = useState('');
+  const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [ready, setReady] = useState(false);
   const [tick, setTick] = useState(0);
   const [activeSiteName, setActiveSiteName] = useState('');
   const reload = () => setTick((x) => x + 1);
+
+  useEffect(() => {
+    const onSwUpdate = (e: Event) => {
+      const worker = (e as CustomEvent<ServiceWorker>).detail;
+      if (worker) setWaitingWorker(worker);
+    };
+    const onRuntimeWarning = (e: Event) => {
+      const msg = (e as CustomEvent<string>).detail;
+      if (msg) setNotice({text: msg, error: true});
+    };
+    window.addEventListener('shield-sw-update', onSwUpdate);
+    window.addEventListener('shield-runtime-warning', onRuntimeWarning);
+    return () => {
+      window.removeEventListener('shield-sw-update', onSwUpdate);
+      window.removeEventListener('shield-runtime-warning', onRuntimeWarning);
+    };
+  }, []);
+
   useEffect(() => {
     if (!user) return;
     let active = true;
-    void cachedUser().then(cached => {
-      if (active && cached?.id === user.id && JSON.stringify(cached.memberships) !== JSON.stringify(user.memberships)) setUser({...user, memberships: cached.memberships});
+    void cachedUser().then((cached) => {
+      if (
+        active &&
+        cached?.id === user.id &&
+        JSON.stringify(cached.memberships) !== JSON.stringify(user.memberships)
+      ) {
+        setUser({...user, memberships: cached.memberships});
+      }
     });
-    return () => {active = false};
+    return () => {
+      active = false;
+    };
   }, [tick, user]);
 
   useEffect(() => {
     if (!user) return;
     let active = true;
     const refresh = async () => {
-      if (!navigator.onLine || await readMeta('sync-pause:' + user.id).catch(() => true)) return;
+      if (!navigator.onLine || (await readMeta('sync-pause:' + user.id).catch(() => true))) return;
+      const epoch = currentStorageEpoch();
       try {
         const fresh = await getSession();
-        if (!active || fresh.id !== user.id) return;
-        await cacheUser(fresh);
-        if (active && JSON.stringify(fresh.memberships) !== JSON.stringify(user.memberships)) setUser(fresh);
+        if (!active || fresh.id !== user.id || epoch !== currentStorageEpoch()) return;
+        await cacheUser(fresh, epoch);
+        if (
+          active &&
+          epoch === currentStorageEpoch() &&
+          JSON.stringify(fresh.memberships) !== JSON.stringify(user.memberships)
+        ) {
+          setUser(fresh);
+        }
       } catch (error) {
-        if (active && error instanceof ApiError && error.status === 401) {
+        if (!active || epoch !== currentStorageEpoch()) return;
+        if (error instanceof ApiError && error.status === 401) {
           await pauseForSignIn(user.id, error.message);
           if (active) setSyncNotice(error.message);
         }
-        if (active && error instanceof ApiError && error.status === 403) {
+        if (error instanceof ApiError && error.status === 403) {
           const denied = {...user, memberships: []};
-          await cacheUser(denied);
-          if (active) {setUser(denied); setSyncNotice(error.message)}
+          await cacheUser(denied, epoch);
+          if (active) {
+            setUser(denied);
+            setSyncNotice(error.message);
+          }
         }
       }
     };
     window.addEventListener('focus', refresh);
     window.addEventListener('online', refresh);
     const timer = setInterval(refresh, 60000);
-    return () => {active = false; clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh)};
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+    };
   }, [user]);
 
   const previousPath = useRef(path);
@@ -298,6 +399,7 @@ function App() {
 
   useEffect(() => {
     (async () => {
+      const epoch = currentStorageEpoch();
       try {
         const cfg = await authConfig();
         const bearer = cfg.mode === 'supabase' ? await authorization().catch(() => undefined) : undefined;
@@ -315,19 +417,21 @@ function App() {
             text: 'A different actor has pending evidence on this device. Sign in as the original author.',
             error: true,
           });
-        } else {
+        } else if (epoch === currentStorageEpoch()) {
           authGen.current += 1;
           setUser(u);
-          await cacheUser(u);
+          await cacheUser(u, epoch);
         }
       } catch (error) {
         const cached = await cachedUser();
         if (error instanceof ApiError && error.status === 403) {
           const denied = cached ? {...cached, memberships: []} : null;
-          if (denied) await cacheUser(denied);
+          if (denied) await cacheUser(denied, epoch);
           setUser(denied);
           setNotice({text: error.message, error: true});
-        } else setUser(cached);
+        } else {
+          setUser(cached);
+        }
       } finally {
         setLoading(false);
       }
@@ -394,20 +498,21 @@ function App() {
   }, [user]);
 
   useEffect(() => {
-    if (loading || (path==='/' && publicLanding===null)) return;
+    if (loading || (path === '/' && publicLanding === null)) return;
     if (path === '/' || path === '/app' || path === '/dashboard') {
-      go(user ? defaultRoute(user) : path==='/'&&publicLanding ? '/about' : '/login');
+      go(user ? defaultRoute(user) : path === '/' && publicLanding ? '/about' : '/login');
     }
-  }, [path, user, loading,publicLanding]);
+  }, [path, user, loading, publicLanding]);
 
   const signIn = async (u: User) => {
     if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
       await post('/session/logout', {});
       throw new Error('This device has unsent evidence. Sign in as its original author before switching accounts.');
     }
+    const epoch = bumpStorageEpoch();
     authGen.current += 1;
     activeUserRef.current = u;
-    await cacheUser(u);
+    await cacheUser(u, epoch);
     await resumeSync(u.id);
     setUser(u);
     setNotice(null);
@@ -421,6 +526,11 @@ function App() {
   };
 
   const signingOut = useRef(false);
+  const countTaskWorkDrafts = async (ownerId: string) => {
+    const keys = await db.meta.where('key').startsWith('taskwork:' + ownerId + ':').primaryKeys();
+    return keys.length;
+  };
+
   const signOut = async () => {
     if (signingOut.current) return;
     if (user && (await db.outbox.where('owner').equals(user.id).count())) {
@@ -431,6 +541,8 @@ function App() {
       return;
     }
     if (!mayLeavePage()) return;
+    const ownerId = user?.id;
+    const preLogoutDraftCount = ownerId ? await countTaskWorkDrafts(ownerId) : 0;
     signingOut.current = true;
     try {
       try {
@@ -439,16 +551,35 @@ function App() {
         if (!(e instanceof ApiError && e.status === 401)) throw e;
         await clearProviderSession().catch(() => {});
       }
-      if (user && (await db.outbox.where('owner').equals(user.id).count())) {
+      if (ownerId && (await db.outbox.where('owner').equals(ownerId).count())) {
         setNotice({
           text: 'Pending evidence remains on this device. Sync it before signing out; it will not be transferred to another actor.',
           error: false,
         });
         return;
       }
+      if (ownerId) {
+        const postLogoutDraftCount = await countTaskWorkDrafts(ownerId);
+        if (postLogoutDraftCount > preLogoutDraftCount) {
+          const discard = window.confirm(
+            `New local task drafts (${postLogoutDraftCount}) were saved while signing out. Discard them and complete sign-out?`,
+          );
+          if (!discard) {
+            await clearActorStorage(ownerId);
+            authGen.current += 1;
+            activeUserRef.current = null;
+            commitLeavingPage();
+            setUser(null);
+            setSyncNotice('');
+            setActiveSiteName('');
+            go('/login');
+            return;
+          }
+        }
+      }
       authGen.current += 1;
       activeUserRef.current = null;
-      await db.meta.delete('actor');
+      await clearActorStorage(ownerId);
       commitLeavingPage();
       setUser(null);
       setSyncNotice('');
@@ -492,7 +623,7 @@ function App() {
   const canReport = can(user, 'report.create');
   const hasTasks = can(user, 'task.assigned');
   const isAdmin = can(user, 'access.manage');
-  const canSettings = can(user,'settings.read');
+  const canSettings = can(user, 'settings.read');
 
   if (loading) {
     return (
@@ -503,7 +634,7 @@ function App() {
     );
   }
 
-  const publicPage = path === '/help' || path === '/privacy' || (path === '/about' && publicLanding===true);
+  const publicPage = path === '/help' || path === '/privacy' || (path === '/about' && publicLanding === true);
   const tail = (prefix: string) => {
     if (!path.startsWith(prefix)) return '';
     const id = path.slice(prefix.length);
@@ -522,7 +653,7 @@ function App() {
 
   let content: React.ReactNode;
   if (publicPage) {
-    content = path === '/about' ? <PublicExplanation/> : <InfoPage privacy={path === '/privacy'} />;
+    content = path === '/about' ? <PublicExplanation /> : <InfoPage privacy={path === '/privacy'} />;
   } else if (path === '/auth/callback') {
     content = <AuthCallback onLogin={signIn} />;
   } else if (path === '/login' || !user) {
@@ -536,16 +667,27 @@ function App() {
     );
   } else if (path === '/account/security' && user) {
     const gen = authGen.current;
+    const epoch = currentStorageEpoch();
     const expectedUserId = user.id;
     content = (
       <AccountSecurity
         key={user.id}
         onSession={async (u) => {
-          if (authGen.current !== gen || signingOut.current || u.id !== expectedUserId) return;
-          await cacheUser(u);
-          if (authGen.current !== gen || signingOut.current) {
-            if (!signingOut.current && activeUserRef.current) await cacheUser(activeUserRef.current);
-            else await db.meta.delete('actor');
+          if (
+            authGen.current !== gen ||
+            epoch !== currentStorageEpoch() ||
+            signingOut.current ||
+            u.id !== expectedUserId
+          ) {
+            return;
+          }
+          await cacheUser(u, epoch);
+          if (authGen.current !== gen || epoch !== currentStorageEpoch() || signingOut.current) {
+            if (!signingOut.current && activeUserRef.current) {
+              await cacheUser(activeUserRef.current, currentStorageEpoch());
+            } else {
+              await db.meta.delete('actor');
+            }
             return;
           }
           setUser(u);
@@ -569,7 +711,14 @@ function App() {
       </div>
     );
   } else if ((path === '/console/access' && isAdmin) || (path === '/console/settings' && canSettings)) {
-    content = <AccessWorkspace key={user.id + path} user={user} settings={path === '/console/settings'} onSiteChange={setActiveSiteName} />;
+    content = (
+      <AccessWorkspace
+        key={user.id + path}
+        user={user}
+        settings={path === '/console/settings'}
+        onSiteChange={setActiveSiteName}
+      />
+    );
   } else if (path === '/app/report' && canReport) {
     content = <Capture key={user.id} user={user} onSaved={reload} />;
   } else if (path === '/app/reports' && isField) {
@@ -581,11 +730,11 @@ function App() {
   } else if (path === '/app/tasks' && hasTasks) {
     content = <Tasks user={user} tick={tick} />;
   } else if (taskId && hasTasks) {
-    content = <TaskDetail key={path} user={user} id={taskId} onSaved={reload} />;
-  } else if (path === '/console/exports' && user && can(user,'export.create')) {
-    content = <Exports user={user}/>;
-  } else if (path === '/console/map' && user && sitesFor(user,'case.review').some(m=>m.features?.observation_map)) {
-    content = <ObservationMap user={user}/>;
+    content = <TaskDetail key={path} user={user} id={taskId} onSaved={reload} signingOutRef={signingOut} />;
+  } else if (path === '/console/exports' && user && can(user, 'export.create')) {
+    content = <Exports user={user} />;
+  } else if (path === '/console/map' && user && sitesFor(user, 'case.review').some((m) => m.features?.observation_map)) {
+    content = <ObservationMap user={user} />;
   } else if (path === '/console/review' && isReviewer) {
     content = <Queue user={user} onSiteChange={setActiveSiteName} />;
   } else if (caseId && isReviewer) {
@@ -646,21 +795,59 @@ function App() {
       {user && (
         <div className="scope-bar">
           <span>{scopeSite}</span>
-          <span>{user.display_name} · {[...new Set(user.memberships.map(m => roleLabels[m.role] || m.role))].join(', ')}</span>
-          {(isReviewer || isAdmin) && isField && <Link to={consoleView ? (hasTasks ? '/app/tasks' : '/app/report') : isReviewer ? '/console/review' : '/console/access'}>{consoleView ? 'Open field workspace' : 'Open console workspace'}</Link>}
+          <span>
+            {user.display_name} · {[...new Set(user.memberships.map((m) => roleLabels[m.role] || m.role))].join(', ')}
+          </span>
+          {(isReviewer || isAdmin) && isField && (
+            <Link
+              to={
+                consoleView
+                  ? hasTasks
+                    ? '/app/tasks'
+                    : '/app/report'
+                  : isReviewer
+                    ? '/console/review'
+                    : '/console/access'
+              }
+            >
+              {consoleView ? 'Open field workspace' : 'Open console workspace'}
+            </Link>
+          )}
         </div>
       )}
       {consoleView && (
         <aside className="console-nav" aria-label="Review workspace">
           <p>{path.startsWith('/console/access') || path.startsWith('/console/settings') ? 'Access workspace' : 'Review workspace'}</p>
-          {isReviewer && <Link to="/console/review">
-            <ListChecks size={18} aria-hidden="true" />
-            <span>Review queue</span>
-          </Link>}
-          {user && can(user,'export.create') && <Link to="/console/exports"><FileText size={18}/><span>Exports</span></Link>}
-          {user && sitesFor(user,'case.review').some(m=>m.features?.observation_map) && <Link to="/console/map"><MapPin size={18}/><span>Map</span></Link>}
-          {isAdmin && <Link to="/console/access"><LockKeyhole size={18} aria-hidden="true" /><span>Access</span></Link>}
-          {canSettings && <Link to="/console/settings"><Shield size={18} aria-hidden="true" /><span>Settings</span></Link>}
+          {isReviewer && (
+            <Link to="/console/review">
+              <ListChecks size={18} aria-hidden="true" />
+              <span>Review queue</span>
+            </Link>
+          )}
+          {user && can(user, 'export.create') && (
+            <Link to="/console/exports">
+              <FileText size={18} />
+              <span>Exports</span>
+            </Link>
+          )}
+          {user && sitesFor(user, 'case.review').some((m) => m.features?.observation_map) && (
+            <Link to="/console/map">
+              <MapPin size={18} />
+              <span>Map</span>
+            </Link>
+          )}
+          {isAdmin && (
+            <Link to="/console/access">
+              <LockKeyhole size={18} aria-hidden="true" />
+              <span>Access</span>
+            </Link>
+          )}
+          {canSettings && (
+            <Link to="/console/settings">
+              <Shield size={18} aria-hidden="true" />
+              <span>Settings</span>
+            </Link>
+          )}
           <Link to="/help">
             <FileText size={18} aria-hidden="true" />
             <span>Help</span>
@@ -710,6 +897,18 @@ function App() {
         </nav>
       )}
       <main className={consoleView || fieldShell ? 'console-main' : ''} id="main" tabIndex={-1}>
+        {waitingWorker && (
+          <Notice>
+            A new version of SHIELD is ready.{' '}
+            <button
+              type="button"
+              className="button"
+              onClick={() => waitingWorker.postMessage({type: 'SKIP_WAITING'})}
+            >
+              Reload to update
+            </button>
+          </Notice>
+        )}
         {notice && (
           <Notice error={Boolean(notice.error)}>
             {notice.text}{' '}
@@ -748,7 +947,6 @@ function App() {
   );
 }
 
-
 function Heading({title, sub, children}: {title: string; sub?: string; children?: React.ReactNode}) {
   useEffect(() => {
     document.title = title + ' | SHIELD';
@@ -766,24 +964,37 @@ function Heading({title, sub, children}: {title: string; sub?: string; children?
 
 function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
   const [error, setError] = useState('');
-  const [invitation,setInvitation]=useState<{email:string;role:string;site_name:string;csrf_token:string}|null>(null);
-  const [accepting,setAccepting]=useState(false);
+  const [invitation, setInvitation] = useState<{
+    email: string;
+    role: string;
+    site_name: string;
+    csrf_token: string;
+  } | null>(null);
+  const [accepting, setAccepting] = useState(false);
   useEffect(() => {
     let active = true;
     (async () => {
       let exchanged = false;
       try {
-        const params=new URLSearchParams(location.search),fragment=new URLSearchParams(location.hash.slice(1));
-        const code=params.get('code');const isInvite=params.get('type')==='invite'||fragment.get('type')==='invite';
+        const params = new URLSearchParams(location.search),
+          fragment = new URLSearchParams(location.hash.slice(1));
+        const code = params.get('code');
+        const isInvite = params.get('type') === 'invite' || fragment.get('type') === 'invite';
         history.replaceState({}, '', location.pathname);
-        if (!code && !isInvite) throw new Error('The sign-in link is missing or expired. Start sign-in again in this browser.');
+        if (!code && !isInvite)
+          throw new Error('The sign-in link is missing or expired. Start sign-in again in this browser.');
         const client = await authClient();
         if (!client) throw new Error('Hosted sign-in is not configured.');
         let result;
-        if(code)result=await client.auth.exchangeCodeForSession(code);
-        else if(params.get('token_hash'))result=await client.auth.verifyOtp({token_hash:params.get('token_hash')!,type:'invite'});
-        else if(fragment.get('access_token')&&fragment.get('refresh_token'))result=await client.auth.setSession({access_token:fragment.get('access_token')!,refresh_token:fragment.get('refresh_token')!});
-        else if(isInvite&&(await client.auth.getSession()).data.session)result={error:null};
+        if (code) result = await client.auth.exchangeCodeForSession(code);
+        else if (params.get('token_hash'))
+          result = await client.auth.verifyOtp({token_hash: params.get('token_hash')!, type: 'invite'});
+        else if (fragment.get('access_token') && fragment.get('refresh_token'))
+          result = await client.auth.setSession({
+            access_token: fragment.get('access_token')!,
+            refresh_token: fragment.get('refresh_token')!,
+          });
+        else if (isInvite && (await client.auth.getSession()).data.session) result = {error: null};
         else throw new Error('This invitation link is incomplete. Ask your coordinator to send it again.');
         if (result.error) {
           throw new Error('This sign-in link expired or belongs to another browser. Start sign-in again.');
@@ -793,10 +1004,29 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
           await clearProviderSession().catch(() => {});
           return;
         }
-        if(isInvite){const preview=(await api('/invitations/preview')).data;if(!active){await clearProviderSession().catch(()=>{});return;}setInvitation(preview);return;}
+        if (isInvite) {
+          const preview = (await api('/invitations/preview')).data;
+          if (!active) {
+            await clearProviderSession().catch(() => {});
+            return;
+          }
+          setInvitation(preview);
+          return;
+        }
         let sessionUser;
-        try{sessionUser=await getSession()}catch(error){
-          if(error instanceof ApiError&&error.status===403){let preview;try{preview=(await api('/invitations/preview')).data}catch{}if(preview){if(active)setInvitation(preview);return;}}
+        try {
+          sessionUser = await getSession();
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 403) {
+            let preview;
+            try {
+              preview = (await api('/invitations/preview')).data;
+            } catch {}
+            if (preview) {
+              if (active) setInvitation(preview);
+              return;
+            }
+          }
           throw error;
         }
         if (!active) {
@@ -826,7 +1056,49 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
             Return to sign in
           </Link>
         </>
-      ) : invitation ? <section className="panel"><p>Verified recipient: <strong>{invitation.email}</strong></p><p>Site: {invitation.site_name} · Role: {roleLabels[invitation.role]}</p><p>Continue only if this is your email and the site access you expect. This does not transfer another person’s saved evidence.</p><button className="button" disabled={accepting} onClick={async()=>{setAccepting(true);try{setCsrf(invitation.csrf_token);await post('/invitations/accept',{});await onLogin(await getSession())}catch(error){setError((error as Error).message);await clearProviderSession().catch(()=>{})}finally{setAccepting(false)}}}>{accepting?'Accepting invitation…':'Accept invitation and continue'}</button><button className="button secondary" disabled={accepting} onClick={async()=>{await clearProviderSession().catch(()=>{});go('/login')}}>Cancel invitation sign-in</button></section> : (
+      ) : invitation ? (
+        <section className="panel">
+          <p>
+            Verified recipient: <strong>{invitation.email}</strong>
+          </p>
+          <p>
+            Site: {invitation.site_name} · Role: {roleLabels[invitation.role]}
+          </p>
+          <p>
+            Continue only if this is your email and the site access you expect. This does not transfer another person’s
+            saved evidence.
+          </p>
+          <button
+            className="button"
+            disabled={accepting}
+            onClick={async () => {
+              setAccepting(true);
+              try {
+                setCsrf(invitation.csrf_token);
+                await post('/invitations/accept', {});
+                await onLogin(await getSession());
+              } catch (error) {
+                setError((error as Error).message);
+                await clearProviderSession().catch(() => {});
+              } finally {
+                setAccepting(false);
+              }
+            }}
+          >
+            {accepting ? 'Accepting invitation…' : 'Accept invitation and continue'}
+          </button>
+          <button
+            className="button secondary"
+            disabled={accepting}
+            onClick={async () => {
+              await clearProviderSession().catch(() => {});
+              go('/login');
+            }}
+          >
+            Cancel invitation sign-in
+          </button>
+        </section>
+      ) : (
         <p role="status">Verifying your account and permitted workspace…</p>
       )}
     </div>
@@ -849,7 +1121,7 @@ function InfoPage({privacy}: {privacy: boolean}) {
           <h2>Only the facts needed for a response</h2>
           <p>
             SHIELD stores an event category, observation time, a location or landmark, optional
-            note and optional photos. Name, phone, health histories and Aadhaar are not part of the
+            note and optional photos. Name, phone, health histories and sensitive IDs are not part of the
             report form.
           </p>
           <h2>Who can see what</h2>
@@ -939,6 +1211,12 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   const gpsGen = useRef(0);
   useUnsavedWork(unsaved);
 
+  useEffect(() => {
+    return () => {
+      gpsGen.current += 1;
+    };
+  }, []);
+
   const persist = async (next: Draft) => {
     try {
       await saveDraft(next);
@@ -964,12 +1242,18 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
           currentDraft.current = d;
           setDraft(d);
         } else {
-          const fresh=makeDraft(user);
-          let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
-          if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
-          if(cancelled)return;
-          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event'}
-          currentDraft.current=fresh;setDraft(fresh);
+          const fresh = makeDraft(user);
+          let cfg = (await readMeta('config:' + user.id + ':' + fresh.site_id)) || (await readMeta('config:' + user.id));
+          if ((!cfg || cfg.site_id !== fresh.site_id) && navigator.onLine)
+            cfg = (await api('/bootstrap?site_id=' + fresh.site_id)).data;
+          if (cancelled) return;
+          if (cfg?.site_id === fresh.site_id) {
+            fresh.config_revision = cfg.config_revision || 1;
+            fresh.category_options = cfg.configuration?.categories;
+            fresh.category = fresh.category_options?.[0]?.code || 'dust_event';
+          }
+          currentDraft.current = fresh;
+          setDraft(fresh);
         }
         setLoaded(true);
       } catch {
@@ -1087,7 +1371,8 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
     setBusy(true);
     try {
-      if (!can(user, 'report.create', current.site_id)) throw new Error('Reporting access is no longer active for this site. Keep the draft and contact your coordinator.');
+      if (!can(user, 'report.create', current.site_id))
+        throw new Error('Reporting access is no longer active for this site. Keep the draft and contact your coordinator.');
       await queueReport(current);
       committed.current = true;
       unsaved.current = false;
@@ -1120,12 +1405,42 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
       </div>
       {error && <Notice error>{error}</Notice>}
       <form onSubmit={submit} noValidate className="panel capture-form">
-        <label>Reporting site
-          <select value={draft.site_id} onChange={async e => {const site=e.target.value;try{let cfg=await readMeta('config:'+user.id+':'+site);if(navigator.onLine)cfg=(await api('/bootstrap?site_id='+site)).data;if(!cfg)throw new Error('Connect and prepare this site before switching.');await putMeta('config:'+user.id+':'+site,cfg);change({site_id:site,config_revision:cfg.config_revision||1,category_options:cfg.configuration?.categories,category:cfg.configuration?.categories?.[0]?.code||'dust_event'})}catch(error){setError((error as Error).message)}}} disabled={busy}>
-            {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
+        <label>
+          Reporting site
+          <select
+            value={draft.site_id}
+            onChange={async (e) => {
+              const site = e.target.value;
+              try {
+                let cfg = await readMeta('config:' + user.id + ':' + site);
+                if (navigator.onLine) cfg = (await api('/bootstrap?site_id=' + site)).data;
+                if (!cfg) throw new Error('Connect and prepare this site before switching.');
+                await putMeta('config:' + user.id + ':' + site, cfg);
+                change({
+                  site_id: site,
+                  config_revision: cfg.config_revision || 1,
+                  category_options: cfg.configuration?.categories,
+                  category: cfg.configuration?.categories?.[0]?.code || 'dust_event',
+                });
+              } catch (error) {
+                setError((error as Error).message);
+              }
+            }}
+            disabled={busy}
+          >
+            {sitesFor(user, 'report.create').map((m) => (
+              <option key={m.site_id} value={m.site_id}>
+                {m.site_name}
+              </option>
+            ))}
           </select>
         </label>
-        {!can(user, 'report.create', draft.site_id) && <Notice error>This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact your coordinator.</Notice>}
+        {!can(user, 'report.create', draft.site_id) && (
+          <Notice error>
+            This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact
+            your coordinator.
+          </Notice>
+        )}
         {step === 1 ? (
           <>
             <div className="capture-intro">
@@ -1172,14 +1487,26 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                 value={draft.category}
                 onChange={(e) => change({category: e.target.value})}
               >
-                {(draft.category_options||[{code:'dust_event',label:t('report.dust')},{code:'road_condition',label:t('report.road')},{code:'other',label:t('report.other')}]).map(c=><option key={c.code} value={c.code}>{c.label}</option>)}
+                {(
+                  draft.category_options || [
+                    {code: 'dust_event', label: t('report.dust')},
+                    {code: 'road_condition', label: t('report.road')},
+                    {code: 'other', label: t('report.other')},
+                  ]
+                ).map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
               </select>
             </label>
 
             <div className="field-group">
               <div className="field-head">
                 <label htmlFor="capture-observed">{t('report.observed')}</label>
-                <span className="required" aria-hidden="true">{t('report.required')}</span>
+                <span className="required" aria-hidden="true">
+                  {t('report.required')}
+                </span>
               </div>
               <input
                 id="capture-observed"
@@ -1759,24 +2086,35 @@ function Tasks({user, tick}: {user: User; tick: number}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const loadFromDexie = async (activeRef: {current: boolean}) => {
+    try {
+      const cached = await db.tasks.where('owner').equals(user.id).toArray();
+      if (activeRef.current) setItems(cached);
+    } catch {
+      if (activeRef.current) setError(t('error.storage'));
+    }
+  };
+
+  // Run prepare(user) only on mount / user change (and explicit Refresh), not on every sync/online tick
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const cached = await db.tasks.where('owner').equals(user.id).toArray();
-        if (active) setItems(cached);
-      } catch {
-        if (active) setError(t('error.storage'));
-      }
-    };
-    void load();
+    const activeRef = {current: true};
+    void loadFromDexie(activeRef);
     prepare(user)
-      .then(load)
+      .then(() => loadFromDexie(activeRef))
       .catch((e) => {
-        if (active) setError(e.message);
+        if (activeRef.current) setError((e as Error).message);
       });
     return () => {
-      active = false;
+      activeRef.current = false;
+    };
+  }, [user.id]);
+
+  // Reload cached tasks from Dexie when tick increments
+  useEffect(() => {
+    const activeRef = {current: true};
+    void loadFromDexie(activeRef);
+    return () => {
+      activeRef.current = false;
     };
   }, [user.id, tick]);
 
@@ -1862,7 +2200,17 @@ function Tasks({user, tick}: {user: User; tick: number}) {
   );
 }
 
-function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () => void}) {
+function TaskDetail({
+  user,
+  id,
+  onSaved,
+  signingOutRef,
+}: {
+  user: User;
+  id: string;
+  onSaved: () => void;
+  signingOutRef: React.MutableRefObject<boolean>;
+}) {
   const [task, setTask] = useState<any>(null);
   const [form, setForm] = useState({
     finding: 'visible_dust_observed',
@@ -1883,6 +2231,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   const exceptionRef = useRef<HTMLTextAreaElement>(null);
   const draftBaseVersion = useRef<number | null>(null);
   const draftLoaded = useRef(false);
+  const dirtyRef = useRef(false);
   const unsaved = useRef(false);
   useUnsavedWork(unsaved);
 
@@ -1938,6 +2287,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   };
 
   useEffect(() => {
+    dirtyRef.current = false;
     void load();
     readMeta('taskwork:' + user.id + ':' + id)
       .then((d) => {
@@ -1976,29 +2326,28 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   }, [loaded, task?.version]);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || !dirtyRef.current || signingOutRef.current) return;
     let active = true;
     unsaved.current = true;
-    const timer = setTimeout(
-      () =>
-        putMeta('taskwork:' + user.id + ':' + id, {
-          form,
-          files,
-          ...(draftBaseVersion.current !== null ? {base_version: draftBaseVersion.current} : {}),
+    const timer = setTimeout(() => {
+      if (signingOutRef.current) return;
+      putMeta('taskwork:' + user.id + ':' + id, {
+        form,
+        files,
+        ...(draftBaseVersion.current !== null ? {base_version: draftBaseVersion.current} : {}),
+      })
+        .then(() => {
+          if (active) unsaved.current = false;
         })
-          .then(() => {
-            if (active) unsaved.current = false;
-          })
-          .catch(() =>
-            setError('Could not save this task draft. Keep this view open and remove an optional photo.'),
-          ),
-      350,
-    );
+        .catch(() =>
+          setError('Could not save this task draft. Keep this view open and remove an optional photo.'),
+        );
+    }, 350);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [form, files, loaded, user.id, id]);
+  }, [form, files, loaded, user.id, id, signingOutRef]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -2047,6 +2396,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
           }
         : null;
       await queueResult(user, task, payload, files, closure);
+      dirtyRef.current = false;
       unsaved.current = false;
       onSaved();
       go('/app/sync');
@@ -2067,7 +2417,11 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     );
   }
 
-  const actionable = mayRecordTask(user, task) && (task.allowed_actions ? task.allowed_actions.includes(task.kind === 'inspection' ? 'inspections' : 'actions') : ['assigned', 'rework', 'in_progress'].includes(task.status));
+  const actionable =
+    mayRecordTask(user, task) &&
+    (task.allowed_actions
+      ? task.allowed_actions.includes(task.kind === 'inspection' ? 'inspections' : 'actions')
+      : ['assigned', 'rework', 'in_progress'].includes(task.status));
   return (
     <div className="field-content">
       <Link to="/app/tasks" className="back">
@@ -2121,7 +2475,10 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             Visit finding
             <select
               value={form.finding}
-              onChange={(e) => setForm({...form, finding: e.target.value})}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setForm({...form, finding: e.target.value});
+              }}
             >
               {[
                 'visible_dust_observed',
@@ -2140,10 +2497,10 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 
         <div className="field-group">
           <div className="field-head">
-            <label htmlFor="task-time">
-              {task.kind === 'inspection' ? 'Visit time' : 'Action time'}
-            </label>
-            <span className="required" aria-hidden="true">{t('report.required')}</span>
+            <label htmlFor="task-time">{task.kind === 'inspection' ? 'Visit time' : 'Action time'}</label>
+            <span className="required" aria-hidden="true">
+              {t('report.required')}
+            </span>
           </div>
           <input
             id="task-time"
@@ -2155,6 +2512,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             aria-describedby={fieldErrors.at ? 'task-time-error' : undefined}
             onChange={(e) => {
               if (fieldErrors.at) setFieldErrors((prev) => ({...prev, at: undefined}));
+              dirtyRef.current = true;
               setForm({...form, at: e.target.value});
             }}
           />
@@ -2164,7 +2522,9 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         <div className="field-group">
           <div className="field-head">
             <label htmlFor="task-note">Observation / action note</label>
-            <span className="required" aria-hidden="true">{t('report.required')}</span>
+            <span className="required" aria-hidden="true">
+              {t('report.required')}
+            </span>
           </div>
           <textarea
             id="task-note"
@@ -2178,13 +2538,20 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             aria-describedby={fieldErrors.note ? 'task-note-error' : undefined}
             onChange={(e) => {
               if (fieldErrors.note) setFieldErrors((prev) => ({...prev, note: undefined}));
+              dirtyRef.current = true;
               setForm({...form, note: e.target.value});
             }}
           />
           <FieldError id="task-note-error" message={fieldErrors.note} />
         </div>
 
-        <Photos files={files} onChange={setFiles} />
+        <Photos
+          files={files}
+          onChange={(nextFiles) => {
+            dirtyRef.current = true;
+            setFiles(nextFiles);
+          }}
+        />
 
         <label>
           Evidence photos{' '}
@@ -2199,6 +2566,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
               try {
                 const next = [...files, ...toFiles(e.target.files)];
                 validatePhotos(next);
+                dirtyRef.current = true;
                 setFiles(next);
                 setError('');
                 if (fieldErrors.exception) setFieldErrors((prev) => ({...prev, exception: undefined}));
@@ -2214,7 +2582,9 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
           <div className="field-group">
             <div className="field-head">
               <label htmlFor="task-exception">Evidence exception reason</label>
-              <span className="required" aria-hidden="true">{t('report.conditionalProof')}</span>
+              <span className="required" aria-hidden="true">
+                {t('report.conditionalProof')}
+              </span>
             </div>
             <textarea
               id="task-exception"
@@ -2225,6 +2595,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
               aria-describedby={fieldErrors.exception ? 'task-exception-error' : undefined}
               onChange={(e) => {
                 if (fieldErrors.exception) setFieldErrors((prev) => ({...prev, exception: undefined}));
+                dirtyRef.current = true;
                 setForm({...form, exception: e.target.value});
               }}
             />
@@ -2260,8 +2631,8 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const [error, setError] = useState('');
   const [refreshed, setRefreshed] = useState('');
   const sequence = useRef(0);
-  const priorityTime=useRef('');
-  const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
+  const priorityTime = useRef('');
+  const priorityEnabled = Boolean(reviewerMemberships.find((m) => m.site_id === site)?.features?.priority_rules);
 
   const load = async (cursor?: string) => {
     const request = ++sequence.current;
@@ -2279,9 +2650,19 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(from ? {received_from: from} : {}),
         ...(to ? {received_to: to} : {}),
         ...(cursor ? {cursor} : {}),
-        ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
+        ...(cursor && priorityEnabled && priorityTime.current ? {as_of: priorityTime.current} : {}),
       });
-      const r = await api(priorityEnabled ? '/sites/'+site+'/priority-queue?'+p.toString().replace('site_id='+site+'&','').replace('site_id='+site,'') : '/cases?' + p);
+      const r = await api(
+        priorityEnabled
+          ? '/sites/' +
+              site +
+              '/priority-queue?' +
+              p
+                .toString()
+                .replace('site_id=' + site + '&', '')
+                .replace('site_id=' + site, '')
+          : '/cases?' + p,
+      );
       if (request !== sequence.current) return;
       if (r.as_of) priorityTime.current = r.as_of;
       const activeSite = reviewerMemberships.find((m) => m.site_id === site);
@@ -2300,7 +2681,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
 
   useEffect(() => {
     void load();
-  }, [site, status, from, to,priorityEnabled]);
+  }, [site, status, from, to, priorityEnabled]);
 
   return (
     <>
@@ -2357,8 +2738,14 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
       </div>
       {error && <Notice error>{error}</Notice>}
       <div className="queue-note">
-        <span>{priorityEnabled?'Inspection rule band, overdue work, received time / ID; unknown inputs remain needs review':'Needs review first, then received time / ID'}</span>
-        <span role="status">{busy ? 'Updating queue…' : refreshed ? 'Updated ' + time(refreshed) : 'Waiting for server'}</span>
+        <span>
+          {priorityEnabled
+            ? 'Inspection rule band, overdue work, received time / ID; unknown inputs remain needs review'
+            : 'Needs review first, then received time / ID'}
+        </span>
+        <span role="status">
+          {busy ? 'Updating queue…' : refreshed ? 'Updated ' + time(refreshed) : 'Waiting for server'}
+        </span>
       </div>
       {busy && !items.length ? (
         <p>Loading your authorized site queue…</p>
@@ -2380,8 +2767,14 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
               <div>
                 <strong>{c.landmark_text || 'Approximate location; review needed'}</strong>
                 <small>
-                  {c.id.slice(0, 8)} · {c.category_label||text(c.category)}
-                  {c.priority&&<span className="small"> · {c.priority.override_band||c.priority.band} · {c.priority.score??`${c.priority.lower}–${c.priority.upper}`} · {c.priority.rule_version}</span>}
+                  {c.id.slice(0, 8)} · {c.category_label || text(c.category)}
+                  {c.priority && (
+                    <span className="small">
+                      {' '}
+                      · {c.priority.override_band || c.priority.band} ·{' '}
+                      {c.priority.score ?? `${c.priority.lower}–${c.priority.upper}`} · {c.priority.rule_version}
+                    </span>
+                  )}
                 </small>
                 <div className="tags">
                   {!c.media.length ? (
@@ -2426,17 +2819,32 @@ function RemoteImage({id}: {id: string}) {
   const [url, setUrl] = useState('');
   const [original, setOriginal] = useState('');
   const [error, setError] = useState('');
-  const activeId=useRef(id);
+  const activeId = useRef(id);
 
   useEffect(() => {
-    let active=true;activeId.current=id;
-    setUrl('');setOriginal('');setError('');
+    let active = true;
+    activeId.current = id;
+    setUrl('');
+    setOriginal('');
+    setError('');
     api('/media/' + id + '/download')
-      .then((r) => {if(active)setUrl(r.data.url)})
-      .catch((e) => {if(active)setError(e.message)});
-    return ()=>{active=false;activeId.current=''};
+      .then((r) => {
+        if (active) setUrl(r.data.url);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      });
+    return () => {
+      active = false;
+      activeId.current = '';
+    };
   }, [id]);
-  useEffect(()=>()=>{if(original.startsWith('blob:'))URL.revokeObjectURL(original)},[original]);
+  useEffect(
+    () => () => {
+      if (original.startsWith('blob:')) URL.revokeObjectURL(original);
+    },
+    [original],
+  );
 
   return (
     <div>
@@ -2447,7 +2855,7 @@ function RemoteImage({id}: {id: string}) {
             <img loading="lazy" className="evidence-image" src={url} alt="Accepted evidence derivative; open full size" />
           </a>
           {original ? (
-            <a className="button" href={original} download={'shield-original-'+id}>
+            <a className="button" href={original} download={'shield-original-' + id}>
               Download original photo
             </a>
           ) : (
@@ -2456,8 +2864,13 @@ function RemoteImage({id}: {id: string}) {
               className="button"
               onClick={() =>
                 originalPhotoURL(id)
-                  .then((value) => {if(activeId.current===id)setOriginal(value);else if(value.startsWith('blob:'))URL.revokeObjectURL(value)})
-                  .catch((e) => {if(activeId.current===id)setError(e.message)})
+                  .then((value) => {
+                    if (activeId.current === id) setOriginal(value);
+                    else if (value.startsWith('blob:')) URL.revokeObjectURL(value);
+                  })
+                  .catch((e) => {
+                    if (activeId.current === id) setError(e.message);
+                  })
               }
             >
               Get original photo
@@ -2476,20 +2889,21 @@ function CaseDetail({user, id}: {user: User; id: string}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function load(signal?:AbortSignal) {
+  async function load(signal?: AbortSignal) {
     setError('');
     try {
-      const result=await api('/cases/' + id,{signal});
-      if(!signal?.aborted)setC(result.data);
+      const result = await api('/cases/' + id, {signal});
+      if (!signal?.aborted) setC(result.data);
     } catch (e) {
-      if(!signal?.aborted)setError((e as Error).message);
+      if (!signal?.aborted) setError((e as Error).message);
     }
   }
 
   useEffect(() => {
-    const controller=new AbortController();setC(null);
+    const controller = new AbortController();
+    setC(null);
     void load(controller.signal);
-    return ()=>controller.abort();
+    return () => controller.abort();
   }, [id]);
 
   async function act(route: string, data: any) {
@@ -2509,7 +2923,16 @@ function CaseDetail({user, id}: {user: User; id: string}) {
     return (
       <>
         <Heading title="Case detail" />
-        {error ? <Notice error>{error} <button className="button" onClick={()=>void load()}>Retry loading case</button></Notice> : <p>Loading authorized evidence…</p>}
+        {error ? (
+          <Notice error>
+            {error}{' '}
+            <button className="button" onClick={() => void load()}>
+              Retry loading case
+            </button>
+          </Notice>
+        ) : (
+          <p>Loading authorized evidence…</p>
+        )}
       </>
     );
   }
@@ -2536,7 +2959,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
         </Notice>
       )}
       <CaseJourney status={c.status} />
-      <ReviewExtensions user={user} caseData={c} onChanged={()=>void load()}/>
+      <ReviewExtensions user={user} caseData={c} onChanged={() => void load()} />
       <div className="case-columns">
         <div>
           <section className="panel evidence-panel">
@@ -2617,7 +3040,13 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               <ReviewForm busy={busy} onSubmit={(d) => act('review', d)} />
             )}
             {c.allowed_actions?.includes('assign') && (
-              <AssignmentForm configuration={c.configuration?.configuration} users={c.assignees} mitigation={false} busy={busy} onSubmit={(d) => act('assign', d)} />
+              <AssignmentForm
+                configuration={c.configuration?.configuration}
+                users={c.assignees}
+                mitigation={false}
+                busy={busy}
+                onSubmit={(d) => act('assign', d)}
+              />
             )}
             {c.allowed_actions?.includes('mitigation-tasks') && (
               <AssignmentForm
@@ -2635,7 +3064,9 @@ function CaseDetail({user, id}: {user: User; id: string}) {
                 onSubmit={(d) => act('closure-decision', d)}
               />
             )}
-            {c.status === 'closure_review' && c.proof_actor_id === user.id && <Notice>A different authorized reviewer must review your proof.</Notice>}
+            {c.status === 'closure_review' && c.proof_actor_id === user.id && (
+              <Notice>A different authorized reviewer must review your proof.</Notice>
+            )}
             {c.allowed_actions?.includes('reopen') && (
               <ReopenForm disposition={c.disposition} busy={busy} onSubmit={(reason) => act('reopen', {reason})} />
             )}
@@ -2732,7 +3163,9 @@ function ReviewForm({busy, onSubmit}: {busy: boolean; onSubmit: (v: any) => void
       <div className="field-group">
         <div className="field-head">
           <label htmlFor="review-note">Review note / location clarification</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">
+            {t('report.required')}
+          </span>
         </div>
         <textarea
           id="review-note"
@@ -2762,7 +3195,12 @@ function AssignmentForm({
   busy,
   onSubmit,
 }: {
-  configuration?:{action_types:{code:string;label:string}[];inspection_due_hours:number;mitigation_due_hours:number;response_contact:string};
+  configuration?: {
+    action_types: {code: string; label: string}[];
+    inspection_due_hours: number;
+    mitigation_due_hours: number;
+    response_contact: string;
+  };
   users: any[];
   mitigation: boolean;
   busy: boolean;
@@ -2810,7 +3248,9 @@ function AssignmentForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor={mitigation ? 'mit-assignee' : 'insp-assignee'}>Named assignee</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">
+            {t('report.required')}
+          </span>
         </div>
         <select
           id={mitigation ? 'mit-assignee' : 'insp-assignee'}
@@ -2839,20 +3279,44 @@ function AssignmentForm({
         <label>
           Approved action
           <select name="action_type">
-            {(configuration?.action_types||['road_cleaning_recorded','suppression_activity_recorded','monitoring_requested','referral_recorded'].map(code=>({code,label:text(code)}))).map(a=><option key={a.code} value={a.code}>{a.label}</option>)}
+            {(
+              configuration?.action_types ||
+              [
+                'road_cleaning_recorded',
+                'suppression_activity_recorded',
+                'monitoring_requested',
+                'referral_recorded',
+              ].map((code) => ({code, label: text(code)}))
+            ).map((a) => (
+              <option key={a.code} value={a.code}>
+                {a.label}
+              </option>
+            ))}
           </select>
         </label>
       )}
       <div className="field-group">
         <div className="field-head">
           <label htmlFor={mitigation ? 'mit-due' : 'insp-due'}>Due time</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">
+            {t('report.required')}
+          </span>
         </div>
         <input
           id={mitigation ? 'mit-due' : 'insp-due'}
           ref={dueRef}
           name="due_at"
-          defaultValue={localDate(new Date(Date.now()+(configuration?(mitigation?configuration.mitigation_due_hours:configuration.inspection_due_hours):24)*3600000).toISOString())}
+          defaultValue={localDate(
+            new Date(
+              Date.now() +
+                (configuration
+                  ? mitigation
+                    ? configuration.mitigation_due_hours
+                    : configuration.inspection_due_hours
+                  : 24) *
+                  3600000,
+            ).toISOString(),
+          )}
           type="datetime-local"
           required
           aria-invalid={Boolean(errors.due) || undefined}
@@ -2866,7 +3330,9 @@ function AssignmentForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor={mitigation ? 'mit-instructions' : 'insp-instructions'}>Instructions</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">
+            {t('report.required')}
+          </span>
         </div>
         <textarea
           id={mitigation ? 'mit-instructions' : 'insp-instructions'}
@@ -2920,7 +3386,9 @@ function DecisionForm({self, busy, onSubmit}: {self: boolean; busy: boolean; onS
       <div className="field-group">
         <div className="field-head">
           <label htmlFor="closure-reason">Reason</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">
+            {t('report.required')}
+          </span>
         </div>
         <textarea
           id="closure-reason"
@@ -2974,7 +3442,9 @@ function ReopenForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor="reopen-reason">Reason to reopen</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">
+            {t('report.required')}
+          </span>
         </div>
         <textarea
           id="reopen-reason"
@@ -2997,5 +3467,56 @@ function ReopenForm({
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+window.addEventListener('unhandledrejection', (event) => {
+  console.error('[UnhandledRejection]', event.reason);
+  const message =
+    event.reason instanceof Error
+      ? event.reason.message
+      : 'A background operation failed. Check your connection or reload if issues persist.';
+  window.dispatchEvent(new CustomEvent('shield-runtime-warning', {detail: message}));
+});
+
+window.addEventListener('error', (event) => {
+  if (event.target instanceof HTMLScriptElement) {
+    console.error('[ScriptLoadError]', event.target.src);
+    window.dispatchEvent(
+      new CustomEvent('shield-runtime-warning', {
+        detail: 'A newer version of SHIELD was deployed. Reload the page to continue.',
+      }),
+    );
+  }
+});
+
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>,
+);
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .register('/sw.js', {updateViaCache: 'none'})
+    .then((reg) => {
+      if (reg.waiting) {
+        window.dispatchEvent(new CustomEvent('shield-sw-update', {detail: reg.waiting}));
+      }
+      reg.addEventListener('updatefound', () => {
+        const nextWorker = reg.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener('statechange', () => {
+          if (nextWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            window.dispatchEvent(new CustomEvent('shield-sw-update', {detail: nextWorker}));
+          }
+        });
+      });
+    })
+    .catch((err) => console.error('[SW Registration]', err));
+
+  let reloadingForSw = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!reloadingForSw) {
+      reloadingForSw = true;
+      window.location.reload();
+    }
+  });
+}
