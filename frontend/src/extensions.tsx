@@ -132,6 +132,9 @@ export function ObservationMap({user}:{user:User}){
 export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:any;onChanged:()=>void}){
   const features=user.memberships.find(m=>m.site_id===caseData.site_id&&m.features)?.features||{};
   const [priority,setPriority]=useState<any>(null);
+  const [priorityVersion,setPriorityVersion]=useState<number|null>(null);
+  const [priorityDirty,setPriorityDirty]=useState(false);
+  const [savingPriority,setSavingPriority]=useState(false);
   const [related,setRelated]=useState<any>(null);
   const [visual,setVisual]=useState<any>(null);
   const [error,setError]=useState('');
@@ -145,6 +148,8 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   const [override,setOverride]=useState('');
   const op=useRef<{body:string;key:string}|null>(null);
   const caseIdRef=useRef(caseData.id);caseIdRef.current=caseData.id;
+  const priorityDirtyRef=useRef(priorityDirty);priorityDirtyRef.current=priorityDirty;
+  const savingPriorityRef=useRef(savingPriority);savingPriorityRef.current=savingPriority;
   const mountedRef=useRef(true);
   const opSeqRef=useRef(0);
 
@@ -162,7 +167,10 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
     op.current=null;
     opSeqRef.current+=1;
     setBusy(false);
+    setSavingPriority(false);
     setPriority(null);
+    setPriorityVersion(null);
+    setPriorityDirty(false);
     setRelated(null);
     setVisual(null);
     setError('');
@@ -174,6 +182,7 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   useEffect(()=>{
     const controller=new AbortController();
     const targetCaseId=caseData.id;
+    const targetVersion=caseData.version;
     async function load(){
       const tasks:Promise<void>[]=[];
       if(features.priority_rules){
@@ -182,7 +191,10 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
             const r=await api('/cases/'+targetCaseId+'/priority',{signal:controller.signal});
             if(!controller.signal.aborted&&caseIdRef.current===targetCaseId&&mountedRef.current){
               setPriority(r.data);
-              syncPriorityInputs(r.data?.history?.[0]?.inputs);
+              setPriorityVersion(targetVersion);
+              if(!priorityDirtyRef.current&&!savingPriorityRef.current){
+                syncPriorityInputs(r.data?.history?.[0]?.inputs);
+              }
             }
           }catch(e){
             if(!controller.signal.aborted&&caseIdRef.current===targetCaseId&&mountedRef.current){
@@ -219,22 +231,39 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
 
   async function mutate(path:string,body:any){
     const targetCaseId=caseData.id;
+    const isPriority=path==='priority';
+    if(isPriority&&priorityVersion!==caseData.version)return;
     const opSeq=++opSeqRef.current;
-    setBusy(true);setError('');
+    setBusy(true);
+    if(isPriority)setSavingPriority(true);
+    setError('');
     const payload={...body,expected_version:caseData.version};
     const serialized=`${targetCaseId}:${path}:${JSON.stringify(payload)}`;
     if(op.current?.body!==serialized)op.current={body:serialized,key:crypto.randomUUID()};
     try{
       await post('/cases/'+targetCaseId+'/'+path,payload,op.current.key);
       if(caseIdRef.current!==targetCaseId||!mountedRef.current)return;
-      op.current=null;if(path==='priority')setPriorityReason('');else if(path==='related')setLinkReason('');onChanged();
+      op.current=null;
+      if(isPriority){
+        setPriorityDirty(false);
+        setPriorityReason('');
+      }else if(path==='related'){
+        setLinkReason('');
+      }
+      onChanged();
     }catch(e){
       if(caseIdRef.current===targetCaseId&&mountedRef.current)setError((e as Error).message);
     }finally{
-      if(mountedRef.current&&opSeqRef.current===opSeq)setBusy(false);
+      if(mountedRef.current&&opSeqRef.current===opSeq){
+        setBusy(false);
+        if(isPriority)setSavingPriority(false);
+      }
     }
   }
 
+  const priorityReady=priority!==null&&priorityVersion===caseData.version;
+  const priorityLocked=busy||savingPriority||!priorityReady;
+
   if(!Object.values(features).some(Boolean))return null;
-  return <section className="panel"><h2>Optional review context</h2><ErrorNotice error={error}/>{features.priority_rules&&<><h3>Inspection priority</h3>{priority&&<><p>{priority.override_band?'Reviewer override: '+priority.override_band:priority.band} · {priority.score??`${priority.lower}–${priority.upper}`} · {priority.rule_version} · calculated {priority.as_of}</p><p>{priority.limitations}</p><dl>{Object.entries(priority.components).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v===null?'Unknown':String(v)}</dd></div>)}</dl><details><summary>Review priority context and override</summary><form className="access-form" onSubmit={e=>{e.preventDefault();void mutate('priority',{verified_distance_m:distance!==''?Number(distance):null,sensitive_place_source:source,corroboration:corroboration!==''?Number(corroboration):null,corroboration_source:corroborationSource,override_band:override||null,reason:priorityReason})}}><label>Verified sensitive-place distance in meters<input type="number" min="0" max="1000000" value={distance} onChange={e=>setDistance(e.target.value)}/></label><label>Sensitive-place source and verification<input value={source} maxLength={500} onChange={e=>setSource(e.target.value)} required={distance!==''}/></label><label>Corroboration<select value={corroboration} onChange={e=>setCorroboration(e.target.value)}><option value="">Unknown</option><option value="0">Reviewed: none</option><option value="0.5">Independent corroboration</option><option value="1">Field observation</option></select></label><label>Corroboration source<input value={corroborationSource} maxLength={500} required={corroboration!==''} onChange={e=>setCorroborationSource(e.target.value)}/></label><label>Priority override<select value={override} onChange={e=>setOverride(e.target.value)}><option value="">Use calculated band</option><option value="inspect_first">Inspect first</option><option value="routine">Routine</option><option value="lower">Lower</option></select></label><label>Priority reason<textarea value={priorityReason} required onChange={e=>setPriorityReason(e.target.value)}/></label><button className="button" disabled={busy||!navigator.onLine}>Record priority review</button></form><h4>Context history</h4>{priority.history.map((h:any)=><p key={h.id}>{h.created_at} · {h.reason} · {JSON.stringify(h.inputs)}</p>)}</details></>}</>}{features.related_observations&&<><h3>Related observations</h3>{related&&<><p>{related.limitations}</p><label>Link reason<input value={linkReason} maxLength={2000} onChange={e=>setLinkReason(e.target.value)}/></label>{!related.candidates.length&&<p>No direct located candidates in this window.</p>}{related.candidates.map((x:any)=><article key={x.id}><a href={'/console/cases/'+x.id}>{x.landmark_text||x.id.slice(0,8)}</a><p>{x.distance_m}m{x.accuracy_m!=null?` · ±${Math.round(x.accuracy_m)}m`:''} · {x.observed_at} · {x.byte_reuse?'Exact byte reuse; independence not established':'No matched byte hash'}</p><button className="button secondary" disabled={busy||!linkReason.trim()||!navigator.onLine||related.links.some((l:any)=>l.related_case_id===x.id||l.case_id===x.id)} onClick={()=>void mutate('related',{related_case_id:x.id,reason:linkReason})}>Link observation {x.id.slice(0,8)}</button></article>)}<h4>Direct link history</h4>{related.links.map((l:any,i:number)=><p key={i}>{l.created_at} · {l.reason} · <a href={'/console/cases/'+(l.case_id===caseData.id?l.related_case_id:l.case_id)}>Open linked case</a></p>)}</>}</>}{features.visual_cue_ai&&<details><summary>Visual-cue assistance</summary><p>{visual?.state||'Loading'} · {visual?.reason}</p><p>{visual?.limitations}</p></details>}</section>;
+  return <section className="panel"><h2>Optional review context</h2><ErrorNotice error={error}/>{features.priority_rules&&<><h3>Inspection priority</h3>{priority&&<><p>{priority.override_band?'Reviewer override: '+priority.override_band:priority.band} · {priority.score??`${priority.lower}–${priority.upper}`} · {priority.rule_version} · calculated {priority.as_of}</p><p>{priority.limitations}</p><dl>{Object.entries(priority.components).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v===null?'Unknown':String(v)}</dd></div>)}</dl><details><summary>Review priority context and override</summary><form className="access-form" onSubmit={e=>{e.preventDefault();if(priorityLocked)return;void mutate('priority',{verified_distance_m:distance!==''?Number(distance):null,sensitive_place_source:source,corroboration:corroboration!==''?Number(corroboration):null,corroboration_source:corroborationSource,override_band:override||null,reason:priorityReason})}}><fieldset disabled={priorityLocked}><label>Verified sensitive-place distance in meters<input type="number" min="0" max="1000000" value={distance} onChange={e=>{setPriorityDirty(true);setDistance(e.target.value)}}/></label><label>Sensitive-place source and verification<input value={source} maxLength={500} onChange={e=>{setPriorityDirty(true);setSource(e.target.value)}} required={distance!==''}/></label><label>Corroboration<select value={corroboration} onChange={e=>{setPriorityDirty(true);setCorroboration(e.target.value)}}><option value="">Unknown</option><option value="0">Reviewed: none</option><option value="0.5">Independent corroboration</option><option value="1">Field observation</option></select></label><label>Corroboration source<input value={corroborationSource} maxLength={500} required={corroboration!==''} onChange={e=>{setPriorityDirty(true);setCorroborationSource(e.target.value)}}/></label><label>Priority override<select value={override} onChange={e=>{setPriorityDirty(true);setOverride(e.target.value)}}><option value="">Use calculated band</option><option value="inspect_first">Inspect first</option><option value="routine">Routine</option><option value="lower">Lower</option></select></label><label>Priority reason<textarea value={priorityReason} required onChange={e=>{setPriorityDirty(true);setPriorityReason(e.target.value)}}/></label><button className="button" disabled={priorityLocked||!navigator.onLine}>{savingPriority?'Saving priority review…':'Record priority review'}</button></fieldset></form><h4>Context history</h4>{priority.history.map((h:any)=><p key={h.id}>{h.created_at} · {h.reason} · {JSON.stringify(h.inputs)}</p>)}</details></>}</>}{features.related_observations&&<><h3>Related observations</h3>{related&&<><p>{related.limitations}</p><label>Link reason<input value={linkReason} maxLength={2000} onChange={e=>setLinkReason(e.target.value)}/></label>{!related.candidates.length&&<p>No direct located candidates in this window.</p>}{related.candidates.map((x:any)=><article key={x.id}><a href={'/console/cases/'+x.id}>{x.landmark_text||x.id.slice(0,8)}</a><p>{x.distance_m}m{x.accuracy_m!=null?` · ±${Math.round(x.accuracy_m)}m`:''} · {x.observed_at} · {x.byte_reuse?'Exact byte reuse; independence not established':'No matched byte hash'}</p><button className="button secondary" disabled={busy||!linkReason.trim()||!navigator.onLine||related.links.some((l:any)=>l.related_case_id===x.id||l.case_id===x.id)} onClick={()=>void mutate('related',{related_case_id:x.id,reason:linkReason})}>Link observation {x.id.slice(0,8)}</button></article>)}<h4>Direct link history</h4>{related.links.map((l:any,i:number)=><p key={i}>{l.created_at} · {l.reason} · <a href={'/console/cases/'+(l.case_id===caseData.id?l.related_case_id:l.case_id)}>Open linked case</a></p>)}</>}</>}{features.visual_cue_ai&&<details><summary>Visual-cue assistance</summary><p>{visual?.state||'Loading'} · {visual?.reason}</p><p>{visual?.limitations}</p></details>}</section>;
 }
