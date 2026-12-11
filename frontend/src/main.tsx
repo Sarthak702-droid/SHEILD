@@ -61,7 +61,9 @@ import {
   pauseForSignIn,
   prepare,
   preparedSiteIds,
-  draftWithConfig,
+  applyDraftConfig,
+  categoryOffered,
+  CATEGORY_RECHOOSE,
   putMeta,
   readActorEpoch,
   queueReport,
@@ -608,6 +610,8 @@ function App() {
       reload();
     } catch (e) {
       setNotice({text: (e as Error).message, error: true});
+      // A partial preparation still committed some sites and tasks; reload readiness without claiming success.
+      reload();
     }
   };
 
@@ -1163,18 +1167,15 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
           }
           if (cancelled) return;
           if (cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
-          // Site configuration changed since this draft was started: refresh its category choices.
-          const latest = currentDraft.current?.id === d.id ? currentDraft.current : null;
-          const updated = latest && draftWithConfig(latest, cachedCfg);
-          if (updated) {
-            // The restored draft is already shown; a failed category refresh keeps it as it was.
-            try {
-              await saveDraft(updated);
-              if (cancelled) return;
+          // Site configuration changed since this draft was started: refresh its category choices on the
+          // latest stored copy. The restored draft is already shown; a failed refresh keeps it as it was.
+          try {
+            const updated = await applyDraftConfig(user.id, d.id, cachedCfg);
+            if (updated && !cancelled && currentDraft.current?.id === d.id) {
               currentDraft.current = updated;
               setDraft(updated);
-            } catch {}
-          }
+            }
+          } catch {}
         } else {
           const defaultSite = sitesFor(user, 'report.create')[0]?.site_id || '';
           let cfg = (await readMeta('config:' + user.id + ':' + defaultSite)) || (await readMeta('config:' + user.id));
@@ -1296,6 +1297,11 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
     if (!usableLocation(current.location) && !landmarkVal.trim()) {
       nextFieldErrors.landmark = t('error.requiredLocation');
     }
+    if (!categoryOffered(current)) {
+      setError(CATEGORY_RECHOOSE);
+      categoryRef.current?.focus();
+      return;
+    }
     if (nextFieldErrors.observed || nextFieldErrors.landmark) {
       setFieldErrors(nextFieldErrors);
       setError(nextFieldErrors.landmark || nextFieldErrors.observed || t('error.fields'));
@@ -1391,6 +1397,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                 value={draft.category}
                 onChange={(e) => change({category: e.target.value})}
               >
+                {!categoryOffered(draft) && <option value={draft.category} disabled>{draft.category} (no longer offered; choose another)</option>}
                 {(draft.category_options||[{code:'dust_event',label:t('report.dust')},{code:'road_condition',label:t('report.road')},{code:'other',label:t('report.other')}]).map(c=><option key={c.code} value={c.code}>{c.label}</option>)}
               </select>
             </label>
@@ -2021,6 +2028,8 @@ function Tasks({user, tick}: {user: User; tick: number}) {
       setError('');
     } catch (e) {
       setError((e as Error).message);
+      // Tasks may have been refreshed before a site failed; show what was committed.
+      setItems(await db.tasks.where('owner').equals(user.id).toArray().catch(() => items));
     } finally {
       setBusy(false);
     }
