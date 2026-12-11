@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 import hashlib,os,secrets,uuid,time,json
 from datetime import datetime,timezone,timedelta,date
 from pathlib import Path
@@ -23,6 +24,8 @@ from .invitations import router as invitation_router
 from .configuration import router as configuration_router,configuration,validate_choice
 app.include_router(invitation_router)
 app.include_router(configuration_router)
+from .sync import router as sync_router
+app.include_router(sync_router)
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
 OBJECTS=configured_store(MEDIA)
 ph=PasswordHasher();dummy=ph.hash(secrets.token_hex(16))
@@ -87,7 +90,7 @@ def login(body:Login,request:Request,response:Response):
     with transaction() as c:
         if one(c,"SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s AND NOT successful AND occurred_at>now()-interval '10 minutes'",(key,))['n']>=20:fail(429,'Too many attempts. Wait ten minutes before trying again.')
         attempt=one(c,'INSERT INTO login_attempts(key_hash) VALUES(%s) RETURNING id',(key,))['id']
-        u=one(c,'SELECT * FROM users WHERE identifier=%s AND active',(body.identifier.lower(),))
+        u=one(c,'SELECT * FROM local_login_identity(%s)',(body.identifier.lower(),))
     try:valid=ph.verify(u['password_hash'] if u else dummy,body.password)
     except (VerifyMismatchError,InvalidHashError):valid=False
     if not valid or not u:fail(401,'Identifier or password is incorrect.')
@@ -99,7 +102,7 @@ def login(body:Login,request:Request,response:Response):
     return envelope({'id':u['id'],'display_name':u['display_name'],'csrf_token':csrf},request)
 @app.get('/api/v1/session')
 def session(request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         memberships=[]
         for m in u['memberships']:
             s=one(c,'SELECT name FROM sites WHERE id=%s AND active',(m['site_id'],))
@@ -132,18 +135,18 @@ def logout(request:Request,response:Response):
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'field.sync')
-    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id);geo=site_geofence_summary(c,site_id)
+    with authorized_transaction(u) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id);geo=site_geofence_summary(c,site_id)
     return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'geofence':geo,'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
 @app.get('/api/v1/devices')
 def list_devices(request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
-        devices=rows(c,'SELECT id,created_at,revoked_at,revocation_reason FROM devices WHERE user_id=%s ORDER BY created_at DESC,id DESC LIMIT 100',(u['id'],))
+    with authorized_transaction(u) as c:
+        devices=rows(c,'SELECT id,created_at,revoked_at,revocation_reason FROM devices WHERE user_id=%s ORDER BY (revoked_at IS NOT NULL),created_at DESC,id DESC LIMIT 100',(u['id'],))
     return envelope({'devices':devices,'active_limit':DEVICE_LIMIT},request)
 
 @app.post('/api/v1/devices',status_code=201)
 def device(request:Request,u=Depends(actor)):
     if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('devices:'+str(u['tenant_id'])+':'+str(u['id']),))
         if one(c,'SELECT count(*) AS n FROM devices WHERE user_id=%s AND revoked_at IS NULL',(u['id'],))['n']>=DEVICE_LIMIT:fail(409,'The active device limit is reached. Revoke an unused registration in Account security.')
         id=ident();c.execute('INSERT INTO devices(id,tenant_id,user_id) VALUES(%s,%s,%s)',(id,u['tenant_id'],u['id']))
@@ -152,7 +155,7 @@ def device(request:Request,u=Depends(actor)):
 
 @app.post('/api/v1/devices/{device_id}/revoke')
 def revoke_device(device_id:uuid.UUID,body:Explain,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('devices:'+str(u['tenant_id'])+':'+str(u['id']),))
         def perform():
             target=one(c,'SELECT * FROM devices WHERE id=%s AND user_id=%s FOR UPDATE',(device_id,u['id']))
@@ -194,7 +197,7 @@ def create(body:Report,request:Request,u=Depends(actor)):
     # configuration revision is published. The resolved revision is stored on the row.
     payload=body.model_dump(mode='json')
     if body.config_revision is None:payload.pop('config_revision',None)
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         def perform():
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_report_id),))
             old=one(c,'SELECT * FROM reports WHERE client_report_id=%s',(body.client_report_id,))
@@ -230,20 +233,20 @@ def own(request:Request,mine:bool=True,client_report_id:uuid.UUID|None=None,curs
         offset=int(cursor or '0')
         if not 0<=offset<=10000:raise ValueError
     except ValueError:fail(400,'Invalid cursor.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         rs=rows(c,'SELECT * FROM reports WHERE reporter_id=%s AND (%s::uuid IS NULL OR client_report_id=%s) ORDER BY received_at DESC,id DESC LIMIT 21 OFFSET %s',(u['id'],client_report_id,client_report_id,offset))
         result=[report_view(c,u,r) for r in rs[:20] if operational(u,r['site_id'])]
     return {**envelope(result,request),'next_cursor':str(offset+20) if len(rs)>20 else None}
 @app.get('/api/v1/reports/{report_id}')
 def report_get(report_id:uuid.UUID,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         r=resource(c,'reports',report_id);can_report(c,u,r);result=report_view(c,u,r)
     return envelope(result,request)
 
 @app.get('/api/v1/cases')
 def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,u=Depends(actor)):
     require_capability(u,site_id,'case.review')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         anchor=None
         if cursor:
             anchor=one(c,"SELECT CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END AS band,r.received_at,c.id FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.id=%s AND c.site_id=%s",(cursor,site_id))
@@ -262,7 +265,7 @@ def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:d
     return {**envelope(result,request),'next_cursor':str(rs[19]['id']) if len(rs)>20 else None, 'refresh_policy':'Bounded keyset pages; refresh when states change'}
 @app.get('/api/v1/cases/{case_id}')
 def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         x=resource(c,'cases',case_id);require_capability(u,x['site_id'],'case.review');r=resource(c,'reports',x['primary_report_id'])
         x['report']=report_view(c,u,r);x['events']=rows(c,'SELECT event_type,payload,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(case_id,))
         x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id,visit_accuracy_m,visit_distance_m,ST_X(visit_location::geometry) AS visit_longitude,ST_Y(visit_location::geometry) AS visit_latitude FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
@@ -273,7 +276,7 @@ def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
     return envelope(x,request)
 
 def case_command(id,body,request,u,run):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         x=resource(c,'cases',id);require_capability(u,x['site_id'],'case.review')
         def perform():
             case=lock_case(c,id,body.expected_version)
@@ -317,13 +320,13 @@ def mitigation(case_id:uuid.UUID,body:Mitigation,request:Request,u=Depends(actor
 @app.get('/api/v1/tasks')
 def tasks(request:Request,mine:bool=True,u=Depends(actor)):
     if not mine:fail(403,'Only your assigned tasks are available here.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
         rs=[x for x in rs if assigned_task(u,x)]
     return envelope(rs,request)
 @app.get('/api/v1/tasks/{task_id}')
 def task_get(task_id:uuid.UUID,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         t=resource(c,'tasks',task_id)
         if not assigned_task(u,t) and not permits(u,t['site_id'],'case.review'):fail(404,'Task not available.')
         ca=resource(c,'cases',t['case_id']);r=resource(c,'reports',ca['primary_report_id'])
@@ -337,7 +340,7 @@ def validate_evidence(c,u,case,task,ids):
         if m['report_id']!=case['primary_report_id'] or m['task_id']!=task['id'] or m['state']!='ready':fail(422,'Evidence must be ready and belong to this task and case.')
 
 def result_command(task_id,body,request,u,kind):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         t=resource(c,'tasks',task_id)
         require_task(u,t)
         def perform():
@@ -366,7 +369,7 @@ def inspection(task_id:uuid.UUID,body:Inspection,request:Request,u=Depends(actor
 def action(task_id:uuid.UUID,body:Action,request:Request,u=Depends(actor)):return result_command(task_id,body,request,u,'action')
 @app.post('/api/v1/cases/{case_id}/closure-requests')
 def closure_request(case_id:uuid.UUID,body:Closure,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         ca=resource(c,'cases',case_id);require(u,ca['site_id'],{'inspector','contractor','reviewer'})
         def perform():
             x=lock_case(c,case_id,body.expected_version)
@@ -401,7 +404,7 @@ def reopen(case_id:uuid.UUID,body:Reopen,request:Request,u=Depends(actor)):
 
 @app.post('/api/v1/reports/{report_id}/media',status_code=201)
 def reserve(report_id:uuid.UUID,body:Media,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         r=resource(c,'reports',report_id)
         if body.purpose=='source':
             if r['reporter_id']!=u['id'] and 'reviewer' not in roles(u,r['site_id']):fail(403,'Source upload is not permitted.')
@@ -425,7 +428,7 @@ def reserve(report_id:uuid.UUID,body:Media,request:Request,u=Depends(actor)):
     return envelope(out,request)
 @app.put('/api/v1/media/{media_id}/bytes')
 async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         m=resource(c,'media_assets',media_id);verify_url(request,m,u,'upload')
         authorize_upload(c,u,m)
         if m['state'] not in ['reserved','uploading']:fail(409,'This upload was already finalized.')
@@ -476,7 +479,7 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
         # Network I/O happens outside the DB transaction; only a completed object is published.
         await run_in_threadpool(OBJECTS.write,key,bytes(data),m['mime']);stored=True
         current_actor=await run_in_threadpool(actor,request)
-        with transaction(current_actor['tenant_id']) as c:
+        with authorized_transaction(current_actor) as c:
             current=one(c,'SELECT * FROM media_assets WHERE id=%s FOR UPDATE',(media_id,))
             if not current:fail(404,'Photo is no longer in your scope.')
             authorize_upload(c,current_actor,current)
@@ -504,7 +507,7 @@ def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
         asset=resource(c,'media_assets',media_id)
         authorize_upload(c,u,asset)
         return asset
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         snapshot=authorized(c)
         replay=command_replay(c,u,request,{})
         if replay is not None:return envelope(replay,request)
@@ -512,7 +515,7 @@ def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
     # A slow Storage service never holds a database connection or row lock.
     try:present=OBJECTS.exists(key) if key else False
     except OSError:fail(503,'Private storage is unavailable. Your report is retained; retry validation.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         authorized(c)
         def perform():
             asset=one(c,'SELECT * FROM media_assets WHERE id=%s FOR UPDATE',(media_id,))
@@ -527,7 +530,7 @@ def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
     return envelope(out,request)
 @app.get('/api/v1/media/{media_id}/download')
 def download(media_id:uuid.UUID,request:Request,variant:Literal['derivative','original']='derivative',u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         m=resource(c,'media_assets',media_id);can_media(c,u,m,original=(variant=='original'))
         if m['state']!='ready':fail(409,'This photo is not ready. The report remains available.')
         c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'media_original_view' if variant=='original' else 'media_view',media_id,request.state.request_id))
@@ -535,7 +538,7 @@ def download(media_id:uuid.UUID,request:Request,variant:Literal['derivative','or
     return envelope(out,request)
 @app.get('/api/v1/media/{media_id}/bytes')
 def media_bytes(media_id:uuid.UUID,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         m=resource(c,'media_assets',media_id)
         kind=request.query_params.get('kind','download')
         can_media(c,u,m,original=(kind=='original'))

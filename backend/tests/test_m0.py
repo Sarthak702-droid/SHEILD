@@ -31,6 +31,7 @@ def login(name):
  return c
 
 def post(c,path,data,key=None,status=200):
+ if '/configuration/' in path and path.endswith('/publish') and getattr(c,'configuration_approver',None):c=c.configuration_approver
  r=c.post('/api/v1'+path,json=data,headers={'Idempotency-Key':key or str(uuid.uuid4())})
  assert r.status_code==status,r.text
  return r.json()['data']
@@ -568,10 +569,58 @@ def test_device_registrations_are_bounded_owned_and_audited(monkeypatch):
  with admin() as connection:
   assert connection.execute("SELECT count(*) AS n FROM audit_events WHERE action='device_revoked' AND resource_id=%s",(did,)).fetchone()['n']==1
   assert connection.execute('SELECT revocation_reason FROM devices WHERE id=%s',(did,)).fetchone()['revocation_reason']=='Lost synthetic device'
- assert c.post('/api/v1/devices',json={}).status_code==201
+ replacement=c.post('/api/v1/devices',json={});assert replacement.status_code==201
+ active_id=replacement.json()['data']['device_id']
+ history=[uuid.uuid4() for _ in range(101)]
+ try:
+  with admin() as connection:
+   for hid in history:connection.execute("INSERT INTO devices(id,tenant_id,user_id,created_at,revoked_at) VALUES(%s,%s,%s,now()+interval '1 day',now())",(hid,TENANT,USER['reporter']['id']))
+  assert any(str(row['id'])==active_id for row in c.get('/api/v1/devices').json()['data']['devices'])
+ finally:
+  with admin() as connection:connection.execute('DELETE FROM devices WHERE id=ANY(%s::uuid[])',(history,))
 
 
 @pytest.mark.parametrize('key',['','short','REPLACE_WITH_GENERATED_RANDOM_VALUE','example-'+'x'*48])
 def test_managed_signing_key_rejects_weak_and_placeholder_values(key):
  from backend.app.supabase_auth import validate_signing_key
  with pytest.raises(RuntimeError,match='MEDIA_SIGNING_KEY'):validate_signing_key(key)
+
+@pytest.mark.parametrize('deactivate',['membership','site','user'])
+def test_operational_command_rechecks_actor_after_dependency_resolution(deactivate):
+ from backend.app import main
+ from backend.app.security import actor
+ c=login('reporter')
+ # Capture exactly the snapshot a dependency resolved before a concurrent revoke.
+ from starlette.requests import Request
+ request=Request({'type':'http','headers':[(b'cookie',('shield_session='+c.cookies.get('shield_session')).encode())],'method':'GET','path':'/api/v1/session','query_string':b''})
+ old=actor(request)
+ try:
+  with admin() as connection:
+   if deactivate=='membership':connection.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))
+   elif deactivate=='site':connection.execute('UPDATE sites SET active=false WHERE id=%s',(SITE,))
+   else:connection.execute('UPDATE users SET active=false WHERE id=%s',(USER['reporter']['id'],))
+  main.app.dependency_overrides[actor]=lambda:old
+  payload={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':datetime.now(timezone.utc).isoformat(),'landmark_text':'Synthetic stale actor request'}
+  response=c.post('/api/v1/reports',json=payload,headers={'Idempotency-Key':str(uuid.uuid4())})
+  assert response.status_code in (401,403),response.text
+  with admin() as connection:assert connection.execute('SELECT count(*) AS n FROM reports WHERE client_report_id=%s',(payload['client_report_id'],)).fetchone()['n']==0
+ finally:
+  main.app.dependency_overrides.pop(actor,None)
+  with admin() as connection:
+   connection.execute('UPDATE users SET active=true WHERE id=%s',(USER['reporter']['id'],))
+   connection.execute('UPDATE sites SET active=true WHERE id=%s',(SITE,))
+   connection.execute("UPDATE memberships SET active=true WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))
+
+
+def test_authorization_scope_locks_membership_until_command_commit():
+ import psycopg.errors
+ from backend.app.security import actor,authorized_transaction
+ from starlette.requests import Request
+ c=login('reporter')
+ request=Request({'type':'http','headers':[(b'cookie',('shield_session='+c.cookies.get('shield_session')).encode())],'method':'GET','path':'/api/v1/session','query_string':b''})
+ user=actor(request)
+ with authorized_transaction(user):
+  with pytest.raises(psycopg.errors.LockNotAvailable):
+   with admin() as concurrent:
+    concurrent.execute("SET LOCAL lock_timeout='100ms'")
+    concurrent.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))

@@ -1,7 +1,8 @@
+import {publishByIndependentOwner} from './helpers/configuration';
 import {test,expect,type Page} from '@playwright/test';import fs from 'node:fs';import path from 'node:path';import {execFileSync} from 'node:child_process';
 const root=path.resolve(import.meta.dirname,'../..'),creds=JSON.parse(fs.readFileSync(path.join(root,'.runtime/demo-accounts.json'),'utf8'));
 async function login(page:Page,name:string){await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).not.toHaveURL(/\/login$/)}
-function seedOwner(){execFileSync(path.join(root,'.venv/bin/python'),['-c',"import os,json,psycopg;from pathlib import Path;from urllib.parse import urlsplit;assert urlsplit(os.environ['ADMIN_DATABASE_URL']).path.startswith('/shield_access_check_');d=json.loads(Path('.runtime/demo-accounts.json').read_text());u=next(x['id'] for x in d['accounts'] if x['identifier']=='admin@shield.demo');c=psycopg.connect(os.environ['ADMIN_DATABASE_URL']);c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(u,'tenant_admin'));c.commit();c.close()"],{cwd:root,stdio:'pipe'})}
+function seedOwner(){execFileSync(path.join(root,'.venv/bin/python'),['-c',"import os,json,psycopg;from pathlib import Path;from urllib.parse import urlsplit;assert urlsplit(os.environ['ADMIN_DATABASE_URL']).path.startswith('/shield_access_check_');d=json.loads(Path('.runtime/demo-accounts.json').read_text());u=next(x['id'] for x in d['accounts'] if x['identifier']=='admin@shield.demo');c=psycopg.connect(os.environ['ADMIN_DATABASE_URL']);c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(u,'tenant_admin'));v=next(x['id'] for x in d['accounts'] if x['identifier']=='reviewer2@shield.demo');c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(v,'reviewer'));c.commit();c.close()"],{cwd:root,stdio:'pipe'})}
 const optionalToolLabels=['Explainable inspection priority','Related observations','Approximate observation map','Visual-cue status'];
 async function revokeExportGrant(admin:Page,reason:string){
  await admin.getByRole('button',{name:/Manage access for Reviewer · demo/,exact:true}).click();
@@ -18,8 +19,8 @@ async function publishOptionalTools(admin:Page,enabled:boolean,changeReason:stri
  await admin.getByRole('button',{name:'Submit configuration proposal'}).click();
  await expect(admin.getByRole('status').filter({hasText:'Proposal saved'})).toBeVisible();
  await admin.getByRole('textbox',{name:'Publication approval reason',exact:true}).fill(approvalReason);
- await admin.getByRole('button',{name:/Publish revision/}).last().click();
- await expect(admin.getByRole('status').filter({hasText:/revision .* published/})).toBeVisible();
+ await expect(admin.getByRole('button',{name:/Publish revision/}).last()).toBeDisabled();
+ await publishByIndependentOwner(admin,approvalReason);
 }
 test('E08 private export grant, actual CSV, printable snapshot and online revocation',async({browser})=>{
  const a=await browser.newContext(),r=await browser.newContext(),admin=await a.newPage(),review=await r.newPage();

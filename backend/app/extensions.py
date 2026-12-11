@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 """Scoped P1 exports and opt-in M1 review context; no external feeds or automatic decisions."""
 import csv,hashlib,hmac,io,json,math,os,uuid
 import psycopg
@@ -8,7 +9,7 @@ from psycopg.types.json import Jsonb
 from .db import transaction,one,rows
 from .security import actor,require_capability,fail,ident,safe,command,resource,lock_case,event
 from .models import Explain,Strict
-from .configuration import configuration
+from .configuration import configuration,DEFAULT
 from .geofencing import evaluate_report_geofence,list_sensitive_places,nearest_sensitive_for_report,site_geofence_summary
 router=APIRouter(prefix='/api/v1')
 FLAGS=('priority_rules','related_observations','observation_map','visual_cue_ai')
@@ -28,11 +29,11 @@ class ExportGrant(Explain):
 def export_grant(body:ExportGrant,request:Request,u=Depends(actor)):
     require_capability(u,body.site_id,'access.manage')
     if str(body.user_id)==str(u['id']):fail(403,'Another site administrator must change your export privilege.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('access:'+str(body.site_id),))
-        if not one(c,"SELECT 1 FROM memberships WHERE site_id=%s AND user_id=%s AND role='tenant_admin' AND active",(body.site_id,u['id'])):fail(403,'Administration access was revoked.')
+        if not one(c,"SELECT 1 FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.site_id=%s AND m.user_id=%s AND m.role='tenant_admin' AND m.active AND s.active",(body.site_id,u['id'])):fail(403,'Administration access was revoked.')
         def perform():
-            if body.active and not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.site_id=%s AND m.user_id=%s AND m.role='reviewer' AND m.active AND u.active",(body.site_id,body.user_id)):fail(409,'Export access requires a currently active reviewer at this site.')
+            if body.active and not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN sites s ON s.id=m.site_id AND s.active WHERE m.site_id=%s AND m.user_id=%s AND m.role='reviewer' AND m.active AND u.active",(body.site_id,body.user_id)):fail(409,'Export access requires a currently active reviewer at this site.')
             old=one(c,'SELECT version FROM site_export_grants WHERE site_id=%s AND user_id=%s ORDER BY version DESC LIMIT 1',(body.site_id,body.user_id))
             version=old['version'] if old else 0
             if version!=body.expected_version:fail(409,'Export grant changed. Refresh before retrying.')
@@ -63,16 +64,19 @@ def create_export(body:ExportRequest,request:Request,u=Depends(actor)):
     # key instead. Retry once: the new snapshot then replays the first export's receipt.
     for attempt in range(2):
         try:
-            with transaction(u['tenant_id'],repeatable_read=True) as c:
+            with authorized_transaction(u,repeatable_read=True) as c:
                 export_access(c,u,body.site_id)
                 def perform():
                     data=rows(c,"SELECT c.id AS case_id,c.status,c.disposition,r.id AS report_id,r.category,r.landmark_text,r.description,r.observed_at,r.received_at FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND r.received_at >= %s::date AND r.received_at < %s::date+1 AND (%s OR c.status=ANY(%s)) ORDER BY r.received_at,c.id LIMIT 501",(body.site_id,body.received_from,body.received_to,not body.states,body.states))
                     if len(data)>500:fail(422,'More than 500 cases match. Narrow the date range or state filter.')
+                    ids=[item['case_id'] for item in data]
+                    timelines={case_id:[] for case_id in ids};results={case_id:[] for case_id in ids}
+                    for row in rows(c,'SELECT case_id,event_type,version,occurred_at FROM case_events WHERE case_id=ANY(%s::uuid[]) ORDER BY case_id,version',(ids,)):
+                        case_id=row.pop('case_id');timelines[case_id].append(row)
+                    for row in rows(c,'SELECT case_id,kind,payload,created_at FROM results WHERE case_id=ANY(%s::uuid[]) ORDER BY case_id,created_at,id',(ids,)):
+                        results[row['case_id']].append({'kind':row['kind'],'created_at':row['created_at'],**{key:row['payload'][key] for key in ('finding','action_type','visited_at','occurred_at','note') if key in row['payload']}})
                     for item in data:
-                        item['timeline']=rows(c,'SELECT event_type,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(item['case_id'],))
-                        item['results']=rows(c,'SELECT kind,payload,created_at FROM results WHERE case_id=%s ORDER BY created_at,id',(item['case_id'],))
-                        # Result provenance without staff identity, evidence URLs or arbitrary payload keys.
-                        item['results']=[{'kind':r['kind'],'created_at':r['created_at'],**{k:r['payload'][k] for k in ('finding','action_type','visited_at','occurred_at','note') if k in r['payload']}} for r in item['results']]
+                        item['timeline']=timelines[item['case_id']];item['results']=results[item['case_id']]
                     eid=ident();c.execute("INSERT INTO private_exports(id,tenant_id,site_id,actor_id,filters,snapshot,expires_at) VALUES(%s,%s,%s,%s,%s,%s,now()+interval '15 minutes')",(eid,u['tenant_id'],body.site_id,u['id'],Jsonb(body.model_dump(mode='json')),Jsonb(safe(data))));audit(c,u,'export_created',eid)
                     return {'id':eid,'state':'ready','count':len(data),'expires_in_seconds':900}
                 result=command(c,u,request,body.model_dump(mode='json'),perform)
@@ -81,7 +85,7 @@ def create_export(body:ExportRequest,request:Request,u=Depends(actor)):
             if attempt:raise
 @router.get('/exports')
 def export_history(site_id:uuid.UUID,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         export_access(c,u,site_id)
         items=rows(c,"SELECT id,filters,created_at,expires_at,CASE WHEN expires_at>now() THEN 'ready' ELSE 'expired' END AS state FROM private_exports WHERE site_id=%s AND actor_id=%s ORDER BY created_at DESC,id DESC LIMIT 30",(site_id,u['id']))
     return {'data':safe(items)}
@@ -91,7 +95,7 @@ def cell(v):
     return text
 @router.get('/exports/{export_id}')
 def download_export(export_id:uuid.UUID,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         item=resource(c,'private_exports',export_id)
         if item['actor_id']!=u['id']:fail(404,'Export is not available to this account.')
         export_access(c,u,item['site_id'])
@@ -109,7 +113,7 @@ def public_config():return {'data':{'public_landing':os.environ.get('SHIELD_PUBL
 @router.get('/sites/{site_id}/map')
 def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,u=Depends(actor)):
     if received_to<received_from or (received_to-received_from).days>31:fail(422,'Map date window must be at most 31 days.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         enabled(c,u,site_id,'observation_map')
         points=rows(c,"""
             SELECT c.id,c.status,r.observed_at,r.landmark_text,
@@ -146,13 +150,13 @@ class LinkRequest(Explain):
     expected_version:int=Field(ge=1)
 @router.get('/cases/{case_id}/related')
 def related(case_id:uuid.UUID,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'related_observations')
         found=candidates(c,case);links=rows(c,'SELECT case_id,related_case_id,reason,created_at FROM case_links WHERE site_id=%s AND (case_id=%s OR related_case_id=%s) ORDER BY created_at',(case['site_id'],case_id,case_id))
     return {'data':safe({'candidates':found,'links':links,'limitations':'250m / 24h candidate window is a design hypothesis. Exact byte reuse is not proof of fraud. Links preserve each original and do not imply a common source.'})}
 @router.post('/cases/{case_id}/related')
 def link_related(case_id:uuid.UUID,body:LinkRequest,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'related_observations')
         def perform():
             pair=sorted([str(case_id),str(body.related_case_id)]);c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('related:'+':'.join(pair),))
@@ -181,40 +185,44 @@ class PriorityReview(Explain):
         if self.verified_distance_m is not None and not self.sensitive_place_source.strip():raise ValueError('Verified proximity requires source provenance.')
         if self.corroboration is not None and not self.corroboration_source.strip():raise ValueError('Corroboration requires source provenance.')
         return self
+def priority_contexts(c,cases,as_of):
+    if not cases:return {}
+    ids=[case['id'] for case in cases];report_ids=[case['primary_report_id'] for case in cases]
+    site=cases[0]['site_id'];flags=feature_flags(c,site)
+    reports={row['id']:row for row in rows(c,'SELECT id,site_id,location,accuracy_m,received_at,observed_at FROM reports WHERE id=ANY(%s::uuid[])',(report_ids,))}
+    history={case_id:[] for case_id in ids}
+    for row in rows(c,"SELECT case_id,id,inputs,reason,created_at FROM (SELECT p.*,row_number() OVER(PARTITION BY case_id ORDER BY created_at DESC,id DESC) AS position FROM priority_reviews p WHERE case_id=ANY(%s::uuid[]) AND created_at<=%s) ranked WHERE position<=30 ORDER BY case_id,created_at DESC,id DESC",(ids,as_of)):
+        case_id=row.pop('case_id');history[case_id].append(row)
+    counts={}
+    if flags['related_observations']:
+        counts={row['report_id']:row['n'] for row in rows(c,"SELECT s.id AS report_id,LEAST(count(DISTINCT r.reporter_id),count(DISTINCT COALESCE(bytes.sha,r.reporter_id::text))) AS n FROM reports s JOIN reports r ON r.site_id=s.site_id AND r.received_at<=%s AND r.location IS NOT NULL AND r.accuracy_m<=250 AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 LEFT JOIN LATERAL(SELECT min(m.sha256) AS sha FROM media_assets m WHERE m.report_id=r.id AND m.sha256 IS NOT NULL AND m.purpose='source' AND m.state='ready') bytes ON true WHERE s.id=ANY(%s::uuid[]) AND s.location IS NOT NULL AND s.accuracy_m<=250 GROUP BY s.id",(as_of,report_ids))}
+    suggested={};verified={}
+    for only_verified,target in [(False,suggested),(True,verified)]:
+        nearest=rows(c,"SELECT r.id AS report_id,sp.* FROM reports r LEFT JOIN LATERAL(SELECT p.id,p.name,p.kind,p.source,p.verified,p.verified_at,round(ST_Distance(p.location,r.location)::numeric,1)::float AS distance_m FROM sensitive_places p WHERE p.site_id=r.site_id AND (NOT %s OR p.verified) AND ST_DWithin(p.location,r.location,50000) ORDER BY ST_Distance(p.location,r.location),p.id LIMIT 1) sp ON true WHERE r.id=ANY(%s::uuid[]) AND r.location IS NOT NULL",(only_verified,report_ids))
+        for row in nearest:
+            report_id=row.pop('report_id');target[report_id]=row if row['id'] else None
+    contexts={}
+    for case in cases:
+        report=reports[case['primary_report_id']];past=history[case['id']];inputs=past[0]['inputs'] if past else {}
+        usable=report['location'] is not None and report['accuracy_m'] is not None and report['accuracy_m']<=250
+        sensitive=verified.get(report['id']);distance=inputs.get('verified_distance_m')
+        if distance is None and sensitive:distance=sensitive['distance_m']
+        result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,None if distance is None or not usable else max(0,1-distance/500),counts.get(report['id']) if usable else None,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
+        contexts[case['id']]={**result,'override_band':inputs.get('override_band'),'suggested_sensitive':suggested.get(report['id']),'history':past}
+    return contexts
+
 def priority_context(c,case,as_of):
-    case_id=case['id']
-    report=resource(c,'reports',case['primary_report_id'])
-    history=rows(c,'SELECT id,inputs,reason,created_at FROM priority_reviews WHERE case_id=%s AND created_at<=%s ORDER BY created_at DESC,id DESC LIMIT 30',(case_id,as_of));inputs=history[0]['inputs'] if history else {}
-    # Location-quality uncertainty is retained; no fabricated proximity dataset.
-    usable=report['location'] is not None and report['accuracy_m'] is not None and report['accuracy_m']<=250
-    count=None
-    if usable and feature_flags(c,case['site_id'])['related_observations']:
-        count=one(c,"SELECT LEAST(count(DISTINCT r.reporter_id), count(DISTINCT COALESCE((SELECT min(m.sha256) FROM media_assets m WHERE m.report_id=r.id AND m.sha256 IS NOT NULL AND m.purpose='source'),r.reporter_id::text))) n FROM reports r JOIN reports s ON s.id=%s WHERE r.site_id=%s AND r.received_at<=%s AND r.location IS NOT NULL AND r.accuracy_m<=250 AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400",(report['id'],case['site_id'],as_of))['n']
-    suggested_sensitive=None
-    verified_sensitive=None
-    if report['location'] is not None:
-        pt=one(c,'SELECT ST_X(location::geometry) AS lon,ST_Y(location::geometry) AS lat FROM reports WHERE id=%s',(report['id'],))
-        suggested_sensitive=nearest_sensitive_for_report(c,case['site_id'],pt['lon'],pt['lat'])
-        verified_sensitive=(
-            suggested_sensitive
-            if suggested_sensitive and suggested_sensitive.get('verified')
-            else nearest_sensitive_for_report(c,case['site_id'],pt['lon'],pt['lat'],verified_only=True)
-        )
-    distance=inputs.get('verified_distance_m')
-    if distance is None and verified_sensitive:
-        distance=verified_sensitive['distance_m']
-    result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,None if distance is None or not usable else max(0,1-distance/500),count,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
-    return {**result,'override_band':inputs.get('override_band'),'suggested_sensitive':suggested_sensitive,'history':history}
+    return priority_contexts(c,[case],as_of)[case['id']]
 
 @router.get('/cases/{case_id}/priority')
 def priority(case_id:uuid.UUID,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'priority_rules');result=priority_context(c,case,datetime.now(timezone.utc))
     return {'data':safe(result)}
 
 @router.post('/cases/{case_id}/priority')
 def review_priority(case_id:uuid.UUID,body:PriorityReview,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'priority_rules')
         def perform():
             current=lock_case(c,case_id,body.expected_version);pid=ident();baseline=priority_context(c,current,datetime.now(timezone.utc));inputs={**body.model_dump(mode='json'),'source_score':safe({k:v for k,v in baseline.items() if k!='history'})};c.execute('INSERT INTO priority_reviews(id,tenant_id,site_id,case_id,actor_id,inputs,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(pid,u['tenant_id'],current['site_id'],case_id,u['id'],Jsonb(inputs),body.reason));current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'priority_context_reviewed',body.model_dump(mode='json'));return {'id':pid,'case_version':current['version']}
@@ -222,7 +230,7 @@ def review_priority(case_id:uuid.UUID,body:PriorityReview,request:Request,u=Depe
     return {'data':result}
 @router.get('/cases/{case_id}/visual-cues')
 def visual_cues(case_id:uuid.UUID,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'visual_cue_ai')
     return {'data':{'state':'unavailable','model_version':None,'suggestions':[],'reason':'No evaluated, licensed local model is configured. Continue human review.','limitations':'Photos do not measure concentration or establish cargo, source ownership or a violation.'}}
 
@@ -230,7 +238,7 @@ def visual_cues(case_id:uuid.UUID,u=Depends(actor)):
 def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,as_of:datetime|None=None,snapshot:str|None=Query(default=None,pattern='^[0-9a-f]{64}$'),u=Depends(actor)):
     provided_as_of=as_of is not None
     if as_of and not as_of.tzinfo:fail(409,'Priority view expired. Refresh its first page.')
-    with transaction(u['tenant_id'],repeatable_read=True) as c:
+    with authorized_transaction(u,repeatable_read=True) as c:
         enabled(c,u,site_id,'priority_rules')
         c.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))',('geofence:'+str(site_id),))
         now=one(c,'SELECT clock_timestamp() AS now')['now']
@@ -242,26 +250,33 @@ def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|Non
                 "SELECT EXISTS(SELECT 1 FROM priority_reviews pr JOIN cases ca ON ca.id=pr.case_id JOIN reports r ON r.id=ca.primary_report_id WHERE pr.site_id=%s AND r.received_at<=%s AND pr.created_at>%s)"
                 " OR EXISTS(SELECT 1 FROM case_links cl WHERE cl.site_id=%s AND cl.created_at>%s)"
                 " OR EXISTS(SELECT 1 FROM case_events ce JOIN cases ca ON ca.id=ce.case_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND ce.occurred_at>=%s)"
-                " OR EXISTS(SELECT 1 FROM media_assets m JOIN cases ca ON ca.primary_report_id=m.report_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND m.created_at>%s)"
+                " OR EXISTS(SELECT 1 FROM media_assets m JOIN cases ca ON ca.primary_report_id=m.report_id JOIN reports r ON r.id=ca.primary_report_id WHERE ca.site_id=%s AND r.received_at<=%s AND (m.created_at>%s OR m.validated_at>%s))"
                 " OR EXISTS(SELECT 1 FROM site_config_publications WHERE site_id=%s AND published_at>%s)"
                 " OR EXISTS(SELECT 1 FROM sensitive_places sp WHERE sp.site_id=%s AND sp.created_at>%s)"
                 " OR EXISTS(SELECT 1 FROM audit_events ae WHERE ae.resource_id=%s AND ae.action IN ('site_sensitive_places_changed','sensitive_places_osm_imported','site_geofence_demo_seeded') AND ae.created_at>%s) AS changed",
-                (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,site_id,as_of,site_id,as_of,site_id,as_of),
+                (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,as_of,site_id,as_of,site_id,as_of,site_id,as_of),
             )['changed']
             if changed:fail(409,'Priority queue changed. Refresh its first page.')
         data=rows(c,"SELECT c.*,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::date IS NULL OR r.received_at::date>=%s) AND (%s::date IS NULL OR r.received_at::date<=%s) AND r.received_at<=%s ORDER BY r.received_at,c.id LIMIT 201",(site_id,status,status,received_from,received_from,received_to,received_to,as_of))
         if len(data)>200:fail(422,'Priority calculation is bounded to 200 cases. Narrow the dates or case state.')
+        ids=[item['id'] for item in data];report_ids=[item['primary_report_id'] for item in data]
+        contexts=priority_contexts(c,data,as_of);tasks={case_id:[] for case_id in ids};media={rid:[] for rid in report_ids}
+        for row in rows(c,'SELECT t.case_id,t.id,t.assignee_id,t.kind,t.status,t.due_at,u.display_name assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=ANY(%s::uuid[]) AND t.created_at<=%s ORDER BY t.case_id,t.created_at,t.id',(ids,as_of)):
+            case_id=row.pop('case_id');tasks[case_id].append(row)
+        for row in rows(c,'SELECT report_id,id,state,purpose,validated_at FROM media_assets WHERE report_id=ANY(%s::uuid[]) AND created_at<=%s ORDER BY report_id,created_at,id',(report_ids,as_of)):
+            report_id=row.pop('report_id');media[report_id].append(row)
+        revisions=sorted({item['config_revision'] for item in data if item['config_revision']!=1})
+        configs={1:DEFAULT,**{row['version']:row['configuration'] for row in rows(c,'SELECT v.version,v.configuration FROM site_config_versions v JOIN site_config_publications p USING(site_id,version) WHERE v.site_id=%s AND v.version=ANY(%s::int[])',(site_id,revisions))}}
         for item in data:
-            item['priority']=priority_context(c,item,as_of)
-            item['tasks']=rows(c,'SELECT t.id,t.assignee_id,t.kind,t.status,t.due_at,u.display_name assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s AND t.created_at<=%s ORDER BY t.created_at',(item['id'],as_of))
-            item['media']=rows(c,'SELECT id,state,purpose FROM media_assets WHERE report_id=%s AND created_at<=%s',(item['primary_report_id'],as_of))
-            cfg=configuration(c,site_id,item['config_revision'])['configuration'];item['category_label']=next((x['label'] for x in cfg['categories'] if x['code']==item['category']),item['category'])
+            item['priority']=contexts[item['id']];item['tasks']=tasks[item['id']];item['media']=media[item['primary_report_id']]
+            if item['config_revision'] not in configs:fail(422,'A saved configuration revision is not published. Refresh the queue.')
+            cfg=configs[item['config_revision']];item['category_label']=next((choice['label'] for choice in cfg['categories'] if choice['code']==item['category']),item['category'])
         ranks={'inspect_first':0,'needs_review':1,'routine':2,'lower':3}
         data.sort(key=lambda x:(ranks[x['priority']['override_band'] or x['priority']['band']],0 if any(t['due_at']<as_of and t['status'] not in ('accepted','submitted') for t in x['tasks']) else 1,x['received_at'],str(x['id'])))
         # A write whose transaction began before as_of but committed after page 1 (a late report,
         # a priority review) carries a timestamp <= as_of, so the drift query cannot see it.
         # Compare the exact ranked order instead; it is deterministic for a fixed as_of.
-        fingerprint=hashlib.sha256(','.join(str(x['id']) for x in data).encode()).hexdigest()
+        fingerprint=hashlib.sha256(json.dumps(safe(data),sort_keys=True,separators=(',',':')).encode()).hexdigest()
         if cursor and (not snapshot or not hmac.compare_digest(snapshot.encode(),fingerprint.encode())):fail(409,'Priority queue changed. Refresh its first page.')
         if cursor:
             index=next((i for i,x in enumerate(data) if x['id']==cursor),None)

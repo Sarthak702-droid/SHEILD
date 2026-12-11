@@ -5,7 +5,7 @@
   "buildCommand":"python scripts/check_deployment.py && cd frontend && npm run build && cd .. && python scripts/build_sw.py",
   "outputDirectory":"frontend/dist",
   "regions":["bom1"],
-  "functions":{"api/index.py":{"maxDuration":120,"excludeFiles":"{.runtime/**,backend/tests/**,frontend/node_modules/**,frontend/src/**,docs/**,planning/**,scripts/**}"}},
+  "functions":{"api/index.py":{"maxDuration":120,"excludeFiles":"{.env*,**/.env*,.runtime/**,backend/tests/**,frontend/node_modules/**,frontend/src/**,docs/**,planning/**,scripts/**}"}},
   "rewrites":[
     {"source":"/api/v1/:path*","destination":"/api/index"},
     {"source":"/auth/:path*","destination":"/index.html"},

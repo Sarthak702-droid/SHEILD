@@ -1,4 +1,5 @@
 import hashlib,hmac,json,os,secrets,time,uuid
+from contextlib import contextmanager
 from datetime import datetime,timezone
 from fastapi import HTTPException,Request
 from fastapi.encoders import jsonable_encoder
@@ -29,7 +30,7 @@ def actor(request:Request):
             c.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(identity['user_id']),'session_id':str(identity['session_id'])}),))
             alive=one(c,'SELECT shield.identity_session_active(%s,%s) AS active',(identity['user_id'],identity['session_id']))
             if not alive or not alive['active']:fail(401,'This identity session has ended. Sign in again; saved work is retained.')
-            u=one(c,'SELECT * FROM users WHERE auth_user_id=%s AND active',(identity['user_id'],))
+            u=one(c,'SELECT * FROM shield.identity_actor(%s)',(identity['user_id'],))
             if not u:fail(403,'Access not configured. Ask your SHIELD coordinator to assign your account to a site.')
             u['csrf']=supabase_auth.csrf_for(identity['session_id'],KEY)
             # MFA enroll/challenge/verify in frontend/src/account-security.tsx calls Supabase Auth directly rather than /api/v1/*, so requiring aal2 here does not block an aal1 session from verifying.
@@ -38,17 +39,56 @@ def actor(request:Request):
             request.state.supabase_expires=identity['expires']
         else:
             token=request.cookies.get('shield_session','')
-            u=one(c,'SELECT u.*,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=%s AND s.expires_at>now() AND u.active',(hashlib.sha256(token.encode()).hexdigest(),))
+            u=one(c,'SELECT * FROM local_session_actor(%s)',(hashlib.sha256(token.encode()).hexdigest(),))
             if not u:fail(401,'Sign in to send. Your local records are preserved.')
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
         u['config_owner_sites']=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.user_id=%s AND o.active AND s.active',(u['id'],))]
-        u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(site_id) site_id,active FROM site_export_grants WHERE user_id=%s ORDER BY site_id,version DESC",(u['id'],)) if r['active']]
+        u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(g.site_id) g.site_id,g.active FROM site_export_grants g JOIN sites s ON s.id=g.site_id AND s.active JOIN memberships m ON m.site_id=g.site_id AND m.user_id=g.user_id AND m.role='reviewer' AND m.active WHERE g.user_id=%s ORDER BY g.site_id,g.version DESC",(u['id'],)) if r['active']]
+    if identity is not None:
+        u['_managed_assurance']={'mfa_enrolled':bool(identity.get('mfa_enrolled')),'aal':identity.get('aal')}
+        require_managed_assurance(u,request,u['_managed_assurance'])
     if request.method not in ('GET','HEAD','OPTIONS'):
         check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')
     u['request']=request
     return u
+
+def require_managed_assurance(u,request,identity):
+    privileged=any(m['role']=='tenant_admin' for m in u['memberships']) or bool(u['config_owner_sites']) or request.url.path.startswith('/api/v1/exports')
+    recovery=request.url.path in ('/api/v1/session','/api/v1/session/status','/api/v1/session/logout')
+    if privileged and not recovery and (not identity.get('mfa_enrolled') or identity.get('aal')!='aal2'):
+        fail(403,'Enroll and verify an authenticator in Account security before using privileged access. Saved work is retained.')
+
+@contextmanager
+def authorized_transaction(u,**options):
+    """Recheck the actor snapshot under the locks held by the domain command.
+
+    Site administration uses the same ordered locks. Row share locks also fence
+    direct identity/site/membership disable operations until the command commits.
+    """
+    with transaction(u['tenant_id'],**options) as c:
+        sites=sorted({str(m['site_id']) for m in u['memberships']})
+        request=u.get('request')
+        path=request.url.path if request else ''
+        administer=bool(request and request.method not in ('GET','HEAD','OPTIONS') and any(part in path for part in ('/access','/configuration','/invitations','/geofence','/sensitive-places')))
+        lock='pg_advisory_xact_lock' if administer else 'pg_advisory_xact_lock_shared'
+        for site in sites:
+            c.execute('SELECT '+lock+'(hashtextextended(%s,0))',('access:'+site,))
+        current=one(c,'SELECT lock_actor_scope(%s) AS active',(u['id'],))
+        if not current or not current['active']:fail(401,'This account is no longer active. Sign in again.')
+        memberships=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active ORDER BY m.site_id,m.role',(u['id'],))
+        previous={(str(m['site_id']),m['role']) for m in u['memberships']}
+        latest={(str(m['site_id']),m['role']) for m in memberships}
+        if not previous.issubset(latest):fail(403,'Site access changed. Refresh the session before continuing.')
+        owners=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id AND s.active JOIN memberships m ON m.site_id=o.site_id AND m.user_id=o.user_id AND m.active WHERE o.user_id=%s AND o.active',(u['id'],))]
+        exports=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(g.site_id) g.site_id,g.active FROM site_export_grants g JOIN sites s ON s.id=g.site_id AND s.active JOIN memberships m ON m.site_id=g.site_id AND m.user_id=g.user_id AND m.role='reviewer' AND m.active WHERE g.user_id=%s ORDER BY g.site_id,g.version DESC",(u['id'],)) if r['active']]
+        if not {str(x) for x in u.get('config_owner_sites',[])}.issubset({str(x) for x in owners}):fail(403,'Configuration ownership changed. Refresh your session.')
+        if not {str(x) for x in u.get('export_sites',[])}.issubset({str(x) for x in exports}):fail(403,'Export permission changed. Refresh your session.')
+        u.update(memberships=memberships,config_owner_sites=owners,export_sites=exports)
+        if u.get('_managed_assurance') is not None and request:
+            require_managed_assurance(u,request,u['_managed_assurance'])
+        yield c
 
 def operational(u,site):return roles(u,site).intersection(OPERATIONAL_ROLES)
 def require(u,site,allowed):

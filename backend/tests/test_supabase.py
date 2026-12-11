@@ -8,7 +8,7 @@ import hashlib,json,os,time,uuid
 from pathlib import Path
 import httpx,psycopg,pytest
 from psycopg import sql
-from fastapi import HTTPException
+from fastapi import HTTPException,Request
 from fastapi.testclient import TestClient
 from backend.app import main,security,supabase_auth
 from backend.app.object_store import SupabaseObjects
@@ -49,9 +49,21 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_geofencing.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_private_export_expiry_cleanup.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
             connection.execute(next((ROOT/'supabase/migrations').glob('*_worker_trigger_replay_guard.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_schema_hygiene.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_device_lifecycle.sql')).read_text(encoding='utf-8'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_authorization_scope_lock.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_scope.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_configuration_governance.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_worker_pool_and_priority.sql')).read_text(encoding='utf-8'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_committed_report_sync.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -175,7 +187,8 @@ def test_worker_trigger_requires_exact_secret_and_fences_overlap(monkeypatch):
     @contextmanager
     def locked():yield object()
     monkeypatch.setattr(scheduled,'transaction',locked)
-    monkeypatch.setattr(scheduled,'one',lambda *a:{'acquired':False})
+    monkeypatch.setattr(scheduled,'one',lambda *a:{'accepted':True})
+    monkeypatch.setattr(scheduled,'acquire_lease',lambda:None)
     stamp=str(int(time.time()))
     signature=hmac.new(secret.encode(),(stamp+':shield-worker-v1').encode(),hashlib.sha256).hexdigest()
     assert scheduled.run_jobs(request('SHIELD-HMAC '+stamp+':'+signature))=={'processed':0,'busy':True}
@@ -229,7 +242,11 @@ def test_scheduled_maintenance_precedes_a_job_that_consumes_its_budget(monkeypat
     stamp=str(int(time.time()));signature=hmac.new(secret.encode(),(stamp+':shield-worker-v1').encode(),hashlib.sha256).hexdigest()
     request=Request({'type':'http','headers':[(b'authorization',('SHIELD-HMAC '+stamp+':'+signature).encode())]})
     @contextmanager
-    def locked():yield object()
+    def locked():
+        held[0]+=1
+        try:yield object()
+        finally:held[0]-=1
+    held=[0]
     monkeypatch.setattr(scheduled,'transaction',locked);monkeypatch.setattr(scheduled,'one',lambda *a:{'acquired':True})
     clock=[0];events=[]
     monkeypatch.setattr(scheduled.time,'monotonic',lambda:clock[0])
@@ -237,7 +254,9 @@ def test_scheduled_maintenance_precedes_a_job_that_consumes_its_budget(monkeypat
     monkeypatch.setattr(worker,'repair',lambda tenant:events.append('repair'))
     monkeypatch.setattr(worker,'sweep',lambda tenant,deadline:events.append('sweep'))
     monkeypatch.setattr(worker,'claim',lambda tenant:{'fixture':True})
-    def process(job):events.append('process');clock[0]+=40
+    def process(job):
+        assert held[0]==0, 'Storage/job processing must not hold the scheduler connection'
+        events.append('process');clock[0]+=40
     monkeypatch.setattr(worker,'process',process)
     assert scheduled.run_jobs(request)['processed']==1
     assert events==['repair','sweep','process']
@@ -248,7 +267,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
         leaked=connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'").fetchone()[0]
         assert leaked==0
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==31 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==34 and all(row[1] and row[2] for row in checks)
         constraints={row[0] for row in connection.execute("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='shield' AND c.contype='c'").fetchall()}
         assert {'jobs_status_check','jobs_kind_check','media_assets_mime_check','results_kind_check'}<=constraints
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
@@ -541,13 +560,14 @@ def test_credential_capture_aborts_if_echo_cannot_be_disabled(tmp_path,monkeypat
     assert not (tmp_path/'.runtime/supabase-admin.env').exists()
 
 
-def test_supabase_membership_admin_writes_are_scoped_versioned_and_audited(isolated_identity_db):
+def test_supabase_membership_admin_writes_are_scoped_versioned_and_audited(isolated_identity_db,monkeypatch):
     f=isolated_identity_db;target=uuid.uuid4()
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *args,**kwargs:httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':[{'status':'verified'}]}))
     with psycopg.connect(f['url']) as c:
         c.execute("INSERT INTO shield.memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin')",(f['tenant'],f['user'],f['site']))
         c.execute("INSERT INTO shield.users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,'second@example.test','Second invite','supabase-managed')",(target,f['tenant']))
     with TestClient(main.app,raise_server_exceptions=False) as client:
-        client.headers['Authorization']='Bearer '+f['token']
+        client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
         session=client.get('/api/v1/session').json()['data']
         client.headers.update({'Origin':'http://testserver','X-CSRF-Token':session['csrf_token']})
         assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==200
@@ -690,3 +710,54 @@ def test_managed_status_and_logout_fail_closed_without_stale_cookie_lockout(conf
     monkeypatch.setattr(supabase_auth,'verified_identity',unavailable)
     assert client.get('/api/v1/session/status').status_code==503
     assert client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'}).status_code==503
+
+def test_privileged_managed_actor_must_enroll_then_verify_but_can_recover(isolated_identity_db,monkeypatch):
+    f=isolated_identity_db
+    with psycopg.connect(f['url']) as connection:
+        connection.execute("INSERT INTO shield.memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin')",(f['tenant'],f['user'],f['site']))
+    factors=[]
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *args,**kwargs:httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':factors}))
+    client=TestClient(main.app)
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal1')
+    assert client.get('/api/v1/session').status_code==200
+    response=client.get('/api/v1/access',params={'site_id':str(f['site'])})
+    assert response.status_code==403 and 'authenticator' in response.json()['detail']
+    factors.append({'status':'verified','factor_type':'totp'})
+    assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==403
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
+    assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==200
+
+
+def test_worker_lease_expiry_and_stale_release_fencing(isolated_identity_db,monkeypatch):
+    from backend.app import scheduled
+    monkeypatch.setattr(scheduled,'transaction',main.transaction)
+    first=scheduled.acquire_lease()
+    assert first is not None and scheduled.acquire_lease() is None
+    with psycopg.connect(isolated_identity_db['url']) as c:
+        c.execute("UPDATE shield.worker_trigger_state SET lease_until=now()-interval '1 second'")
+    second=scheduled.acquire_lease()
+    assert second is not None and second!=first
+    with main.transaction() as c:
+        assert scheduled.one(c,'UPDATE worker_trigger_state SET lease_token=NULL,lease_until=NULL WHERE singleton AND lease_token=%s RETURNING singleton',(first,)) is None
+    assert scheduled.acquire_lease() is None
+
+
+def test_concurrent_privileged_grant_rechecks_managed_mfa_in_domain_transaction(isolated_identity_db):
+    from backend.app.configuration import DEFAULT
+    f=isolated_identity_db
+    client=TestClient(main.app)
+    client.headers['Authorization']='Bearer '+f['token']
+    session=client.get('/api/v1/session').json()['data']
+    client.headers.update({'Origin':'http://testserver','X-CSRF-Token':session['csrf_token'],'Idempotency-Key':str(uuid.uuid4())})
+    def promoted_after_auth(request:Request):
+        snapshot=security.actor(request)
+        with psycopg.connect(f['url']) as c:
+            c.execute("INSERT INTO shield.memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin')",(f['tenant'],f['user'],f['site']))
+        return snapshot
+    main.app.dependency_overrides[security.actor]=promoted_after_auth
+    try:
+        result=client.post('/api/v1/sites/'+str(f['site'])+'/configuration/proposals',json={'expected_version':1,'configuration':DEFAULT,'reason':'Synthetic role grant between auth and transaction'})
+        assert result.status_code==403,result.text
+        assert 'authenticator' in result.json()['detail']
+        with psycopg.connect(f['url']) as c:assert c.execute('SELECT count(*) FROM shield.site_config_versions WHERE site_id=%s',(f['site'],)).fetchone()[0]==0
+    finally:main.app.dependency_overrides.pop(security.actor,None)

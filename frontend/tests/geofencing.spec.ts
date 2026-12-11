@@ -1,3 +1,4 @@
+import {publishByIndependentOwner} from './helpers/configuration';
 import {test, expect, type Page} from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,7 @@ function seedOwner() {
     path.join(root, '.venv/bin/python'),
     [
       '-c',
-      "import os,json,psycopg;from pathlib import Path;from urllib.parse import urlsplit;assert urlsplit(os.environ['ADMIN_DATABASE_URL']).path.startswith('/shield_access_check_');d=json.loads(Path('.runtime/demo-accounts.json').read_text());u=next(x['id'] for x in d['accounts'] if x['identifier']=='admin@shield.demo');c=psycopg.connect(os.environ['ADMIN_DATABASE_URL']);c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(u,'tenant_admin'));c.commit();c.close()",
+      "import os,json,psycopg;from pathlib import Path;from urllib.parse import urlsplit;assert urlsplit(os.environ['ADMIN_DATABASE_URL']).path.startswith('/shield_access_check_');d=json.loads(Path('.runtime/demo-accounts.json').read_text());u=next(x['id'] for x in d['accounts'] if x['identifier']=='admin@shield.demo');c=psycopg.connect(os.environ['ADMIN_DATABASE_URL']);c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(u,'tenant_admin'));v=next(x['id'] for x in d['accounts'] if x['identifier']=='reviewer2@shield.demo');c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(v,'reviewer'));c.commit();c.close()",
     ],
     {cwd: root, stdio: 'pipe'},
   );
@@ -46,8 +47,8 @@ async function publishMapAndPriority(admin: Page, enabled: boolean, reason: stri
   await admin.getByRole('button', {name: 'Submit configuration proposal'}).click();
   await expect(admin.getByRole('status').filter({hasText: 'Proposal saved'})).toBeVisible();
   await admin.getByRole('textbox', {name: 'Publication approval reason', exact: true}).fill(approval);
-  await admin.getByRole('button', {name: /Publish revision/}).last().click();
-  await expect(admin.getByRole('status').filter({hasText: /revision .* published/})).toBeVisible();
+  await expect(admin.getByRole('button', {name: /Publish revision/}).last()).toBeDisabled();
+  await publishByIndependentOwner(admin,approval);
 }
 
 test('Geofence editor, soft client ray-cast warning, and interactive/vector observation map', async ({browser}) => {

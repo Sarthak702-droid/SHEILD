@@ -53,7 +53,7 @@ test('E03: same-origin tabs serialize sending one saved command',async({page,con
 
 test('E03: manual retry waits for a background refresh instead of losing the click',async({page,context})=>{
  await login(page);await context.setOffline(true);await capture(page);let block=true,refreshWaiting=false,release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);
- await context.route('**/api/v1/reports*',async route=>{
+ await context.route(/\/api\/v1\/(?:reports|sync\/changes)(?:[/?].*)?$/,async route=>{
   if(route.request().method()==='POST'&&block)return route.fulfill(problem(409));
   if(route.request().method()==='GET'&&block){refreshWaiting=true;await gate}
   return route.continue();

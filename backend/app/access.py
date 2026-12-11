@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 """E15 membership administration for existing invited accounts; no identity provisioning.
 
 All commands are site-scoped, versioned, reasoned, replay-safe and audited atomically.
@@ -24,7 +25,7 @@ def admin_site(c, u, site_id):
 @router.get('/policy')
 def policy(site_id:UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'settings.read')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         site=one(c,'SELECT id,name FROM sites WHERE id=%s AND active',(site_id,))
         if not site:fail(404,'Site not available.')
     return envelope({'site':site,'users':[],'history':[],'roles':[{'role':r,'label':ROLE_LABELS[r],'capabilities':sorted(cs)} for r,cs in ROLE_CAPABILITIES.items()]},request)
@@ -32,7 +33,7 @@ def policy(site_id:UUID,request:Request,u=Depends(actor)):
 @router.get('')
 def directory(request:Request,site_id:UUID,q:str='',cursor:UUID|None=None,u=Depends(actor)):
     if len(q)>200:fail(422,'Search must be at most 200 characters.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         site=admin_site(c,u,site_id)
         # Explicit tenant predicates: identity lookup tables intentionally allow server reads.
         users=rows(c,"SELECT id,display_name,identifier,active FROM users WHERE tenant_id=%s AND (%s='' OR strpos(lower(display_name||' '||identifier),lower(%s))>0) AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 51",(u['tenant_id'],q,q,cursor,cursor))
@@ -48,7 +49,7 @@ def directory(request:Request,site_id:UUID,q:str='',cursor:UUID|None=None,u=Depe
 
 @router.post('/memberships')
 def change_membership(body:MembershipChange,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         admin_site(c,u,body.site_id)
         if str(body.user_id)==str(u['id']):fail(403,'A different site administrator must change your access. Self-promotion and self-revocation are not permitted.')
         # Serialize this site's administration before rechecking authority. Concurrent
@@ -63,6 +64,20 @@ def change_membership(body:MembershipChange,request:Request,u=Depends(actor)):
             old=one(c,'SELECT active,version FROM memberships WHERE tenant_id=%s AND user_id=%s AND site_id=%s AND role=%s FOR UPDATE',(u['tenant_id'],body.user_id,body.site_id,body.role))
             if body.expected_version!=(old['version'] if old else 0):fail(409,'Membership changed. Refresh and review the current access before retrying.')
             if not old and not body.active:fail(409,'There is no membership to revoke.')
+            if old and old['active'] and not body.active:
+                if body.role=='reviewer' and one(c,"SELECT 1 FROM cases WHERE site_id=%s AND status NOT IN ('closed','unsupported') LIMIT 1",(body.site_id,)):
+                    other=one(c,"SELECT 1 FROM memberships m JOIN users x ON x.id=m.user_id WHERE m.site_id=%s AND m.role='reviewer' AND m.active AND x.active AND m.user_id<>%s LIMIT 1",(body.site_id,body.user_id))
+                    if not other:fail(409,'Assign another active reviewer before revoking the final reviewer for open cases.')
+                owns=one(c,'SELECT 1 FROM site_config_owners WHERE site_id=%s AND user_id=%s AND active',(body.site_id,body.user_id))
+                remaining=one(c,'SELECT 1 FROM memberships WHERE site_id=%s AND user_id=%s AND active AND role<>%s LIMIT 1',(body.site_id,body.user_id,body.role))
+                if owns and not remaining:
+                    replacement=one(c,'SELECT 1 FROM site_config_owners o JOIN users x ON x.id=o.user_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.site_id=%s AND o.active AND x.active AND o.user_id<>%s LIMIT 1',(body.site_id,body.user_id))
+                    if not replacement:fail(409,'Designate another active configuration owner before removing the final owner membership.')
+                if body.role=='reviewer':
+                    grant=one(c,'SELECT version,active FROM site_export_grants WHERE site_id=%s AND user_id=%s ORDER BY version DESC LIMIT 1',(body.site_id,body.user_id))
+                    if grant and grant['active']:
+                        c.execute('INSERT INTO site_export_grants(tenant_id,site_id,user_id,version,active,actor_id,reason) VALUES(%s,%s,%s,%s,false,%s,%s)',(u['tenant_id'],body.site_id,body.user_id,grant['version']+1,u['id'],'Reviewer membership revoked: '+body.reason))
+                        c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'export_privilege_revoked_with_membership',body.user_id,request.state.request_id))
             version=(old['version'] if old else 0)+1
             if old:
                 c.execute('UPDATE memberships SET active=%s,version=%s WHERE tenant_id=%s AND user_id=%s AND site_id=%s AND role=%s',(body.active,version,u['tenant_id'],body.user_id,body.site_id,body.role))

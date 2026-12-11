@@ -202,8 +202,8 @@ test('Sign out recovers cleanly to login when server session already expired wit
 
 test('Verified pending recipient explicitly accepts an invitation before role routing',async({page})=>{
  await stubProvider(page,{assigned:false});let accepted=false;
- await page.route('**/api/v1/invitations/preview',route=>route.fulfill({json:{data:{email:'invited@example.test',role:'contractor',site_name:'Invited fixture site',status:'sent',csrf_token:'invitation-csrf'}}}));
- await page.route('**/api/v1/invitations/accept',route=>{expect(route.request().headers()['x-csrf-token']).toBe('invitation-csrf');accepted=true;return route.fulfill({json:{data:{accepted:true}}})});
+ await page.route('**/api/v1/invitations/preview',route=>route.fulfill({json:{data:{email:'invited@example.test',role:'contractor',site_name:'Invited fixture site',status:'sent',invitation_reference:'fixture-preview-reference',csrf_token:'invitation-csrf'}}}));
+ await page.route('**/api/v1/invitations/accept',route=>{expect(route.request().headers()['x-csrf-token']).toBe('invitation-csrf');expect(route.request().postDataJSON()).toEqual({invitation_reference:'fixture-preview-reference'});accepted=true;return route.fulfill({json:{data:{accepted:true}}})});
  await page.route('**/api/v1/session',route=>accepted?route.fulfill({json:{data:{id:actor,identifier:'invited@example.test',display_name:'Invited contractor',csrf_token:'fixture-csrf',memberships:[{site_id:site,site_name:'Invited fixture site',role:'contractor'}]}}}):route.fulfill({status:403,json:{detail:'Access not configured.'}}));
  await page.route('**/api/v1/tasks?**',route=>route.fulfill({json:{data:[]}}));
  await page.goto('/login');await requestCode(page);await page.getByLabel('Verification code',{exact:true}).fill('12345678');await page.getByRole('button',{name:'Verify and sign in'}).click();
