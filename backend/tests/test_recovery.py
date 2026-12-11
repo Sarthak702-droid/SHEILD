@@ -11,7 +11,7 @@ from scripts import supabase_backup as recovery
 def archive(tmp_path,monkeypatch,missing=False,traversal=False,legacy=False):
     monkeypatch.setattr(recovery,'crypt',lambda source,destination,key,decrypt=False:shutil.copyfile(source,destination))
     hashes=recovery.schema_hashes()
-    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql'))}
+    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql','_private_export_expiry_cleanup.sql'))}
     tables=recovery.archive_tables({'schema_hashes':hashes})
     payload={f'tables/{name}.jsonl':b'' for name in tables}
     original=b'synthetic-original';derivative=b'synthetic-derivative'
@@ -58,7 +58,7 @@ def test_recovery_keeps_membership_audit_in_new_archives_and_supports_prior_sche
     hashes=recovery.schema_hashes()
     current={'schema_hashes':hashes}
     assert 'membership_changes' in recovery.archive_tables(current)
-    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql'))}}
+    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql','_private_export_expiry_cleanup.sql'))}}
     assert 'membership_changes' not in recovery.archive_tables(previous)
     assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+10
 

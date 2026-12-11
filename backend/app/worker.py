@@ -74,6 +74,8 @@ def repair(tenant):
         c.execute("UPDATE media_assets SET state='rejected',rejection_reason='Processing exhausted retries. Replace the photo; report metadata is retained.' WHERE state='quarantined' AND EXISTS(SELECT 1 FROM jobs WHERE jobs.media_id=media_assets.id AND jobs.status='failed')")
         c.execute("UPDATE media_assets SET state='expired' WHERE state IN ('reserved','uploading') AND created_at<now()-interval '24 hours'")
 def sweep(tenant,deadline=None):
+    with transaction(tenant) as c:
+        c.execute("DELETE FROM private_exports WHERE id IN (SELECT id FROM private_exports WHERE expires_at<=now() ORDER BY expires_at,id LIMIT 100)")
     repair(tenant)
     deadline=deadline if deadline is not None else time.monotonic()+8
     with transaction(tenant) as c:

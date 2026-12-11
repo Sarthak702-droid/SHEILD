@@ -47,6 +47,7 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_private_export_expiry_cleanup.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -562,3 +563,17 @@ def test_enrolled_authenticator_requires_verified_aal2_for_writes(isolated_ident
     assert client.post('/api/v1/reports',json=body).status_code==403
     client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
     assert client.post('/api/v1/reports',json=body).status_code==201
+
+
+def test_enrolled_authenticator_blocks_sensitive_reads_but_allows_recovery(isolated_identity_db,monkeypatch):
+    f=isolated_identity_db
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *args,**kwargs:httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':[{'status':'verified'}]}))
+    client=TestClient(main.app)
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal1')
+    assert client.get('/api/v1/session').status_code==200
+    for path in ['/cases','/reports','/access','/access/invitations',f'/sites/{f["site"]}/map',f'/sites/{f["site"]}/priority-queue',f'/media/{uuid.uuid4()}/download',f'/media/{uuid.uuid4()}/bytes']:
+        response=client.get('/api/v1'+path)
+        assert response.status_code==403,(path,response.text)
+        assert 'authenticator' in response.json()['detail']
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
+    assert client.get('/api/v1/reports').status_code==200

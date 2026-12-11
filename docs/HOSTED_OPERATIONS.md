@@ -67,3 +67,11 @@ A later live attempt completed the provider exchange but hit an application-sess
 ## Role-access schema revision — 6 December 2026 (deployed)
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
+
+## MFA read protection and temporary credentials — #23
+
+For MFA-enrolled managed identities, all private API routes now require AAL2 except session bootstrap/status and sign-out, so the account-security page can perform provider verification. Sensitive GET/HEAD requests no longer bypass MFA. Existing role/site/media checks still apply after verification.
+
+Provider access/refresh credentials and the PKCE verifier use sessionStorage, retaining same-tab redirect/reload recovery while ending persistence when that tab session ends. The exact project's legacy localStorage credential/verifier/user entries are removed before creating the SDK client; unrelated local preferences remain. SessionStorage is still JavaScript-accessible within the active tab, so this reduces persistent/shared-device exposure without claiming XSS immunity. The existing HttpOnly cookie continues to back API requests while its access token remains valid.
+
+Apply the reviewed `private_export_expiry_cleanup` migration before rolling out the sweeper. The API-triggered and standalone worker roles can delete expired exports within the current tenant; each sweep removes at most 100 snapshots and leaves unexpired/other-tenant snapshots intact. This change does not claim a retention policy for unrelated audit or sync history.
