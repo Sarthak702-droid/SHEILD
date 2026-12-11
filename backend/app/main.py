@@ -3,7 +3,7 @@ import hashlib,os,secrets,uuid,time,json
 from datetime import datetime,timezone,timedelta,date
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI,Request,Response,Depends,HTTPException
+from fastapi import FastAPI,Request,Response,Depends,HTTPException,Query
 from fastapi.responses import JSONResponse,FileResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
@@ -52,7 +52,7 @@ async def problem(request,exc):
 async def invalid(request,exc):
     return JSONResponse({'type':'about:blank','title':'Check the entered fields','status':422,'detail':'Check required fields, permitted values and time/location.','field_errors':[{'field':'.'.join(map(str,e['loc'])),'message':e['msg']} for e in exc.errors()],'request_id':request.state.request_id},status_code=422,media_type='application/problem+json')
 from .permissions import capabilities
-from .extensions import router as extensions_router,feature_flags
+from .extensions import router as extensions_router,feature_flags,date_bounds
 from .geofencing import router as geofencing_router,evaluate_report_geofence,nearest_sensitive_for_report,site_geofence_summary
 app.include_router(extensions_router)
 app.include_router(geofencing_router)
@@ -252,15 +252,24 @@ def report_get(report_id:uuid.UUID,request:Request,u=Depends(actor)):
     return envelope(result,request)
 
 @app.get('/api/v1/cases')
-def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,cursor:uuid.UUID|None=None,u=Depends(actor)):
+def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:date|None=None,received_to:date|None=None,tz:str|None=Query(default=None,max_length=64),cursor:uuid.UUID|None=None,u=Depends(actor)):
     require_capability(u,site_id,'case.review')
+    start_at,end_at=date_bounds(received_from,received_to,tz)
     with authorized_transaction(u) as c:
         anchor=None
         if cursor:
             anchor=one(c,"SELECT CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END AS band,r.received_at,c.id FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.id=%s AND c.site_id=%s",(cursor,site_id))
             if not anchor:fail(400,'Queue cursor is outside this site. Refresh its first page.')
-        where="c.site_id=%s AND (%s::text IS NULL OR c.status=%s) AND (%s::date IS NULL OR r.received_at::date>=%s) AND (%s::date IS NULL OR r.received_at::date<=%s)"
-        args=[site_id,status,status,received_from,received_from,received_to,received_to]
+        # 'active' excludes terminal states; dates are local calendar days as half-open timestamptz ranges.
+        if status=='all':status=None
+        if status=='active':
+            where="c.site_id=%s AND c.status NOT IN ('closed','unsupported')"
+            args=[site_id]
+        else:
+            where="c.site_id=%s AND (%s::text IS NULL OR c.status=%s)"
+            args=[site_id,status,status]
+        where+=" AND (%s::timestamptz IS NULL OR r.received_at>=%s) AND (%s::timestamptz IS NULL OR r.received_at<%s)"
+        args.extend([start_at,start_at,end_at,end_at])
         if anchor:
             where+=" AND (CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END,r.received_at,c.id)>(%s,%s,%s)"
             args.extend([anchor['band'],anchor['received_at'],anchor['id']])
@@ -304,7 +313,7 @@ def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
         else:
             c.execute("UPDATE information_requests SET status='withdrawn',closed_at=now() WHERE case_id=%s AND status='open'",(x['id'],))
         status={'unsupported':'unsupported','needs_information':'needs_information'}.get(body.decision,'under_review')
-        advance(c,x,status,visual_relevance=body.visual_relevance,disposition=body.note if body.decision=='unsupported' else None)
+        advance(c,x,status,visual_relevance=body.visual_relevance,disposition=body.note if body.decision=='unsupported' else None,closure_outcome=None)
         result=case_result(x)
         if body.decision=='needs_information':
             rid=ident();c.execute('INSERT INTO information_requests(id,tenant_id,site_id,case_id,question,asked_by) VALUES(%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],x['site_id'],x['id'],body.question_for_reporter,u['id']))
@@ -338,8 +347,11 @@ def new_task(c,u,x,body,kind):
     due_at=body.due_at if body.due_at is not None else now+timedelta(hours=max_hours)
     if not due_at.tzinfo:fail(422,'Due time must include its timezone.')
     if due_at>now+timedelta(hours=max_hours):fail(422,f'Due time cannot exceed the configured {max_hours}-hour SLA.')
+    if due_at<=now:fail(422,'Due time must be in the future.')
+    # One active task per case: a new assignment retires unfinished tasks from earlier cycles.
+    c.execute("UPDATE tasks SET status='blocked',version=version+1 WHERE case_id=%s AND status IN ('assigned','in_progress','rework')",(x['id'],))
     tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,due_at,body.instructions,getattr(body,'action_type',None)))
-    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending');event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':due_at})
+    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending',closure_outcome=None,disposition=None);event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':due_at})
     return {**case_result(x),'task_id':tid,'task_version':1,'kind':kind}
 @app.post('/api/v1/cases/{case_id}/assign')
 def assign(case_id:uuid.UUID,body:Assign,request:Request,u=Depends(actor)):
@@ -357,7 +369,7 @@ def mitigation(case_id:uuid.UUID,body:Mitigation,request:Request,u=Depends(actor
 def tasks(request:Request,mine:bool=True,u=Depends(actor)):
     if not mine:fail(403,'Only your assigned tasks are available here.')
     with authorized_transaction(u) as c:
-        rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
+        rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s AND t.status!='blocked' ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
         rs=[x for x in rs if assigned_task(u,x)]
     return envelope(rs,request)
 @app.get('/api/v1/tasks/{task_id}')
@@ -395,7 +407,7 @@ def result_command(task_id,body,request,u,kind):
             c.execute('INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload,visit_location,visit_accuracy_m,visit_distance_m) VALUES(%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s)',(rid,u['tenant_id'],ca['id'],task_id,u['id'],kind,Jsonb(data),vloc.longitude if vloc else None,vloc.longitude if vloc else None,vloc.latitude if vloc else None,vloc.accuracy_m if vloc else None,visit_dist))
             for mid in body.evidence_media_ids:c.execute('INSERT INTO evidence_links(tenant_id,result_id,media_id) VALUES(%s,%s,%s)',(u['tenant_id'],rid,mid))
             c.execute("UPDATE tasks SET status='submitted',version=version+1 WHERE id=%s",(task_id,))
-            advance(c,ca,'inspected' if kind=='inspection' else 'mitigation_pending',proof_actor_id=u['id'])
+            advance(c,ca,'inspected' if kind=='inspection' else 'mitigation_pending',proof_actor_id=u['id'],closure_outcome=None,disposition=None)
             event(c,u,ca,kind+'_recorded',{'record_id':rid,'visit_distance_m':visit_dist,**data});return {**case_result(ca),'record_id':rid,'task_version':task['version']+1,'visit_distance_m':visit_dist}
         out=command(c,u,request,body.model_dump(mode='json',exclude_none=True),perform)
     return envelope(out,request)
@@ -426,16 +438,24 @@ def close(case_id:uuid.UUID,body:Decision,request:Request,u=Depends(actor)):
     def run(c,x):
         if x['status']!='closure_review':fail(409,'Case is not awaiting independent closure review.')
         if x['proof_actor_id']==u['id']:fail(403,'You cannot approve or review your own proof, even with several roles.')
+        # Decide only the task whose result is under review, never every historical submitted task.
+        target=one(c,'SELECT task_id FROM results WHERE case_id=%s ORDER BY created_at DESC,id DESC LIMIT 1',(case_id,))
+        if not target:fail(409,'No submitted task result is available for closure review.')
+        task=one(c,'SELECT status FROM tasks WHERE id=%s FOR UPDATE',(target['task_id'],))
+        # Advancing the case without deciding its reviewed task would leave the two out of step.
+        if not task or task['status']!='submitted':fail(409,'The reviewed task is no longer awaiting a decision. Refresh the case.')
         status='closed' if body.decision=='approve' else ('mitigation_pending' if x['closure_outcome']=='action_recorded' else 'assigned')
-        if body.decision=='request_rework':c.execute("UPDATE tasks SET status='rework',version=version+1 WHERE id=(SELECT task_id FROM results WHERE case_id=%s ORDER BY created_at DESC,id DESC LIMIT 1)",(case_id,))
-        else:c.execute("UPDATE tasks SET status='accepted',version=version+1 WHERE case_id=%s AND status='submitted'",(case_id,))
+        if body.decision=='request_rework':c.execute("UPDATE tasks SET status='rework',version=version+1 WHERE id=%s AND status='submitted'",(target['task_id'],))
+        else:c.execute("UPDATE tasks SET status='accepted',version=version+1 WHERE id=%s AND status='submitted'",(target['task_id'],))
         advance(c,x,status,disposition=body.reason);event(c,u,x,'closure_'+body.decision,body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 @app.post('/api/v1/cases/{case_id}/reopen')
 def reopen(case_id:uuid.UUID,body:Reopen,request:Request,u=Depends(actor)):
     def run(c,x):
         if x['status'] not in ['closed','unsupported']:fail(409,'Only a disposed case can be reopened.')
-        advance(c,x,'under_review',disposition=body.reason,proof_actor_id=None);event(c,u,x,'case_reopened',body.model_dump());return case_result(x)
+        # Retire the previous cycle's unaccepted tasks so a new assignment is unambiguous.
+        c.execute("UPDATE tasks SET status='blocked',version=version+1 WHERE case_id=%s AND status NOT IN ('accepted','blocked')",(case_id,))
+        advance(c,x,'under_review',disposition=body.reason,proof_actor_id=None,closure_outcome=None);event(c,u,x,'case_reopened',body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 
 @app.post('/api/v1/reports/{report_id}/media',status_code=201)

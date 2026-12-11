@@ -164,6 +164,36 @@ export async function cacheUser(u:User,sinceEpoch?:number):Promise<boolean>{
  });
 }
 export async function cachedUser():Promise<User|null>{const u=await readMeta('actor');return u&&u.offline_until>Date.now()?u:null}
+// Every site the actor can capture for or sync tasks from; each needs its own cached configuration.
+export const CATEGORY_RECHOOSE='The site no longer offers this category. Choose a current category before saving.';
+export function preparedSiteIds(u:User):string[]{
+ return [...new Set([...sitesFor(u,'field.sync'),...sitesFor(u,'report.create')].map(s=>s.site_id))];
+}
+// Refresh a still-editable draft's category choices when its site configuration changed. The selected
+// category is never substituted: if the new revision no longer offers it, it stays selected and
+// categoryOffered() blocks queueing until the reporter chooses an offered one.
+export function draftWithConfig(d:Draft,cfg:any):Draft|null{
+ if(!cfg||cfg.site_id!==d.site_id)return null;
+ const options=cfg.configuration?.categories,revision=cfg.config_revision||1;
+ if(!options?.length||(d.config_revision===revision&&d.category_options?.length))return null;
+ return {...d,config_revision:revision,category_options:options};
+}
+export function categoryOffered(d:Pick<Draft,'category'|'category_options'>):boolean{
+ return !d.category_options||d.category_options.some(c=>c.code===d.category);
+}
+// Apply a configuration refresh to the latest stored copy of a draft in one transaction, so edits saved
+// meanwhile (e.g. by another tab or prepare()) are kept. Returns the latest editable draft, or null when
+// it is missing, owned by someone else or no longer editable.
+export async function applyDraftConfig(owner:string,draftId:string,cfg:any):Promise<Draft|null>{
+ return db.transaction('rw',db.drafts,db.meta,async()=>{
+  await assertActorWritable(owner);
+  const stored=await db.drafts.get(draftId);
+  if(!stored||stored.owner!==owner||stored.state!=='draft')return null;
+  const updated=draftWithConfig(stored,cfg);
+  if(updated)await db.drafts.put(updated);
+  return updated||stored;
+ });
+}
 export async function prepare(u:User){
  // Runs one at a time, so an older response can never overwrite a newer run's config or tasks.
  const run=prepareChain.catch(()=>{}).then(()=>prepareOnce(u));
@@ -182,16 +212,23 @@ async function prepareOnce(u:User){
   const actor=await readMeta('actor');
   return !actor||actor.id!==u.id;
  };
- const site=sitesFor(u,'field.sync')[0]?.site_id;if(!site)return;
+ const siteIds=preparedSiteIds(u);if(!siteIds.length)return;
  await ensureOfflineShell();
  if(await isStale())return;
- const config=(await api('/bootstrap?site_id='+site)).data;
+ // One unavailable site must not discard the others: keep every successful configuration and report
+ // the failed sites afterwards. Readiness still requires all of them (see App).
+ const results=await Promise.allSettled(siteIds.map(async siteId=>(await api('/bootstrap?site_id='+siteId)).data));
  if(await isStale())return;
- await db.transaction('rw',db.meta,async()=>{
+ const prepared=siteIds.flatMap((siteId,i)=>{const r=results[i];return r.status==='fulfilled'?[[siteId,r.value] as const]:[]});
+ const failed=siteIds.filter((_,i)=>results[i].status==='rejected');
+ await db.transaction('rw',db.meta,db.drafts,async()=>{
   const actor=await db.meta.get('actor');
   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
-  await db.meta.put({key:'config:'+u.id,value:config});
-  await db.meta.put({key:'config:'+u.id+':'+site,value:config});
+  if(prepared.length)await db.meta.put({key:'config:'+u.id,value:prepared[0][1]});
+  for(const [siteId,config] of prepared)await db.meta.put({key:'config:'+u.id+':'+siteId,value:config});
+  const bySite=new Map(prepared);
+  const drafts=await db.drafts.where('owner').equals(u.id).filter(d=>d.state==='draft').toArray();
+  for(const d of drafts){const updated=draftWithConfig(d,bySite.get(d.site_id));if(updated)await db.drafts.put(updated)}
  });
  if(can(u,'task.assigned')){
   const ts=(await api('/tasks?mine=true')).data;
@@ -204,6 +241,13 @@ async function prepareOnce(u:User){
   });
  }
  if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>false);
+ if(failed.length){
+  const names=failed.map(id=>u.memberships.find(m=>m.site_id===id)?.site_name||id);
+  const first=results.find(r=>r.status==='rejected') as PromiseRejectedResult|undefined;
+  const error=new Error('Could not prepare '+names.join(', ')+'. Other sites were prepared; connect and prepare again.') as Error&{status?:number;failed_sites?:string[]};
+  error.status=(first?.reason as any)?.status;error.failed_sites=failed;
+  throw error;
+ }
 }
 export async function offlineShellReady():Promise<boolean>{
  const worker=navigator.serviceWorker?.controller;if(!worker)return false;
@@ -219,7 +263,12 @@ async function ensureOfflineShell(){
  }
  throw new Error(t('error.shell'));
 }
-export function makeDraft(u:User):Draft{return {id:crypto.randomUUID(),owner:u.id,site_id:sitesFor(u,'report.create')[0]?.site_id||'',category:'dust_event',observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()}}
+export function makeDraft(u:User,cfg?:any):Draft{
+ const site_id=sitesFor(u,'report.create')[0]?.site_id||'';
+ const valid=cfg?.site_id===site_id?cfg:undefined;
+ const category_options=valid?.configuration?.categories;
+ return {id:crypto.randomUUID(),owner:u.id,site_id,category:category_options?.[0]?.code||'dust_event',...(valid?{config_revision:valid.config_revision||1,category_options}:{}),observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()};
+}
 export function toFiles(list:FileList|null):LocalFile[]{return Array.from(list||[]).map(f=>({id:crypto.randomUUID(),blob:f,name:f.name,mime:f.type,state:'local'}))}
 export async function saveDraft(draft:Draft){await db.transaction('rw',db.drafts,db.meta,async()=>{
  await assertActorWritable(draft.owner);
@@ -239,6 +288,7 @@ export async function queueReport(draft:Draft){
  if(!draft.landmark_text.trim()&&!usableLocation(draft.location))throw new Error(t('error.requiredLocation'));
  if(draft.location&&!usableLocation(draft.location))throw new Error(t('error.location'));
  if(draft.description.length>2000||draft.landmark_text.length>500||!/^[a-z][a-z0-9_]{0,63}$/.test(draft.category))throw new Error(t('error.fields'));
+ if(!categoryOffered(draft))throw new Error(CATEGORY_RECHOOSE);
  const observed=Date.parse(draft.observed_at);if(!Number.isFinite(observed)||observed>Date.now()+86400000)throw new Error(t('error.time'));
  validatePhotos(draft.files);
  await db.transaction('rw',db.drafts,db.outbox,db.meta,async()=>{

@@ -7,6 +7,29 @@ from backend.app.configuration import DEFAULT
 from test_m0 import login,post,admin,USER,SITE,TENANT
 from test_admin_p1 import sandbox,owner
 
+def test_date_bounds_use_local_calendar_days(monkeypatch):
+    from datetime import date
+    from backend.app.extensions import date_bounds
+    start,end=date_bounds(date(2026,12,10),date(2026,12,10),'Asia/Kolkata')
+    assert start.isoformat()=='2026-12-10T00:00:00+05:30' and end.isoformat()=='2026-12-11T00:00:00+05:30'
+    assert date_bounds(None,None,'Asia/Kolkata')==(None,None)
+    # Without an explicit tz each midnight takes the server zone's offset for that date (DST-aware).
+    import os,time as systime
+    monkeypatch.delenv('SHIELD_TIMEZONE',raising=False)
+    old=os.environ.get('TZ')
+    try:
+        os.environ['TZ']='America/New_York';systime.tzset()
+        winter,_=date_bounds(date(2026,1,15),None);summer,_=date_bounds(date(2026,7,15),None)
+        assert winter.utcoffset()==timedelta(hours=-5) and summer.utcoffset()==timedelta(hours=-4)
+    finally:
+        if old is None:os.environ.pop('TZ',None)
+        else:os.environ['TZ']=old
+        systime.tzset()
+    from fastapi import HTTPException
+    for bad in ['Not/AZone','../etc/passwd','/abs','bad\x00zone']:
+        with pytest.raises(HTTPException) as e:date_bounds(date(2026,12,10),None,bad)
+        assert e.value.status_code==422
+
 def test_priority_worked_example_and_unknowns():
     r=priority_score(1,True,.8,3,12,0,'now');assert r['score']==71
     r=priority_score(None,False,None,None,12,None,'now');assert r['score'] is None and r['band']=='needs_review' and r['upper']>r['lower']
@@ -81,11 +104,21 @@ def test_optional_scope_and_preserved_direct_links(owner):
     assert reviewer.get('/api/v1/cases/'+ids[0]+'/related').status_code==404
     route='/sites/'+str(SITE)+'/configuration';current=manager.get('/api/v1'+route).json()['data'];config=copy.deepcopy(DEFAULT);config['features']={k:True for k in ['priority_rules','related_observations','observation_map','visual_cue_ai']}
     proposed=post(manager,route+'/proposals',{'expected_version':current['version'],'configuration':config,'reason':'Synthetic optional review tools'});post(manager,route+'/'+str(proposed['version'])+'/publish',{'expected_version':current['version'],'reason':'Synthetic owner approval'})
-    first='/cases/'+ids[0];detail=reviewer.get('/api/v1'+first).json()['data'];related=reviewer.get('/api/v1'+first+'/related').json()['data'];assert ids[1] in [x['id'] for x in related['candidates']] and ids[2] not in [x['id'] for x in related['candidates']]
+    first='/cases/'+ids[0];detail=reviewer.get('/api/v1'+first).json()['data'];second_before=reviewer.get('/api/v1/cases/'+ids[1]).json()['data']['version'];related=reviewer.get('/api/v1'+first+'/related').json()['data'];assert ids[1] in [x['id'] for x in related['candidates']] and ids[2] not in [x['id'] for x in related['candidates']]
     post(reviewer,first+'/related',{'expected_version':detail['version'],'related_case_id':ids[1],'reason':'Direct reviewed candidate only'})
     related=reviewer.get('/api/v1'+first+'/related').json()['data'];assert len(related['links'])==1
+    # Linking is symmetric: both cases advance their version and record the link in their own timeline.
+    assert reviewer.get('/api/v1/cases/'+ids[1]).json()['data']['version']==second_before+1
+    with admin() as c:assert c.execute("SELECT count(DISTINCT case_id) FROM case_events WHERE case_id=ANY(%s::uuid[]) AND event_type='related_observation_linked'",(ids[:2],)).fetchone()['count']==2
+    assert reviewer.post('/api/v1'+first+'/related',json={'expected_version':detail['version']+1,'related_case_id':ids[0],'reason':'Self link'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==422
     assert reporter.get('/api/v1'+first+'/related').status_code==403
     priority=reviewer.get('/api/v1'+first+'/priority').json()['data'];assert priority['band']=='needs_review' and priority['components']['N'] is None
+    # Reviewer-verified proximity with provenance populates N even for a landmark-only report.
+    landmark=post(reporter,'/reports',{'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':datetime.now(timezone.utc).isoformat(),'category':'dust_event','landmark_text':'SYNTHETIC landmark-only point'},status=201)
+    lv=reviewer.get('/api/v1/cases/'+landmark['case_id']).json()['data']['version']
+    assert reviewer.get('/api/v1/cases/'+landmark['case_id']+'/priority').json()['data']['components']['N'] is None
+    post(reviewer,'/cases/'+landmark['case_id']+'/priority',{'expected_version':lv,'verified_distance_m':100,'sensitive_place_source':'Synthetic site walk','reason':'Reviewer verified distance on site'})
+    assert reviewer.get('/api/v1/cases/'+landmark['case_id']+'/priority').json()['data']['components']['N']==pytest.approx(.8)
     assert reviewer.get('/api/v1'+first+'/visual-cues').json()['data']['state']=='unavailable'
     day=datetime.now(timezone.utc).date().isoformat();mapped=reviewer.get('/api/v1/sites/'+str(SITE)+'/map?received_from='+day+'&received_to='+day);assert mapped.status_code==200 and all(float(x['uncertainty_m'])>=1600 for x in mapped.json()['data']['points'])
     # Original reports and receipts survive direct linking; no transitive merge.
@@ -179,8 +212,9 @@ def test_priority_queue_rejects_cursor_drift_after_as_of(owner,monkeypatch):
             post(reviewer2,f'/cases/{task_case_id}/review',{'expected_version':task_case_detail['version'],'decision':'accept_for_inspection','visual_relevance':'relevant','note':'Accept for overdue task test'})
             task_case_detail=reviewer2.get('/api/v1/cases/'+task_case_id).json()['data']
         assert 'assign' in task_case_detail.get('allowed_actions',[])
-        due_past=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
-        post(reviewer2,f'/cases/{task_case_id}/assign',{'expected_version':task_case_detail['version'],'assignee_id':str(USER['inspector']['id']),'due_at':due_past,'instructions':'Overdue task pagination check','task_kind':'inspection'})
+        # New tasks must be due in the future; simulate the passage of time to make this one overdue.
+        assigned=post(reviewer2,f'/cases/{task_case_id}/assign',{'expected_version':task_case_detail['version'],'assignee_id':str(USER['inspector']['id']),'due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),'instructions':'Overdue task pagination check','task_kind':'inspection'})
+        with admin() as c:c.execute("UPDATE tasks SET due_at=now()-interval '1 hour' WHERE id=%s",(assigned['task_id'],))
         refreshed4=reviewer.get(queue_url).json()
         task_id=refreshed4['data'][0]['tasks'][-1]['id']
         task_obj=inspector.get('/api/v1/tasks/'+task_id).json()['data']

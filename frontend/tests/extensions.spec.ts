@@ -1,8 +1,7 @@
 import {publishByIndependentOwner} from './helpers/configuration';
-import {test,expect,type Page} from '@playwright/test';import fs from 'node:fs';import path from 'node:path';import {execFileSync} from 'node:child_process';
-const root=path.resolve(import.meta.dirname,'../..'),creds=JSON.parse(fs.readFileSync(path.join(root,'.runtime/demo-accounts.json'),'utf8'));
-async function login(page:Page,name:string){await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).not.toHaveURL(/\/login$/)}
-function seedOwner(){execFileSync(path.join(root,'.venv/bin/python'),['-c',"import os,json,psycopg;from pathlib import Path;from urllib.parse import urlsplit;assert urlsplit(os.environ['ADMIN_DATABASE_URL']).path.startswith('/shield_access_check_');d=json.loads(Path('.runtime/demo-accounts.json').read_text());u=next(x['id'] for x in d['accounts'] if x['identifier']=='admin@shield.demo');c=psycopg.connect(os.environ['ADMIN_DATABASE_URL']);c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(u,'tenant_admin'));v=next(x['id'] for x in d['accounts'] if x['identifier']=='reviewer2@shield.demo');c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) SELECT tenant_id,site_id,user_id FROM memberships WHERE user_id=%s AND role=%s ON CONFLICT DO NOTHING',(v,'reviewer'));c.commit();c.close()"],{cwd:root,stdio:'pipe'})}
+import {test,expect,type Page} from '@playwright/test';
+import {assertDisposableLocalAdminDb,getDemoAccounts,loginDemoUser as login,seedConfigOwner,unseedConfigOwner} from './fixtures';
+
 const optionalToolLabels=['Explainable inspection priority','Related observations','Approximate observation map','Visual-cue status'];
 async function revokeExportGrant(admin:Page,reason:string){
  await admin.getByRole('button',{name:/Manage access for Reviewer · demo/,exact:true}).click();
@@ -16,12 +15,22 @@ async function publishOptionalTools(admin:Page,enabled:boolean,changeReason:stri
   if(enabled)await checkbox.check();else await checkbox.uncheck();
  }
  await admin.getByRole('textbox',{name:'Configuration change reason',exact:true}).fill(changeReason);
- await admin.getByRole('button',{name:'Submit configuration proposal'}).click();
+ const [proposalResponse]=await Promise.all([
+  admin.waitForResponse((res)=>res.request().method()==='POST'&&/\/api\/v1\/sites\/[^/]+\/configuration\/proposals$/.test(new URL(res.url()).pathname)),
+  admin.getByRole('button',{name:'Submit configuration proposal'}).click(),
+ ]);
+ expect(proposalResponse.ok()).toBeTruthy();
+ const {data:proposal}=(await proposalResponse.json()) as {data:{version:number}};
+ expect(Number.isInteger(proposal?.version)).toBe(true);
  await expect(admin.getByRole('status').filter({hasText:'Proposal saved'})).toBeVisible();
  await admin.getByRole('textbox',{name:'Publication approval reason',exact:true}).fill(approvalReason);
  await expect(admin.getByRole('button',{name:/Publish revision/}).last()).toBeDisabled();
  await publishByIndependentOwner(admin,approvalReason);
 }
+test.describe('authenticated extension flows',()=>{
+ test.beforeAll(()=>{
+  getDemoAccounts();
+ });
 test('E08 private export grant, actual CSV, printable snapshot and online revocation',async({browser})=>{
  const a=await browser.newContext(),r=await browser.newContext(),admin=await a.newPage(),review=await r.newPage();
  let grantActive=false;
@@ -34,7 +43,9 @@ test('E08 private export grant, actual CSV, printable snapshot and online revoca
  }
 });
 test('E07/E10/E17 optional tools publish, map links, unknown priority and unavailable model',async({browser})=>{
- seedOwner();const a=await browser.newContext(),r=await browser.newContext(),admin=await a.newPage(),review=await r.newPage();
+ const dbPath=assertDisposableLocalAdminDb();
+ test.skip(dbPath==='/shield'&&process.env.SHIELD_ALLOW_SHARED_DB_TEST!=='1','Owner seeding requires a disposable local database (run python3 scripts/check_access.py --suite browser or point ADMIN_DATABASE_URL at a disposable loopback DB).');
+ const seededOwner=seedConfigOwner();const a=await browser.newContext(),r=await browser.newContext(),admin=await a.newPage(),review=await r.newPage();
  let toolsPublished=false;
  try{
   await login(admin,'admin');await admin.getByRole('link',{name:'Settings',exact:true}).click();toolsPublished=true;await publishOptionalTools(admin,true,'Synthetic optional tools','Synthetic owner approves optional tools');
@@ -51,7 +62,10 @@ test('E07/E10/E17 optional tools publish, map links, unknown priority and unavai
   await expect(review.locator('.queue-list .small')).toHaveCount(0);
   await expect(review.locator('.queue-list')).not.toContainText('inspection-v1');
  }finally{
-  try{if(toolsPublished){await admin.goto('/console/settings');await publishOptionalTools(admin,false,'Restore default-off tools','Restore approved defaults')}}catch(e){console.error('Optional tools cleanup failed:',e)}finally{await a.close();await r.close()}
+  try{if(toolsPublished){await admin.goto('/console/settings');await publishOptionalTools(admin,false,'Restore default-off tools','Restore approved defaults')}}catch(e){console.error('Optional tools cleanup failed:',e)}finally{
+   await a.close();await r.close();
+   try{unseedConfigOwner(seededOwner)}catch(e){console.error('Owner cleanup failed:',e)}
+  }
  }
 });
 test('E12 local account security is honest and does not enroll a real factor',async({page})=>{
@@ -63,6 +77,7 @@ test('E12 local account security is honest and does not enroll a real factor',as
  await expect(page).toHaveURL('/account/security');
  await expect(page.getByRole('heading',{name:'Account security',exact:true})).toBeVisible();
  await expect(page.getByText(/Local synthetic demo accounts do not enroll/)).toBeVisible();
+});
 });
 test('E16 public landing is served at / by default, and explicit opt-out routes to implemented sign-in',async({page})=>{
  await page.goto('/');
