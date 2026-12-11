@@ -27,8 +27,8 @@ Inspect `cron.job_run_details` and `net._http_response` for scheduler/HTTP statu
 Required operator environment: `DATABASE_URL` with a host-readable CA path, `SUPABASE_URL`, `SUPABASE_SECRET_KEY` for capture; an explicitly loopback `ADMIN_DATABASE_URL` for the local drill. Supply these privately, not as command-line credentials. Example arguments once the private environment is loaded:
 
 ```bash
-python -m scripts.supabase_backup capture --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key
-python -m scripts.supabase_backup verify-local --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key
+python -m scripts.supabase_backup capture --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key --signing-key <FULL_SIGNING_KEY_FINGERPRINT>
+python -m scripts.supabase_backup verify-local --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key --trusted-keyring /private/trusted-signers.gpg
 ```
 
 The verified initial hosted snapshot contains **2,223 reports/cases, 3,508 case events and 915 objects**. Its archive is `.runtime/backups/hosted-20261205.gpg`; the later verified `.runtime/backups/hosted-20261205-public.gpg` snapshot includes 2,224 reports/cases, 3,510 events and 917 objects, including public HTTPS acceptance data. These are application recovery snapshots: **managed Auth passwords/sessions/provider configuration and Vault/runtime secrets are intentionally excluded**. Drill Auth rows are local stand-ins, not a restored Supabase identity service. Full managed-project/Auth recovery, a recurring off-machine backup destination, retention and a measured recovery objective remain operational launch gates. This drill does not establish PITR or a full-project restore.
@@ -67,6 +67,22 @@ A later live attempt completed the provider exchange but hit an application-sess
 ## Role-access schema revision — 6 December 2026 (deployed)
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
+
+## Backup hardening and activation boundary — #48
+
+Recovery keys must exist before capture. Create one deliberately with `python -m scripts.supabase_backup init-key --key-file /private/recovery.key`; a missing or mistyped key path during capture fails without creating a replacement. Retain a protected key copy separate from the archive destination.
+
+New capture requires `--signing-key <full GPG fingerprint>` in addition to encryption. Configure that signing identity outside the repository, preferably on protected hardware/offline storage. Export only its public verification key into a trusted keyring. Restore with `--trusted-keyring /private/trusted-signers.gpg`; the detached manifest signature is checked before trusting the manifest's file hashes or extracting table data. An archive forged by someone possessing only the encryption passphrase fails signature verification. Older unsigned archives require an explicit `--allow-unsigned` recovery exception and a separately authenticated provenance record. Never use that exception for a newly produced archive.
+
+Archives **contain personal data**, including actor identifiers, invitation email/error fields and evidence location/media. They exclude Auth credentials but are not anonymized. Use private encrypted storage, restrict operators, and handle archive copies under the same access/retention rules as the source data. Local Compose restore snapshots are plaintext owner-only scratch: directories 0700, files 0600, and owner-only umask. Remove them after the documented drill/recovery need ends.
+
+`infra/systemd/shield-backup.{service,timer}` is a reviewable weekly local capture/restore template; it is **not installed or enabled by this change**. Adapt `/opt/shield` and the service user, provision an owner-only `/etc/shield/backup.env` with existing runtime variables plus `SHIELD_BACKUP_DIRECTORY`, `SHIELD_BACKUP_KEY_FILE` (outside that directory), `SHIELD_BACKUP_SIGNING_KEY` and `SHIELD_BACKUP_TRUSTED_KEYRING`. The signing key/agent must be available to that service identity. Run the service manually and inspect `journalctl -u shield-backup` before enabling the timer. Every successful cycle restores into a disposable loopback database and only then keeps the newest 12 job-named local archives. Configure and verify private off-machine copy/retention independently before treating this as disaster recovery.
+
+The proposed local capture interval is weekly (a seven-day target, not a measured recovery guarantee). Off-machine RPO/RTO remain uncommitted until remote transfer, separate-key recovery, managed Auth recovery and a timed restore are verified. Failure of signing, capture or restore makes the local service fail; no successful-backup claim is emitted.
+
+Compose API/database/worker services have memory/process limits; standalone workers publish a heartbeat only after successful queue cycles, and container healthchecks reject stale heartbeats. Evidence publishing now explicitly labels the acceptance mappings and prose as hand-written editorial claims gated by aggregate counts, rather than claims inferred automatically from every test ID.
+
+Cron observability remains an owner gate: inspect `cron.job_run_details` and HTTP response status (never queued Authorization headers), investigate consecutive failures, and configure/verify managed retention and an alert destination. A checked-in local timer does not establish hosted cron alerting or a recurring off-machine archive.
 
 ## Committed MFA changes and sign-out cache coordination — #24
 

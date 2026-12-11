@@ -2,6 +2,8 @@ name: shield-supabase
 services:
   api:
     restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
     image: shield-supabase:local
     build:
       context: ..
@@ -18,8 +20,16 @@ services:
       retries: 10
   worker:
     restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 128
     image: shield-supabase:local
     env_file: ../.runtime/supabase-worker.env
     volumes:
       - ../supabase:/app/supabase:ro
     command: [python, -m, backend.app.worker]
+    healthcheck:
+      test: [CMD, python, -c, "import pathlib,time; p=pathlib.Path('/app/.runtime/worker-heartbeat'); assert p.is_file() and time.time()-p.stat().st_mtime<150"]
+      interval: 30s
+      timeout: 3s
+      start_period: 60s
+      retries: 3

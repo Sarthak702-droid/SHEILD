@@ -126,6 +126,9 @@ def once():
     for t in tenants:
         j=claim(t)
         if j:process(j);did=True
+    heartbeat=ROOT/'.runtime/worker-heartbeat'
+    heartbeat.parent.mkdir(parents=True,exist_ok=True)
+    heartbeat.touch(mode=0o600)
     return did
 if __name__=='__main__':
     ticks=0
