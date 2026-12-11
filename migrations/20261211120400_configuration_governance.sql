@@ -10,9 +10,9 @@ CREATE TABLE site_config_decisions(
  PRIMARY KEY(site_id,version),FOREIGN KEY(tenant_id,site_id,version) REFERENCES site_config_versions(tenant_id,site_id,version),FOREIGN KEY(tenant_id,actor_id) REFERENCES users(tenant_id,id)
 );
 ALTER TABLE site_config_owner_changes ENABLE ROW LEVEL SECURITY;ALTER TABLE site_config_owner_changes FORCE ROW LEVEL SECURITY;
-CREATE POLICY scoped ON site_config_owner_changes USING(tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK(tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid);
+CREATE POLICY scoped ON site_config_owner_changes USING(tenant_id=nullif((select current_setting('app.tenant_id',true)),'')::uuid) WITH CHECK(tenant_id=nullif((select current_setting('app.tenant_id',true)),'')::uuid);
 ALTER TABLE site_config_decisions ENABLE ROW LEVEL SECURITY;ALTER TABLE site_config_decisions FORCE ROW LEVEL SECURITY;
-CREATE POLICY scoped ON site_config_decisions USING(tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK(tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid);
+CREATE POLICY scoped ON site_config_decisions USING(tenant_id=nullif((select current_setting('app.tenant_id',true)),'')::uuid) WITH CHECK(tenant_id=nullif((select current_setting('app.tenant_id',true)),'')::uuid);
 CREATE INDEX site_config_owner_changes_actor ON site_config_owner_changes(tenant_id,actor_id);
 CREATE INDEX site_config_owner_changes_subject ON site_config_owner_changes(tenant_id,user_id);
 CREATE INDEX site_config_owner_changes_site ON site_config_owner_changes(tenant_id,site_id,created_at DESC);
