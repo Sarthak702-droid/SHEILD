@@ -208,6 +208,10 @@ def test_lifecycle_invariants_due_time_review_reopen_and_closure_scope():
  assert st[uuid.UUID(t['task_id'])]=='blocked' and st[uuid.UUID(m['task_id'])]=='accepted' and case['closure_outcome'] is None
  assert t['task_id'] not in [x['id'] for x in ins.get('/api/v1/tasks?mine=true').json()['data']]
  assert opened['status']=='under_review'
+ # A reopened case gets exactly one fresh review; that decision cannot then be flipped.
+ assert 'review' in rv.get('/api/v1/cases/'+r['case_id']).json()['data']['allowed_actions']
+ again=post(rv,'/cases/'+r['case_id']+'/review',{'expected_version':opened['case_version'],'decision':'accept_for_inspection','visual_relevance':'uncertain','note':'Reopened concern reviewed.'})
+ flip=rv.post('/api/v1/cases/'+r['case_id']+'/review',json={'expected_version':again['case_version'],'decision':'unsupported','visual_relevance':'uncertain','note':'Flip attempt'},headers={'Idempotency-Key':str(uuid.uuid4())});assert flip.status_code==409
 
 def test_closure_decision_refuses_when_reviewed_task_is_not_submitted():
  rep,rv,r,t=reviewed_assigned();ins=login('inspector')

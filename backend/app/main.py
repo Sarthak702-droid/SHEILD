@@ -303,7 +303,9 @@ def case_command(id,body,request,u,run):
         result=command(c,u,request,body.model_dump(mode='json'),perform)
     return envelope(result,request)
 def reply_awaiting_review(c,case_id):
-    return one(c,"SELECT EXISTS(SELECT 1 FROM information_requests q WHERE q.case_id=%s AND q.status='answered' AND q.replied_at>COALESCE((SELECT max(e.occurred_at) FROM case_events e WHERE e.case_id=%s AND e.event_type='review_recorded'),'-infinity'::timestamptz)) AS waiting",(case_id,case_id))['waiting']
+    # A reviewed case is reviewable again only after a reporter answers a question or the case is reopened.
+    # case_events is UNIQUE(case_id,version) and every event takes the case's incremented version, so a reopen never shares a review's version.
+    return one(c,"SELECT EXISTS(SELECT 1 FROM information_requests q WHERE q.case_id=%s AND q.status='answered' AND q.replied_at>COALESCE((SELECT max(e.occurred_at) FROM case_events e WHERE e.case_id=%s AND e.event_type='review_recorded'),'-infinity'::timestamptz)) OR EXISTS(SELECT 1 FROM case_events o WHERE o.case_id=%s AND o.event_type='case_reopened' AND o.version>COALESCE((SELECT max(e.version) FROM case_events e WHERE e.case_id=%s AND e.event_type='review_recorded'),0)) AS waiting",(case_id,case_id,case_id,case_id))['waiting']
 def case_result(case):return {'case_id':case['id'],'case_version':case['version'],'status':case['status']}
 @app.post('/api/v1/cases/{case_id}/review')
 def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):

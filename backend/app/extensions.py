@@ -35,6 +35,7 @@ def date_bounds(received_from:date|None,received_to:date|None,tz_name:str|None=N
         naive=datetime.combine(day,time.min)
         return naive.replace(tzinfo=tz) if tz else naive.astimezone()
     start=midnight(received_from) if received_from else None
+    if received_to and received_to>=date.max:fail(422,'Choose an end date before 9999-12-31.')
     end=midnight(received_to+timedelta(days=1)) if received_to else None
     return start,end
 def feature_flags(c,site):return {name:bool(configuration(c,site)['configuration'].get('features',{}).get(name,False)) for name in FLAGS}
