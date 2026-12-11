@@ -47,6 +47,7 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_worker_trigger_replay_guard.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -236,7 +237,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
     f=isolated_identity_db
     with psycopg.connect(f['url']) as connection:
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==29 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==30 and all(row[1] and row[2] for row in checks)
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         assert connection.execute('SELECT count(*) FROM shield.sites').fetchone()[0]==0
         connection.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(f['auth'])}),))
@@ -563,3 +564,56 @@ def test_enrolled_authenticator_requires_verified_aal2_for_writes(isolated_ident
     assert client.post('/api/v1/reports',json=body).status_code==403
     client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
     assert client.post('/api/v1/reports',json=body).status_code==201
+
+@pytest.mark.parametrize('worker_fails', [False, True])
+def test_worker_signature_is_single_use_even_after_job_failure(isolated_identity_db, monkeypatch, worker_fails):
+    import hmac
+    from backend.app import scheduled, worker
+    from starlette.requests import Request
+    secret = 'fixture-worker-replay-' + 'x' * 32
+    monkeypatch.setenv('SHIELD_WORKER_TRIGGER_SECRET', secret)
+    monkeypatch.setattr(scheduled, 'transaction', main.transaction)
+    calls = []
+    def tenants():
+        calls.append(True)
+        if worker_fails:
+            raise RuntimeError('fixture job failed')
+        return []
+    monkeypatch.setattr(worker, 'tenant_ids', tenants)
+    stamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), (stamp + ':shield-worker-v1').encode(), hashlib.sha256).hexdigest()
+    request = Request({'type': 'http', 'headers': [(b'authorization', ('SHIELD-HMAC ' + stamp + ':' + signature).encode())]})
+    if worker_fails:
+        with pytest.raises(RuntimeError, match='fixture job failed'):
+            scheduled.run_jobs(request)
+    else:
+        assert scheduled.run_jobs(request) == {'processed': 0, 'busy': False}
+    with pytest.raises(HTTPException) as exc:
+        scheduled.run_jobs(request)
+    assert exc.value.status_code == 401
+    assert len(calls) == 1
+    with psycopg.connect(isolated_identity_db['url']) as connection:
+        assert connection.execute('SELECT last_timestamp FROM shield.worker_trigger_state').fetchone()[0] == int(stamp)
+
+
+def test_concurrent_worker_signature_consumption(isolated_identity_db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import hmac
+    from backend.app import scheduled, worker
+    from starlette.requests import Request
+    secret = 'fixture-worker-concurrent-' + 'x' * 32
+    monkeypatch.setenv('SHIELD_WORKER_TRIGGER_SECRET', secret)
+    monkeypatch.setattr(scheduled, 'transaction', main.transaction)
+    monkeypatch.setattr(worker, 'tenant_ids', lambda: [])
+    stamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), (stamp + ':shield-worker-v1').encode(), hashlib.sha256).hexdigest()
+    def invoke(_):
+        request = Request({'type': 'http', 'headers': [(b'authorization', ('SHIELD-HMAC ' + stamp + ':' + signature).encode())]})
+        try:
+            return scheduled.run_jobs(request)
+        except HTTPException as exc:
+            return exc.status_code
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(invoke, range(4)))
+    assert results.count(401) == 3
+    assert results.count({'processed': 0, 'busy': False}) == 1
