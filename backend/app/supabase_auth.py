@@ -99,5 +99,5 @@ def revoke_session(token):
                               timeout=10, follow_redirects=False)
     except httpx.RequestError:
         raise HTTPException(503, 'Could not sign out of the identity service. Reconnect and retry.') from None
-    if response.status_code not in (200, 204):
+    if response.status_code not in (200, 204, 401, 403):
         raise HTTPException(503, 'Could not finish provider sign-out. Reconnect and retry.')

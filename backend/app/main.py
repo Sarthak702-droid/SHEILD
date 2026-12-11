@@ -35,7 +35,7 @@ async def security(request,call_next):
     response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Permissions-Policy':'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()'})
     if PRODUCTION:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
-    if getattr(request.state,'supabase_token',None) and response.status_code<400 and request.url.path!='/api/v1/session/logout':
+    if getattr(request.state,'supabase_token',None) and response.status_code==200 and (request.url.path=='/api/v1/session' or (request.url.path.startswith('/api/v1/media/') and request.url.path.endswith('/download'))):
         response.set_cookie('shield_supabase_session',request.state.supabase_token,httponly=True,secure=not LOCAL,samesite='strict',max_age=max(0,request.state.supabase_expires-int(time.time())),path='/')
     if request.url.path not in ['/docs','/redoc']:
         response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://a.tile.openstreetmap.org https://b.tile.openstreetmap.org https://c.tile.openstreetmap.org; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
@@ -64,10 +64,19 @@ def scheduled_worker(request:Request):
     return run_jobs(request)
 @app.get('/api/v1/auth/config')
 def auth_config(request:Request):return envelope(supabase_auth.public_config(),request)
+def clear_session_cookies(response):
+    for name in ('shield_session','shield_supabase_session'):
+        response.delete_cookie(name,path='/',secure=not LOCAL,httponly=True,samesite='strict')
+
 @app.get('/api/v1/session/status')
-def session_status(request:Request):
-    has_auth=bool(request.cookies.get('shield_session') or request.cookies.get('shield_supabase_session') or request.headers.get('authorization','').startswith('Bearer '))
-    return envelope({'authenticated':has_auth},request)
+def session_status(request:Request,response:Response):
+    try:
+        actor(request)
+    except HTTPException as error:
+        if error.status_code not in (401,403):raise
+        clear_session_cookies(response)
+        return envelope({'authenticated':False},request)
+    return envelope({'authenticated':True},request)
 @app.post('/api/v1/session/login')
 def login(body:Login,request:Request,response:Response):
     if supabase_auth.AUTH_MODE=='supabase':fail(404,'Use the configured Supabase sign-in provider.')
@@ -96,12 +105,29 @@ def session(request:Request,u=Depends(actor)):
             if s:memberships.append({**m,'site_name':s['name'],'features':feature_flags(c,m['site_id']),'capabilities':sorted(capabilities(u,m['site_id']))})
     return envelope({'id':u['id'],'identifier':u['identifier'],'display_name':u['display_name'],'memberships':memberships,'csrf_token':u['csrf'],'expires_in_policy_hours':12,'demo':True,'default_route':default_route(u)},request)
 @app.post('/api/v1/session/logout')
-def logout(request:Request,response:Response,u=Depends(actor)):
+def logout(request:Request,response:Response):
+    check_origin(request)
     if supabase_auth.AUTH_MODE=='supabase':
-        supabase_auth.revoke_session(request.state.supabase_token)
+        header=request.headers.get('authorization','')
+        token=header[7:] if header.startswith('Bearer ') else request.cookies.get('shield_supabase_session','')
+        try:
+            identity=supabase_auth.verified_identity(token)
+        except HTTPException as error:
+            if error.status_code!=401:raise
+        else:
+            from .security import KEY
+            expected=supabase_auth.csrf_for(identity['session_id'],KEY)
+            if not secrets.compare_digest(request.headers.get('x-csrf-token',''),expected):fail(403,'Refresh the session before signing out.')
+            supabase_auth.revoke_session(token)
     else:
-        with transaction() as c:c.execute('UPDATE sessions SET expires_at=now() WHERE token_hash=%s',(hashlib.sha256(request.cookies.get('shield_session','').encode()).hexdigest(),))
-    response.delete_cookie('shield_session',path='/');response.delete_cookie('shield_supabase_session',path='/');return envelope({'signed_out':True},request)
+        token_hash=hashlib.sha256(request.cookies.get('shield_session','').encode()).hexdigest()
+        with transaction() as c:
+            current=one(c,'SELECT csrf,expires_at FROM sessions WHERE token_hash=%s FOR UPDATE',(token_hash,))
+            if current and current['expires_at']>datetime.now(timezone.utc):
+                if not secrets.compare_digest(request.headers.get('x-csrf-token',''),current['csrf']):fail(403,'Refresh the session before signing out.')
+                c.execute('UPDATE sessions SET expires_at=now() WHERE token_hash=%s',(token_hash,))
+    clear_session_cookies(response)
+    return envelope({'signed_out':True},request)
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'field.sync')
