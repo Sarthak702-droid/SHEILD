@@ -47,6 +47,10 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_role_access.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_admin_p1.sql')).read_text().replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_remaining_product.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_geofencing.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_private_export_expiry_cleanup.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_worker_trigger_replay_guard.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -133,14 +137,20 @@ def test_large_photo_chunks_retry_without_replacing_original(isolated_identity_d
         # A lost final response may replay only the last range after parts were deleted.
         assert client.put(url+'&chunk_offset='+str(chunk),content=data[chunk:]).status_code==200
         assert client.put(url+'&chunk_offset='+str(chunk),content=b'z'*len(data[chunk:])).status_code==409
-        assert not store.exists(mid+'-part-0.upload') and not store.exists(mid+'-part-'+str(chunk)+'.upload')
+        # Parts remain for concurrent assembly retries, then expire in bounded cleanup.
+        assert store.exists(mid+'-part-0.upload') and store.exists(mid+'-part-'+str(chunk)+'.upload')
         with psycopg.connect(f['url']) as connection:
             key=connection.execute('SELECT object_key FROM shield.media_assets WHERE id=%s',(mid,)).fetchone()[0]
             assert store.read(key)==data
             derivative=str(uuid.uuid4())+'.jpg';store.write(derivative,b'fixture','image/jpeg')
             connection.execute("UPDATE shield.media_assets SET state='ready',derivative_key=%s,sha256=%s WHERE id=%s",(derivative,hashlib.sha256(data).hexdigest(),mid))
             connection.execute("UPDATE shield.memberships SET role='reviewer' WHERE user_id=%s",(f['user'],))
+        # A refreshed bearer must bridge to HttpOnly authentication before the
+        # browser loads the private image URL without an Authorization header.
+        client.cookies.clear()
         instruction=client.get('/api/v1/media/'+mid+'/download?variant=original').json()['data']
+        assert client.cookies.get('shield_supabase_session')==f['token']
+        client.headers.pop('Authorization')
         original=b''
         for offset in (0,chunk):
             response=client.get(instruction['url']+'&chunk_offset='+str(offset))
@@ -235,7 +245,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
     f=isolated_identity_db
     with psycopg.connect(f['url']) as connection:
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==29 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==31 and all(row[1] and row[2] for row in checks)
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         assert connection.execute('SELECT count(*) FROM shield.sites').fetchone()[0]==0
         connection.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(f['auth'])}),))
@@ -562,3 +572,116 @@ def test_enrolled_authenticator_requires_verified_aal2_for_writes(isolated_ident
     assert client.post('/api/v1/reports',json=body).status_code==403
     client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
     assert client.post('/api/v1/reports',json=body).status_code==201
+
+
+def test_transfer_skips_absent_geofencing_table_from_older_source(isolated_identity_db):
+    from scripts.supabase_transfer import transfer
+    f = isolated_identity_db
+    src = 'shield_src_pregeo_' + uuid.uuid4().hex[:12]
+    admin = os.environ['ADMIN_DATABASE_URL']
+    src_url = admin.rsplit('/', 1)[0] + '/' + src
+    with psycopg.connect(admin, autocommit=True) as conn:
+        conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(src)))
+    try:
+        with psycopg.connect(src_url) as conn:
+            for m in sorted((ROOT / 'migrations').glob('*.sql')):
+                if m.name.endswith(('_geofencing.sql', '_review_extension_indexes.sql')):
+                    continue
+                conn.execute(m.read_text())
+            t, s, u = [uuid.uuid4() for _ in range(3)]
+            conn.execute("INSERT INTO tenants VALUES(%s,'PreGeo')", (t,))
+            conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')", (s, t))
+            conn.execute("INSERT INTO users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,'u@example.test','U','hash')", (u, t))
+        with psycopg.connect(f['url']) as conn:
+            conn.execute('TRUNCATE shield.tenants CASCADE')
+        class NoObjects:
+            def exists(self, k): return False
+        dry = transfer(src_url, f['url'], NoObjects(), apply=False)
+        assert dry['source_counts']['sensitive_places'] == 0
+        applied = transfer(src_url, f['url'], NoObjects(), apply=True)
+        assert applied['counts_verified']['users'] == 1
+    finally:
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(src)))
+
+
+def test_enrolled_authenticator_blocks_sensitive_reads_but_allows_recovery(isolated_identity_db,monkeypatch):
+    f=isolated_identity_db
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *args,**kwargs:httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':[{'status':'verified'}]}))
+    client=TestClient(main.app)
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal1')
+    assert client.get('/api/v1/session').status_code==200
+    for path in ['/cases','/reports','/access','/access/invitations',f'/sites/{f["site"]}/map',f'/sites/{f["site"]}/priority-queue',f'/media/{uuid.uuid4()}/download',f'/media/{uuid.uuid4()}/bytes']:
+        response=client.get('/api/v1'+path)
+        assert response.status_code==403,(path,response.text)
+        assert 'authenticator' in response.json()['detail']
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
+    assert client.get('/api/v1/reports').status_code==200
+
+@pytest.mark.parametrize('worker_fails', [False, True])
+def test_worker_signature_is_single_use_even_after_job_failure(isolated_identity_db, monkeypatch, worker_fails):
+    import hmac
+    from backend.app import scheduled, worker
+    from starlette.requests import Request
+    secret = 'fixture-worker-replay-' + 'x' * 32
+    monkeypatch.setenv('SHIELD_WORKER_TRIGGER_SECRET', secret)
+    monkeypatch.setattr(scheduled, 'transaction', main.transaction)
+    calls = []
+    def tenants():
+        calls.append(True)
+        if worker_fails:
+            raise RuntimeError('fixture job failed')
+        return []
+    monkeypatch.setattr(worker, 'tenant_ids', tenants)
+    stamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), (stamp + ':shield-worker-v1').encode(), hashlib.sha256).hexdigest()
+    request = Request({'type': 'http', 'headers': [(b'authorization', ('SHIELD-HMAC ' + stamp + ':' + signature).encode())]})
+    if worker_fails:
+        with pytest.raises(RuntimeError, match='fixture job failed'):
+            scheduled.run_jobs(request)
+    else:
+        assert scheduled.run_jobs(request) == {'processed': 0, 'busy': False}
+    with pytest.raises(HTTPException) as exc:
+        scheduled.run_jobs(request)
+    assert exc.value.status_code == 401
+    assert len(calls) == 1
+    with psycopg.connect(isolated_identity_db['url']) as connection:
+        assert connection.execute('SELECT last_timestamp FROM shield.worker_trigger_state').fetchone()[0] == int(stamp)
+
+
+def test_concurrent_worker_signature_consumption(isolated_identity_db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import hmac
+    from backend.app import scheduled, worker
+    from starlette.requests import Request
+    secret = 'fixture-worker-concurrent-' + 'x' * 32
+    monkeypatch.setenv('SHIELD_WORKER_TRIGGER_SECRET', secret)
+    monkeypatch.setattr(scheduled, 'transaction', main.transaction)
+    monkeypatch.setattr(worker, 'tenant_ids', lambda: [])
+    stamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), (stamp + ':shield-worker-v1').encode(), hashlib.sha256).hexdigest()
+    def invoke(_):
+        request = Request({'type': 'http', 'headers': [(b'authorization', ('SHIELD-HMAC ' + stamp + ':' + signature).encode())]})
+        try:
+            return scheduled.run_jobs(request)
+        except HTTPException as exc:
+            return exc.status_code
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(invoke, range(4)))
+    assert results.count(401) == 3
+    assert results.count({'processed': 0, 'busy': False}) == 1
+
+
+def test_managed_status_and_logout_fail_closed_without_stale_cookie_lockout(configured,monkeypatch):
+    client=TestClient(main.app)
+    client.cookies.set('shield_supabase_session','expired-token')
+    def expired(token):raise HTTPException(401,'Expired session')
+    monkeypatch.setattr(supabase_auth,'verified_identity',expired)
+    assert client.get('/api/v1/session/status').json()['data']['authenticated'] is False
+    result=client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'})
+    assert result.status_code==200
+    assert any('shield_supabase_session' in value and 'HttpOnly' in value and 'SameSite=strict' in value for value in result.headers.get_list('set-cookie'))
+    def unavailable(token):raise HTTPException(503,'Provider unavailable')
+    monkeypatch.setattr(supabase_auth,'verified_identity',unavailable)
+    assert client.get('/api/v1/session/status').status_code==503
+    assert client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'}).status_code==503

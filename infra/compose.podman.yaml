@@ -1,0 +1,7 @@
+services:
+  migrate:
+    userns_mode: "keep-id"
+  api:
+    userns_mode: "keep-id"
+  worker:
+    userns_mode: "keep-id"

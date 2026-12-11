@@ -14,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import {getSession, post, setCsrf, api, ApiError, type User} from './api';
+import {Mark} from './brand';
 import {authClient, authConfig, clearProviderSession, type AuthConfig} from './auth';
 import {db, readMeta} from './offline';
 
@@ -275,7 +276,7 @@ export function Login({
     <section className="login-wrap">
       <div className="login-story">
         <div className="login-emblem" aria-hidden="true">
-          <Shield size={36} />
+          <Mark size={40} />
         </div>
         <h1>
           Evidence in the field.

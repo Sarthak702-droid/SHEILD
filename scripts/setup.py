@@ -24,16 +24,22 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
         c.execute(sql.SQL('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}').format(sql.Identifier(role)))
         c.execute(sql.SQL('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(role)))
         if role=='shield_worker':
+            c.execute('GRANT SELECT,DELETE ON private_exports TO shield_worker')
             c.execute('GRANT SELECT, UPDATE ON media_assets,jobs TO shield_worker')
             c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
         else:
+            c.execute('GRANT DELETE ON private_exports TO shield_app')
+
+            c.execute('GRANT SELECT,UPDATE ON worker_trigger_state TO shield_app')
             c.execute('GRANT SELECT ON users,memberships,tenants,sites TO shield_app')
+            c.execute('GRANT UPDATE (boundary,buffer_m,boundary_source,boundary_updated_at) ON sites TO shield_app')
             c.execute('GRANT INSERT,UPDATE ON memberships TO shield_app')
             c.execute('GRANT INSERT ON users TO shield_app')
             c.execute('GRANT SELECT,INSERT,UPDATE ON invitations TO shield_app')
             c.execute('GRANT SELECT ON site_config_owners TO shield_app')
             c.execute('GRANT SELECT,INSERT ON invitation_events,site_config_versions,site_config_publications TO shield_app')
             c.execute('GRANT SELECT,INSERT ON membership_changes,site_export_grants,private_exports,case_links,priority_reviews TO shield_app')
+            c.execute('GRANT SELECT,INSERT,UPDATE,DELETE ON sensitive_places TO shield_app')
             c.execute('GRANT SELECT,INSERT,UPDATE ON sessions,login_attempts,devices,cases,tasks,media_assets,jobs TO shield_app')
             c.execute('GRANT SELECT,INSERT ON reports,results,evidence_links,case_events,audit_events,sync_operations,change_log TO shield_app')
     tables=['sites','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log']

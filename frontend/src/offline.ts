@@ -11,15 +11,192 @@ class FieldDB extends Dexie{
 }
 export const db=new FieldDB();
 export const readMeta=async(key:string)=>(await db.meta.get(key))?.value;
-export const putMeta=(key:string,value:any)=>db.meta.put({key,value});
-export async function cacheUser(u:User){const {csrf_token,...safe}=u;await putMeta('actor',{...safe,offline_until:Date.now()+24*3600000});return safe}
+const ACTOR_WORK_PREFIXES=['working:','taskwork:'];
+// Sign-out freezes local work writes before counting unsent drafts, so nothing saved while
+// logout is pending can be deleted without having been offered in the confirmation. The
+// barrier lives in IndexedDB so other open tabs honour it too; a stale one (crashed tab)
+// expires on its own.
+const SIGN_OUT_BARRIER='signout-barrier';
+const SIGN_OUT_BARRIER_MS=120000;
+// Each sign-out attempt (in any tab) holds its own token; writes stay frozen while any holds.
+const barrierHolders=async():Promise<Record<string,number>>=>({...((await db.meta.get(SIGN_OUT_BARRIER))?.value?.holders||{})});
+/** Raises the barrier for one sign-out attempt and returns its token. */
+export async function freezeActorWrites():Promise<string>{
+ const token=crypto.randomUUID();
+ await db.transaction('rw',db.meta,async()=>{
+  const holders=await barrierHolders();holders[token]=Date.now();
+  await db.meta.put({key:SIGN_OUT_BARRIER,value:{holders}});
+ });
+ return token;
+}
+// Every committed piece of actor work bumps this counter, so sign-out can tell that anything
+// (a new draft, an edited one, an added photo) changed since it showed its confirmation.
+const WORK_GEN='work-gen';
+export async function readWorkGeneration():Promise<number>{return (await db.meta.get(WORK_GEN))?.value??0}
+export class ActorWorkChanged extends Error{}
+/**
+ * Re-stamps this attempt's hold so a long-open confirmation keeps writes frozen. Throws
+ * ActorWorkChanged if any actor work was committed since expectedGen (for example while the
+ * hold had lapsed), so the caller never discards work the user did not confirm.
+ */
+export async function renewActorWrites(token:string,expectedGen:number){
+ await db.transaction('rw',db.meta,async()=>{
+  if(await readWorkGeneration()!==expectedGen)throw new ActorWorkChanged('Draft work changed on this device while signing out. Review it, then sign out again.');
+  const holders=await barrierHolders();
+  holders[token]=Date.now();
+  await db.meta.put({key:SIGN_OUT_BARRIER,value:{holders}});
+ });
+}
+/** Releases only this attempt's hold; another attempt's freeze stays in force. */
+export async function releaseActorWrites(token:string){
+ await db.transaction('rw',db.meta,async()=>{
+  const holders=await barrierHolders();delete holders[token];
+  if(Object.keys(holders).length)await db.meta.put({key:SIGN_OUT_BARRIER,value:{holders}});
+  else await db.meta.delete(SIGN_OUT_BARRIER);
+ });
+}
+/**
+ * Call inside a transaction that includes db.meta, right before committing local work. With
+ * owner, also refuses work for anyone but the cached actor (a late autosave after sign-out).
+ */
+async function assertActorWritable(owner?:string){
+ const now=Date.now();
+ if(Object.values(await barrierHolders()).some(at=>now-at<SIGN_OUT_BARRIER_MS))throw new Error('Signing out. This change was not saved on this device.');
+ if(owner&&(await db.meta.get('actor'))?.value?.id!==owner)throw new Error('You are signed out on this device. This change was not saved.');
+ await db.meta.put({key:WORK_GEN,value:(await readWorkGeneration())+1});
+}
+export const putMeta=async(key:string,value:any)=>{
+ const prefix=ACTOR_WORK_PREFIXES.find(p=>key.startsWith(p));
+ if(!prefix){await db.meta.put({key,value});return;}
+ // Keys are 'working:<owner>' and 'taskwork:<owner>:<task>'; a late save from a tab whose
+ // actor was signed out elsewhere must not recreate cleared work.
+ const owner=key.slice(prefix.length).split(':')[0];
+ await db.transaction('rw',db.meta,async()=>{await assertActorWritable(owner);await db.meta.put({key,value});});
+};
+/** A draft the user actually started: not the empty form the capture screen opens with. */
+export const draftHasContent=(d:Draft)=>d.state==='draft'&&(Boolean(d.landmark_text?.trim())||Boolean(d.description?.trim())||Boolean(d.location)||(d.files?.length??0)>0);
+/** Task work with user input; TaskDetail autosaves the default form as soon as it loads. */
+export const taskWorkHasContent=(value:any)=>Boolean(value?.form?.note?.trim())||Boolean(value?.form?.exception?.trim())||(value?.files?.length??0)>0||Boolean(value?.visitLocation);
+const ACTOR_META_PREFIXES=['config:','working:','last-sync:','retired-op:','taskwork:','sync-pause:'];
+// Sign-out invalidates in-flight actor writes. The local counter stops this tab's prepare
+// runs; the persisted ACTOR_EPOCH does the same for writes started in other tabs.
+let actorStorageEpoch=0;
+const ACTOR_EPOCH='actor-epoch';
+let activePrepare:Promise<void>|null=null;
+let prepareChain:Promise<void>=Promise.resolve();
+export async function readActorEpoch():Promise<number>{return (await db.meta.get(ACTOR_EPOCH))?.value??0}
+export async function bumpActorStorageEpoch(){
+ ++actorStorageEpoch;
+ await db.transaction('rw',db.meta,async()=>{await db.meta.put({key:ACTOR_EPOCH,value:(await readActorEpoch())+1})});
+}
+/** Waits for field preparation, but never longer than timeoutMs: cached data stays usable. */
+export async function waitForPrepare(timeoutMs=8000){
+ const deadline=Date.now()+timeoutMs;
+ while(activePrepare){
+  const remaining=deadline-Date.now();
+  if(remaining<=0)return;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  await Promise.race([activePrepare.catch(()=>{}),new Promise<void>(resolve=>{timer=setTimeout(resolve,remaining)})]);
+  clearTimeout(timer);
+ }
+}
+/**
+ * Removes cached operational data that does not belong to keepOwnerId. Owners with queued
+ * evidence keep their records. Without keepOwnerId (sign-out) the cached actor is always
+ * removed, even when queued evidence defers the rest of the cleanup.
+ * With requireActor, nothing is pruned unless keepOwnerId is still the cached actor.
+ * Returns false when it skipped for that reason.
+ */
+export async function clearActorStorage(keepOwnerId?:string,requireActor=false,discardOwnerId?:string,expectedWorkGen?:number):Promise<boolean>{
+ if(!keepOwnerId)await bumpActorStorageEpoch();
+ return db.transaction('rw',db.drafts,db.tasks,db.meta,db.outbox,async()=>{
+  const actor=await db.meta.get('actor');
+  if(keepOwnerId&&requireActor&&actor?.value?.id!==keepOwnerId)return false;
+  // Sign-out: discard only what the user confirmed. Any work committed since expectedWorkGen
+  // (even after the hold lapsed) makes this refuse, in the same transaction as the deletes.
+  if(expectedWorkGen!==undefined&&await readWorkGeneration()!==expectedWorkGen)return false;
+  const outboxOps=await db.outbox.toArray();
+  const protectedOwners=new Set<string>(outboxOps.map(op=>op.owner));
+  // Unsent drafts and task work survive an actor switch; only their own author's confirmed
+  // sign-out (discardOwnerId) discards them. Queries stay owner-scoped, so nobody else sees them.
+  for(const d of await db.drafts.filter(draftHasContent).toArray())if(d.owner!==discardOwnerId)protectedOwners.add(d.owner);
+  for(const e of await db.meta.filter(e=>e.key.startsWith('taskwork:')&&taskWorkHasContent(e.value)).toArray()){
+   const owner=e.key.split(':')[1];if(owner&&owner!==discardOwnerId)protectedOwners.add(owner);
+  }
+  if(keepOwnerId)protectedOwners.add(keepOwnerId);
+  if(!protectedOwners.size){
+   await db.drafts.clear();
+   await db.tasks.clear();
+   await db.meta.delete('actor');
+   await db.meta.filter(entry=>ACTOR_META_PREFIXES.some(p=>entry.key.startsWith(p))).delete();
+   return true;
+  }
+  await db.drafts.filter(d=>!protectedOwners.has(d.owner)).delete();
+  await db.tasks.filter(t=>!protectedOwners.has(t.owner)).delete();
+  // Replacing another cached actor needs no epoch bump: its runs see the actor change.
+  if(actor?.value?.id&&(!keepOwnerId||actor.value.id!==keepOwnerId))await db.meta.delete('actor');
+  await db.meta.filter(entry=>ACTOR_META_PREFIXES.some(p=>entry.key.startsWith(p))&&!protectedOwners.has(entry.key.split(':')[1]||'')).delete();
+  return true;
+ });
+}
+/**
+ * Caches u as the device actor. Pass sinceEpoch (from readActorEpoch) when the session was
+ * fetched earlier: if any tab signed out since, neither the cleanup nor the write happens.
+ */
+export async function cacheUser(u:User,sinceEpoch?:number):Promise<boolean>{
+ const startEpoch=sinceEpoch??await readActorEpoch();
+ const {csrf_token,...safe}=u;
+ return db.transaction('rw',db.drafts,db.tasks,db.meta,db.outbox,async()=>{
+  const epoch=await readActorEpoch();
+  if(epoch!==startEpoch)return false;
+  // Switching the device actor invalidates every in-flight write started for the previous one
+  // (in this tab or another), exactly as a sign-out does.
+  if((await db.meta.get('actor'))?.value?.id!==u.id){++actorStorageEpoch;await db.meta.put({key:ACTOR_EPOCH,value:epoch+1})}
+  await clearActorStorage(u.id);
+  await db.meta.put({key:'actor',value:{...safe,offline_until:Date.now()+24*3600000}});
+  return true;
+ });
+}
 export async function cachedUser():Promise<User|null>{const u=await readMeta('actor');return u&&u.offline_until>Date.now()?u:null}
 export async function prepare(u:User){
+ // Runs one at a time, so an older response can never overwrite a newer run's config or tasks.
+ const run=prepareChain.catch(()=>{}).then(()=>prepareOnce(u));
+ prepareChain=run;
+ activePrepare=run;
+ try{return await run}finally{if(activePrepare===run)activePrepare=null}
+}
+async function prepareOnce(u:User){
+ const startEpoch=actorStorageEpoch;
+ // The persisted epoch also catches a sign-out and re-sign-in of the same actor in another tab.
+ const startStoredEpoch=await readActorEpoch();
+ // Skipping silently would let callers report a preparation that never happened.
+ if(!await clearActorStorage(u.id,true)||startEpoch!==actorStorageEpoch)throw new Error('You are signed out on this device. Sign in again to prepare field data.');
+ const isStale=async()=>{
+  if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch)return true;
+  const actor=await readMeta('actor');
+  return !actor||actor.id!==u.id;
+ };
  const site=sitesFor(u,'field.sync')[0]?.site_id;if(!site)return;
  await ensureOfflineShell();
+ if(await isStale())return;
  const config=(await api('/bootstrap?site_id='+site)).data;
- await putMeta('config:'+u.id,config);await putMeta('config:'+u.id+':'+site,config);
- if(can(u,'task.assigned')){const ts=(await api('/tasks?mine=true')).data;await db.transaction('rw',db.tasks,async()=>{await db.tasks.where('owner').equals(u.id).delete();await db.tasks.bulkPut(ts.map((t:any)=>({id:t.id,owner:u.id,data:t,refreshed_at:new Date().toISOString()})))})}
+ if(await isStale())return;
+ await db.transaction('rw',db.meta,async()=>{
+  const actor=await db.meta.get('actor');
+  if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
+  await db.meta.put({key:'config:'+u.id,value:config});
+  await db.meta.put({key:'config:'+u.id+':'+site,value:config});
+ });
+ if(can(u,'task.assigned')){
+  const ts=(await api('/tasks?mine=true')).data;
+  if(await isStale())return;
+  await db.transaction('rw',db.tasks,db.meta,async()=>{
+   const actor=await db.meta.get('actor');
+   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
+   await db.tasks.where('owner').equals(u.id).delete();
+   await db.tasks.bulkPut(ts.map((t:any)=>({id:t.id,owner:u.id,data:t,refreshed_at:new Date().toISOString()})));
+  });
+ }
  if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>false);
 }
 export async function offlineShellReady():Promise<boolean>{
@@ -28,7 +205,7 @@ export async function offlineShellReady():Promise<boolean>{
 }
 async function ensureOfflineShell(){
  if(!('serviceWorker' in navigator))throw new Error(t('error.shell'));
- await navigator.serviceWorker.register('/sw.js');
+ await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});
  // Installation and control can complete after sign-in. Bound the wait so a failed cache is visible.
  for(let attempt=0;attempt<30;attempt++){
   if(await offlineShellReady())return;
@@ -39,6 +216,7 @@ async function ensureOfflineShell(){
 export function makeDraft(u:User):Draft{return {id:crypto.randomUUID(),owner:u.id,site_id:sitesFor(u,'report.create')[0]?.site_id||'',category:'dust_event',observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()}}
 export function toFiles(list:FileList|null):LocalFile[]{return Array.from(list||[]).map(f=>({id:crypto.randomUUID(),blob:f,name:f.name,mime:f.type,state:'local'}))}
 export async function saveDraft(draft:Draft){await db.transaction('rw',db.drafts,db.meta,async()=>{
+ await assertActorWritable(draft.owner);
  const old=await db.drafts.get(draft.id);
  // A late autosave or another open tab must never turn queued/received evidence back into a draft.
  if(old&&(old.owner!==draft.owner||old.state!=='draft'))return;
@@ -58,6 +236,7 @@ export async function queueReport(draft:Draft){
  const observed=Date.parse(draft.observed_at);if(!Number.isFinite(observed)||observed>Date.now()+86400000)throw new Error(t('error.time'));
  validatePhotos(draft.files);
  await db.transaction('rw',db.drafts,db.outbox,db.meta,async()=>{
+  await assertActorWritable(draft.owner);
   const old=await db.drafts.get(draft.id);const op=await db.outbox.get(draft.id);
   if(old&&(old.owner!==draft.owner||old.site_id!==draft.site_id))throw new Error(t('error.owner'));
   if(old&&old.state!=='draft')throw new Error(t('error.alreadySaved'));
@@ -72,6 +251,7 @@ export async function queueResult(u:User,task:any,payload:any,files:LocalFile[],
  const aggregate=task.id+':'+task.version;
  let id='';
  await db.transaction('rw',db.outbox,db.meta,async()=>{
+  await assertActorWritable(u.id);
   const old=await db.outbox.where('aggregate').equals(aggregate).first();if(old)throw new Error('This task version already has saved intent. Open Sync to inspect it before creating another command.');
   id=crypto.randomUUID();await db.outbox.put({id,owner:u.id,aggregate,kind:'result',payload,files,state:'queued',attempts:0,next_at:0,created_at:new Date().toISOString(),task_id:task.id,report_id:task.primary_report_id,closure,closure_id:crypto.randomUUID()});await db.meta.delete('taskwork:'+u.id+':'+task.id);
  });return id;
@@ -120,12 +300,15 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
  return files.map(f=>f.media_id!);
 }
 async function sendQueued(owner:string,manual:boolean){
+ const startEpoch=await readActorEpoch();
  if(!manual&&await readMeta('sync-pause:'+owner))return;
  const ops=(await db.outbox.where('owner').equals(owner).toArray()).filter(op=>manual||(op.state!=='blocked'&&op.state!=='auth_required'&&op.next_at<=Date.now())).sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id)).slice(0,50);
  if(!ops.length&&!manual)return;
  let u:User;
  try{u=await getSession();if(u.id!==owner)throw new ApiError(403,'Sign in as the original author to send these records.')}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
- await cacheUser(u);await resumeSync(owner);
+ // Another tab signed out after this pass began: send nothing and write nothing back as u.
+ if(!await cacheUser(u,startEpoch))throw new ApiError(401,'You are signed out on this device. Sign in again to send these records.');
+ await resumeSync(owner);
  for(const snapshot of ops){
   const op=await db.outbox.get(snapshot.id);
   if(!op||op.owner!==owner||(!manual&&(op.state==='blocked'||op.state==='auth_required'||op.next_at>Date.now())))continue;
@@ -182,7 +365,9 @@ export async function refreshOwn(u:User){
  let cursor:string|null=null;
  for(let page=0;page<5;page++){
   const data:any=await api('/reports?mine=true'+(cursor?'&cursor='+cursor:''));
-  await db.transaction('rw',db.drafts,async()=>{for(const server of data.data){
+  await db.transaction('rw',db.drafts,db.meta,async()=>{
+   if((await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,'You are signed out on this device. Sign in again to refresh your reports.');
+   for(const server of data.data){
    const old=await db.drafts.get(server.client_report_id);
    if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
    await db.drafts.put(old?{...old,server,state:'received',refreshed_at:new Date().toISOString(),receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,refreshed_at:new Date().toISOString(),server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
@@ -233,7 +418,7 @@ export async function reconcileTaskIntent(owner:string,id:string){
   const at=new Date(op.payload.visited_at||op.payload.occurred_at);
   const form={finding:op.payload.finding||'visible_dust_observed',note:op.payload.note,at:new Date(at.getTime()-at.getTimezoneOffset()*60000).toISOString().slice(0,16),exception:op.closure?.exception_reason||''};
   await putMeta('retired-op:'+owner+':'+op.id,{...op,retired_at:new Date().toISOString()});
-  await putMeta('taskwork:'+owner+':'+op.task_id,{form,files:op.files,base_version:current.version,reconciled_from:op.id});
+  await putMeta('taskwork:'+owner+':'+op.task_id,{form,files:op.files,visitLocation:op.payload.location||null,base_version:current.version,reconciled_from:op.id});
   await db.outbox.delete(op.id);
  });emit();return saved.task_id;
  });

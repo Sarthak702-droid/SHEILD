@@ -47,12 +47,12 @@ class Review(Version):
     note:str=Field(min_length=1,max_length=2000)
 class Assign(Version):
     assignee_id:UUID
-    due_at:datetime
+    due_at:datetime|None=None
     task_kind:Literal['inspection']='inspection'
     instructions:str=Field(min_length=1,max_length=2000)
 class Mitigation(Version):
     assignee_id:UUID
-    due_at:datetime
+    due_at:datetime|None=None
     action_type:str=Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
     instructions:str=Field(min_length=1,max_length=2000)
 class Inspection(Version):
@@ -60,11 +60,13 @@ class Inspection(Version):
     visited_at:datetime
     note:str=Field(min_length=1,max_length=2000)
     evidence_media_ids:list[UUID]=Field(default_factory=list,max_length=3)
+    location:Location|None=None
 class Action(Version):
     action_type:str=Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
     occurred_at:datetime
     note:str=Field(min_length=1,max_length=2000)
     evidence_media_ids:list[UUID]=Field(default_factory=list,max_length=3)
+    location:Location|None=None
 class Closure(Version):
     outcome:Literal['action_recorded','not_observed_during_visit','referred','wrong_location']
     note:str=Field(min_length=1,max_length=2000)

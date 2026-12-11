@@ -1,6 +1,7 @@
 """Authenticated bounded execution of the existing durable database job queue."""
 import hmac
 import hashlib
+import json
 import os
 import re
 import time
@@ -19,6 +20,12 @@ def run_jobs(request:Request):
         valid=hmac.compare_digest(match[2],expected)
     if not valid:
         raise HTTPException(401,'Worker authorization required.')
+    # Commit the watermark separately: failed/terminated work must not make a
+    # captured signature usable again. The atomic update also fences replicas.
+    with transaction() as c:
+        accepted=one(c,'UPDATE worker_trigger_state SET last_timestamp=%s WHERE singleton AND last_timestamp<%s RETURNING last_timestamp',(int(match[1]),int(match[1])))
+        if not accepted:
+            raise HTTPException(401,'Worker authorization was already used or superseded.')
     from . import worker
     # A transaction-scoped lock is released even on process termination.
     with transaction() as c:
@@ -27,6 +34,7 @@ def run_jobs(request:Request):
         if hasattr(worker.OBJECTS,'client'):worker.OBJECTS.client.timeout=httpx.Timeout(8)
         deadline=time.monotonic()+35
         processed=0
+        attempted=0
         tenants=worker.tenant_ids()
         # State repair always precedes processing; sustained load cannot starve it.
         for tenant in tenants:worker.repair(tenant)
@@ -34,12 +42,18 @@ def run_jobs(request:Request):
         for tenant in tenants:
             if time.monotonic()>=maintenance_deadline:break
             worker.sweep(tenant,deadline=maintenance_deadline)
-        while time.monotonic()<deadline and processed<12:
+        while time.monotonic()<deadline and attempted<12:
             found=False
             for tenant in tenants:
-                if time.monotonic()>=deadline or processed>=12:break
+                if time.monotonic()>=deadline or attempted>=12:break
                 job=worker.claim(tenant)
                 if job:
-                    worker.process(job);processed+=1;found=True
+                    attempted+=1
+                    found=True
+                    try:
+                        if worker.process(job) is not False:
+                            processed+=1
+                    except Exception as exc:
+                        print(json.dumps({'event':'scheduled_job_error','job_id':str(job['id']),'tenant_id':str(tenant),'error_type':type(exc).__name__}),flush=True)
             if not found:break
     return {'processed':processed,'busy':False}

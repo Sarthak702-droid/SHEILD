@@ -32,13 +32,13 @@ def envelope(x,request=None):return {'data':safe(x),'request_id':request.state.r
 async def security(request,call_next):
     request.state.request_id=ident()
     response=await call_next(request)
-    response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'})
+    response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Permissions-Policy':'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()'})
     if PRODUCTION:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
-    if getattr(request.state,'supabase_token',None) and response.status_code<400 and request.url.path!='/api/v1/session/logout':
+    if getattr(request.state,'supabase_token',None) and response.status_code==200 and (request.url.path=='/api/v1/session' or (request.url.path.startswith('/api/v1/media/') and request.url.path.endswith('/download'))):
         response.set_cookie('shield_supabase_session',request.state.supabase_token,httponly=True,secure=not LOCAL,samesite='strict',max_age=max(0,request.state.supabase_expires-int(time.time())),path='/')
     if request.url.path not in ['/docs','/redoc']:
-        response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://a.tile.openstreetmap.org https://b.tile.openstreetmap.org https://c.tile.openstreetmap.org; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     print(json.dumps({'request_id':request.state.request_id,'method':request.method,'path':request.url.path,'status':response.status_code}),flush=True)
     return response
 @app.exception_handler(HTTPException)
@@ -49,7 +49,9 @@ async def invalid(request,exc):
     return JSONResponse({'type':'about:blank','title':'Check the entered fields','status':422,'detail':'Check required fields, permitted values and time/location.','field_errors':[{'field':'.'.join(map(str,e['loc'])),'message':e['msg']} for e in exc.errors()],'request_id':request.state.request_id},status_code=422,media_type='application/problem+json')
 from .permissions import capabilities
 from .extensions import router as extensions_router,feature_flags
+from .geofencing import router as geofencing_router,evaluate_report_geofence,nearest_sensitive_for_report,site_geofence_summary
 app.include_router(extensions_router)
+app.include_router(geofencing_router)
 @app.get('/api/v1/health/live')
 def live():return {'status':'alive'}
 @app.get('/api/v1/health/ready')
@@ -62,10 +64,19 @@ def scheduled_worker(request:Request):
     return run_jobs(request)
 @app.get('/api/v1/auth/config')
 def auth_config(request:Request):return envelope(supabase_auth.public_config(),request)
+def clear_session_cookies(response):
+    for name in ('shield_session','shield_supabase_session'):
+        response.delete_cookie(name,path='/',secure=not LOCAL,httponly=True,samesite='strict')
+
 @app.get('/api/v1/session/status')
-def session_status(request:Request):
-    has_auth=bool(request.cookies.get('shield_session') or request.cookies.get('shield_supabase_session') or request.headers.get('authorization','').startswith('Bearer '))
-    return envelope({'authenticated':has_auth},request)
+def session_status(request:Request,response:Response):
+    try:
+        actor(request)
+    except HTTPException as error:
+        if error.status_code not in (401,403):raise
+        clear_session_cookies(response)
+        return envelope({'authenticated':False},request)
+    return envelope({'authenticated':True},request)
 @app.post('/api/v1/session/login')
 def login(body:Login,request:Request,response:Response):
     if supabase_auth.AUTH_MODE=='supabase':fail(404,'Use the configured Supabase sign-in provider.')
@@ -94,17 +105,34 @@ def session(request:Request,u=Depends(actor)):
             if s:memberships.append({**m,'site_name':s['name'],'features':feature_flags(c,m['site_id']),'capabilities':sorted(capabilities(u,m['site_id']))})
     return envelope({'id':u['id'],'identifier':u['identifier'],'display_name':u['display_name'],'memberships':memberships,'csrf_token':u['csrf'],'expires_in_policy_hours':12,'demo':True,'default_route':default_route(u)},request)
 @app.post('/api/v1/session/logout')
-def logout(request:Request,response:Response,u=Depends(actor)):
+def logout(request:Request,response:Response):
+    check_origin(request)
     if supabase_auth.AUTH_MODE=='supabase':
-        supabase_auth.revoke_session(request.state.supabase_token)
+        header=request.headers.get('authorization','')
+        token=header[7:] if header.startswith('Bearer ') else request.cookies.get('shield_supabase_session','')
+        try:
+            identity=supabase_auth.verified_identity(token)
+        except HTTPException as error:
+            if error.status_code!=401:raise
+        else:
+            from .security import KEY
+            expected=supabase_auth.csrf_for(identity['session_id'],KEY)
+            if not secrets.compare_digest(request.headers.get('x-csrf-token',''),expected):fail(403,'Refresh the session before signing out.')
+            supabase_auth.revoke_session(token)
     else:
-        with transaction() as c:c.execute('UPDATE sessions SET expires_at=now() WHERE token_hash=%s',(hashlib.sha256(request.cookies.get('shield_session','').encode()).hexdigest(),))
-    response.delete_cookie('shield_session',path='/');response.delete_cookie('shield_supabase_session',path='/');return envelope({'signed_out':True},request)
+        token_hash=hashlib.sha256(request.cookies.get('shield_session','').encode()).hexdigest()
+        with transaction() as c:
+            current=one(c,'SELECT csrf,expires_at FROM sessions WHERE token_hash=%s FOR UPDATE',(token_hash,))
+            if current and current['expires_at']>datetime.now(timezone.utc):
+                if not secrets.compare_digest(request.headers.get('x-csrf-token',''),current['csrf']):fail(403,'Refresh the session before signing out.')
+                c.execute('UPDATE sessions SET expires_at=now() WHERE token_hash=%s',(token_hash,))
+    clear_session_cookies(response)
+    return envelope({'signed_out':True},request)
 @app.get('/api/v1/bootstrap')
 def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'field.sync')
-    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id)
-    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
+    with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id);geo=site_geofence_summary(c,site_id)
+    return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'geofence':geo,'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
 @app.post('/api/v1/devices',status_code=201)
 def device(request:Request,u=Depends(actor)):
     if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')
@@ -114,36 +142,59 @@ def device(request:Request,u=Depends(actor)):
 
 def report_view(c,u,r):
     case=one(c,'SELECT * FROM cases WHERE primary_report_id=%s',(r['id'],))
+    is_reviewer=permits(u,r['site_id'],'case.review')
+    nearest_sensitive=None
     if r['location'] is not None:
-        point=one(c,'SELECT ST_X(location::geometry) AS longitude,ST_Y(location::geometry) AS latitude FROM reports WHERE id=%s',(r['id'],));r={**r,'location':point}
+        point=one(c,'SELECT ST_X(location::geometry) AS longitude,ST_Y(location::geometry) AS latitude FROM reports WHERE id=%s',(r['id'],))
+        live_geo=evaluate_report_geofence(c,r['site_id'],point['longitude'],point['latitude'])
+        r={**r,'location':point,'geofence_status':live_geo['geofence_status'],'boundary_distance_m':live_geo['boundary_distance_m']}
+        if is_reviewer:
+            r={**r,'nearest_sensitive_id':live_geo['nearest_sensitive_id'],'nearest_sensitive_m':live_geo['nearest_sensitive_m']}
+            nearest_sensitive=nearest_sensitive_for_report(c,r['site_id'],point['longitude'],point['latitude'])
+    else:
+        r={**r,'geofence_status':'landmark_only'}
     media=rows(c,'SELECT id,purpose,state,rejection_reason,task_id FROM media_assets WHERE report_id=%s ORDER BY created_at',(r['id'],))
-    if not permits(u,r['site_id'],'case.review'):
+    if not is_reviewer:
         media=[m for m in media if m['purpose']=='source' or (m['task_id'] and assigned_task(u,resource(c,'tasks',m['task_id'])))]
     media=[{k:v for k,v in m.items() if k!='task_id'} for m in media]
     # Resident-readable history contains no actor identities, task instructions or staff notes.
     timeline=rows(c,'SELECT event_type,occurred_at,version FROM case_events WHERE case_id=%s ORDER BY version LIMIT 200',(case['id'],))
-    return {**{k:v for k,v in r.items() if k not in ['payload_hash','tenant_id','reporter_id']},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'ai_status':'disabled'}
+    hidden={'payload_hash','tenant_id','reporter_id'}
+    if not is_reviewer:
+        hidden.update({'nearest_sensitive_id','nearest_sensitive_m'})
+    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled'}
 @app.post('/api/v1/reports',status_code=201)
 def create(body:Report,request:Request,u=Depends(actor)):
     require_capability(u,body.site_id,'report.create')
+    # Hash the input exactly as the client sent it, so a retry still replays after a new
+    # configuration revision is published. The resolved revision is stored on the row.
     payload=body.model_dump(mode='json')
     if body.config_revision is None:payload.pop('config_revision',None)
     with transaction(u['tenant_id']) as c:
-        validate_choice(c,body.site_id,'categories',body.category,body.config_revision)
         def perform():
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_report_id),))
             old=one(c,'SELECT * FROM reports WHERE client_report_id=%s',(body.client_report_id,))
             if old:
                 if old['reporter_id']!=u['id'] or old['payload_hash']!=digest(payload):fail(409,'Report ID already used for different source input.')
                 v=report_view(c,u,old);return {'report_id':old['id'],'case_id':v['case_id'],'received_at':old['received_at'],'version':old['version'],'case_status':v['case_status']}
+            # Validate only new reports; a replay keeps the revision it was accepted under.
+            revision=body.config_revision
+            if revision is None:
+                # Clients predating revision snapshots may still have canonical M0
+                # observations queued. Preserve their original approved choice if a
+                # later publication removed it; arbitrary codes still fail validation.
+                current=configuration(c,body.site_id)
+                if body.category not in {choice['code'] for choice in current['configuration']['categories']} and body.category in {choice['code'] for choice in configuration(c,body.site_id,1)['configuration']['categories']}:revision=1
+            resolved_revision=validate_choice(c,body.site_id,'categories',body.category,revision)
             if body.device_id:
                 d=resource(c,'devices',body.device_id)
                 if d['user_id']!=u['id'] or d['revoked_at']:fail(403,'Device not authorized.')
             rid,cid=ident(),ident();loc=body.location
-            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,body.config_revision or 1))
+            geo=evaluate_report_geofence(c,body.site_id,loc.longitude if loc else None,loc.latitude if loc else None)
+            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision,geofence_status,boundary_distance_m,nearest_sensitive_id,nearest_sensitive_m) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,resolved_revision,geo['geofence_status'],geo['boundary_distance_m'],geo['nearest_sensitive_id'],geo['nearest_sensitive_m']))
             c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) VALUES(%s,%s,%s,%s)',(cid,u['tenant_id'],body.site_id,rid))
-            case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category})
-            return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered'}
+            case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category,'geofence_status':geo['geofence_status']})
+            return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered','geofence_status':geo['geofence_status'],'boundary_distance_m':geo['boundary_distance_m']}
         result=command(c,u,request,payload,perform)
     return envelope(result,request)
 @app.get('/api/v1/reports')
@@ -190,10 +241,11 @@ def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
     with transaction(u['tenant_id']) as c:
         x=resource(c,'cases',case_id);require_capability(u,x['site_id'],'case.review');r=resource(c,'reports',x['primary_report_id'])
         x['report']=report_view(c,u,r);x['events']=rows(c,'SELECT event_type,payload,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(case_id,))
-        x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
+        x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id,visit_accuracy_m,visit_distance_m,ST_X(visit_location::geometry) AS visit_longitude,ST_Y(visit_location::geometry) AS visit_latitude FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
         x['assignees']=rows(c,"SELECT u.id,u.display_name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.site_id=%s AND m.active AND u.active AND m.role IN ('inspector','contractor')",(x['site_id'],))
         x['allowed_actions']=case_actions(u,x)
         x['configuration']=configuration(c,x['site_id'])
+        x['geofence']=site_geofence_summary(c,x['site_id'])
     return envelope(x,request)
 
 def case_command(id,body,request,u,run):
@@ -213,12 +265,18 @@ def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
         event(c,u,x,'review_recorded',body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 def new_task(c,u,x,body,kind):
-    if kind=='mitigation':validate_choice(c,x['site_id'],'action_types',body.action_type,configuration(c,x['site_id'])['version'])
+    cfg=configuration(c,x['site_id'])
+    if kind=='mitigation':validate_choice(c,x['site_id'],'action_types',body.action_type,cfg['version'])
     who=one(c,'SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=%s AND m.site_id=%s AND u.active AND m.active AND m.role=ANY(%s)',(body.assignee_id,x['site_id'],list(TASK_ROLES[kind])))
     if not who:fail(422,'Choose an active authorized assignee for this site and task kind.')
-    if not body.due_at.tzinfo:fail(422,'Due time must include its timezone.')
-    tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,body.due_at,body.instructions,getattr(body,'action_type',None)))
-    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending');event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':body.due_at})
+    now=datetime.now(timezone.utc)
+    sla_key='inspection_due_hours' if kind=='inspection' else 'mitigation_due_hours'
+    max_hours=cfg['configuration'].get(sla_key,24 if kind=='inspection' else 48)
+    due_at=body.due_at if body.due_at is not None else now+timedelta(hours=max_hours)
+    if not due_at.tzinfo:fail(422,'Due time must include its timezone.')
+    if due_at>now+timedelta(hours=max_hours):fail(422,f'Due time cannot exceed the configured {max_hours}-hour SLA.')
+    tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,due_at,body.instructions,getattr(body,'action_type',None)))
+    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending');event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':due_at})
     return {**case_result(x),'task_id':tid,'task_version':1,'kind':kind}
 @app.post('/api/v1/cases/{case_id}/assign')
 def assign(case_id:uuid.UUID,body:Assign,request:Request,u=Depends(actor)):
@@ -267,12 +325,16 @@ def result_command(task_id,body,request,u,kind):
             when=body.visited_at if kind=='inspection' else body.occurred_at
             if not when.tzinfo or when>datetime.now(timezone.utc)+timedelta(minutes=10):fail(422,'Check the result time and timezone.')
             if kind=='action' and body.action_type!=task['action_type']:fail(422,'Use the action type approved for this task.')
-            rid=ident();data=body.model_dump(mode='json');c.execute('INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload) VALUES(%s,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],ca['id'],task_id,u['id'],kind,Jsonb(data)))
+            rid=ident();data=body.model_dump(mode='json',exclude_none=True);vloc=body.location;visit_dist=None
+            if vloc is not None:
+                drow=one(c,'SELECT CASE WHEN location IS NULL THEN NULL ELSE round(ST_Distance(location,ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography)::numeric,1)::float END AS d FROM reports WHERE id=%s',(vloc.longitude,vloc.latitude,ca['primary_report_id']))
+                visit_dist=drow['d'] if drow else None
+            c.execute('INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload,visit_location,visit_accuracy_m,visit_distance_m) VALUES(%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s)',(rid,u['tenant_id'],ca['id'],task_id,u['id'],kind,Jsonb(data),vloc.longitude if vloc else None,vloc.longitude if vloc else None,vloc.latitude if vloc else None,vloc.accuracy_m if vloc else None,visit_dist))
             for mid in body.evidence_media_ids:c.execute('INSERT INTO evidence_links(tenant_id,result_id,media_id) VALUES(%s,%s,%s)',(u['tenant_id'],rid,mid))
             c.execute("UPDATE tasks SET status='submitted',version=version+1 WHERE id=%s",(task_id,))
             advance(c,ca,'inspected' if kind=='inspection' else 'mitigation_pending',proof_actor_id=u['id'])
-            event(c,u,ca,kind+'_recorded',{'record_id':rid,**data});return {**case_result(ca),'record_id':rid,'task_version':task['version']+1}
-        out=command(c,u,request,body.model_dump(mode='json'),perform)
+            event(c,u,ca,kind+'_recorded',{'record_id':rid,'visit_distance_m':visit_dist,**data});return {**case_result(ca),'record_id':rid,'task_version':task['version']+1,'visit_distance_m':visit_dist}
+        out=command(c,u,request,body.model_dump(mode='json',exclude_none=True),perform)
     return envelope(out,request)
 @app.post('/api/v1/tasks/{task_id}/inspections',status_code=201)
 def inspection(task_id:uuid.UUID,body:Inspection,request:Request,u=Depends(actor)):return result_command(task_id,body,request,u,'inspection')
@@ -325,6 +387,7 @@ def reserve(report_id:uuid.UUID,body:Media,request:Request,u=Depends(actor)):
             if ca['primary_report_id']!=report_id or t['kind']!=('inspection' if body.purpose=='inspection_evidence' else 'mitigation') or t['assignee_id']!=u['id']:fail(403,'Proof must match your assigned task and case.')
             require_task(u,t)
         def perform():
+            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_media_id)+'media-id',))
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(report_id)+'media',))
             old=one(c,'SELECT * FROM media_assets WHERE client_media_id=%s',(body.client_media_id,))
             if old:
@@ -375,7 +438,9 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
                 return envelope({'uploaded':False,'media_id':media_id,'next_offset':offset+len(data)},request)
             parts=[]
             for start in range(0,m['size_bytes'],UPLOAD_CHUNK_BYTES):
-                part=await run_in_threadpool(OBJECTS.read,str(media_id)+'-part-'+str(start)+'.upload')
+                selected_part=str(media_id)+'-part-'+str(start)+'.upload'
+                if not await run_in_threadpool(OBJECTS.exists,selected_part):fail(422,'Incomplete upload chunks. Retry the saved photo.')
+                part=await run_in_threadpool(OBJECTS.read,selected_part)
                 if len(part)!=min(UPLOAD_CHUNK_BYTES,m['size_bytes']-start):fail(422,'Incomplete upload chunks. Retry the saved photo.')
                 parts.append(part)
             data=bytearray(b''.join(parts))
@@ -392,15 +457,17 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
             if not current:fail(404,'Photo is no longer in your scope.')
             authorize_upload(c,current_actor,current)
             if current['state'] not in ['reserved','uploading']:fail(409,'Upload already finalized.')
-            if current['object_key']!=m['object_key']:fail(409,'Another upload was recorded. Retry the saved photo.')
+            incoming_sha=hashlib.sha256(data).hexdigest()
+            if current['object_key']!=m['object_key']:
+                if current['state']=='uploading' and current['sha256']==incoming_sha:
+                    return envelope({'uploaded':True,'media_id':media_id},request)
+                fail(409,'Another upload was recorded with different bytes. Replace the photo.')
             # Preserve bytes if the database commit result is ambiguous.
             linked=True
-            c.execute("UPDATE media_assets SET state='uploading',object_key=%s WHERE id=%s",(key,media_id))
-        if offset is not None:
-            for start in range(0,m['size_bytes'],UPLOAD_CHUNK_BYTES):
-                try:await run_in_threadpool(OBJECTS.delete,str(media_id)+'-part-'+str(start)+'.upload')
-                except OSError:pass  # Retain selected bytes if temporary-part cleanup fails.
-    except OSError:
+            c.execute("UPDATE media_assets SET state='uploading',object_key=%s,sha256=%s WHERE id=%s",(key,incoming_sha,media_id))
+        # Keep immutable parts until bounded terminal-state cleanup. Concurrent
+        # final-chunk retries may still be assembling the same saved photo.
+    except (OSError,ValueError):
         fail(503,'Private storage is unavailable. Your report is retained; retry the photo.')
     finally:
         if stored and not linked:
@@ -428,9 +495,10 @@ def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
             if asset['state']=='uploading':
                 if not present or not key or asset['object_key']!=key:fail(409,'Upload bytes before requesting validation, then retry with current facts.')
                 c.execute("UPDATE media_assets SET state='quarantined' WHERE id=%s",(media_id,))
+                asset['state']='quarantined'
                 c.execute('INSERT INTO jobs(id,tenant_id,media_id,kind,dedupe_key) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',(ident(),u['tenant_id'],media_id,'media.validate','media:'+str(media_id)))
             elif asset['state'] not in ['quarantined','ready','rejected']:fail(409,'Upload bytes before requesting validation.')
-            return {'media_id':media_id,'state':'quarantined'}
+            return {'media_id':media_id,'state':asset['state']}
         out=command(c,u,request,{},perform)
     return envelope(out,request)
 @app.get('/api/v1/media/{media_id}/download')

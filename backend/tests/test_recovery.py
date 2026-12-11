@@ -11,7 +11,7 @@ from scripts import supabase_backup as recovery
 def archive(tmp_path,monkeypatch,missing=False,traversal=False,legacy=False):
     monkeypatch.setattr(recovery,'crypt',lambda source,destination,key,decrypt=False:shutil.copyfile(source,destination))
     hashes=recovery.schema_hashes()
-    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql'))}
+    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql','_geofencing.sql','_review_extension_indexes.sql','_worker_trigger_replay_guard.sql','_private_export_expiry_cleanup.sql'))}
     tables=recovery.archive_tables({'schema_hashes':hashes})
     payload={f'tables/{name}.jsonl':b'' for name in tables}
     original=b'synthetic-original';derivative=b'synthetic-derivative'
@@ -31,19 +31,19 @@ def archive(tmp_path,monkeypatch,missing=False,traversal=False,legacy=False):
 def test_recovery_requires_every_referenced_original(tmp_path,monkeypatch):
     path=archive(tmp_path,monkeypatch,missing=True)
     with pytest.raises(ValueError,match='Referenced evidence missing'):
-        recovery.unpack(path,tmp_path/'unpacked',b'fixture')
+        recovery.unpack(path,tmp_path/'unpacked',b'fixture',allow_unsigned=True)
 
 
 def test_recovery_refuses_path_traversal(tmp_path,monkeypatch):
     path=archive(tmp_path,monkeypatch,traversal=True)
     with pytest.raises(ValueError,match='Unsafe recovery archive entry'):
-        recovery.unpack(path,tmp_path/'unpacked',b'fixture')
+        recovery.unpack(path,tmp_path/'unpacked',b'fixture',allow_unsigned=True)
     assert not (tmp_path/'outside').exists()
 
 
 def test_recovery_checks_every_original_digest(tmp_path,monkeypatch):
     path=archive(tmp_path,monkeypatch)
-    manifest=recovery.unpack(path,tmp_path/'unpacked',b'fixture')
+    manifest=recovery.unpack(path,tmp_path/'unpacked',b'fixture',allow_unsigned=True)
     assert len([name for name in manifest['files'] if name.startswith('objects/')])==2
 
 
@@ -58,13 +58,54 @@ def test_recovery_keeps_membership_audit_in_new_archives_and_supports_prior_sche
     hashes=recovery.schema_hashes()
     current={'schema_hashes':hashes}
     assert 'membership_changes' in recovery.archive_tables(current)
-    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql'))}}
+    assert 'sensitive_places' in recovery.archive_tables(current)
+    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql','_admin_p1.sql','_remaining_product.sql','_geofencing.sql','_review_extension_indexes.sql','_worker_trigger_replay_guard.sql','_private_export_expiry_cleanup.sql'))}}
     assert 'membership_changes' not in recovery.archive_tables(previous)
-    assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+10
+    assert 'sensitive_places' not in recovery.archive_tables(previous)
+    assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+11
 
 
 def test_recovery_unpacks_archives_from_before_membership_history(tmp_path,monkeypatch):
     path=archive(tmp_path,monkeypatch,legacy=True)
-    manifest=recovery.unpack(path,tmp_path/'unpacked',b'fixture')
+    manifest=recovery.unpack(path,tmp_path/'unpacked',b'fixture',allow_unsigned=True)
     assert 'membership_changes' not in manifest['counts']
+    assert 'sensitive_places' not in manifest['counts']
     assert (tmp_path/'unpacked/tables/media_assets.jsonl').is_file()
+
+
+def test_missing_recovery_key_is_never_created_implicitly(tmp_path):
+    key=tmp_path/'missing.key'
+    with pytest.raises(ValueError,match='Existing recovery key'):recovery.private_key(key)
+    assert not key.exists()
+    recovery.init_key(key)
+    assert len(recovery.private_key(key))>=32
+    assert key.stat().st_mode & 0o077 == 0
+    with pytest.raises(FileExistsError):recovery.init_key(key)
+
+
+def test_unsigned_recovery_requires_explicit_exception(tmp_path,monkeypatch):
+    path=archive(tmp_path,monkeypatch)
+    with pytest.raises(ValueError,match='Unsigned legacy'):recovery.unpack(path,tmp_path/'refused',b'fixture')
+
+
+def test_signed_manifest_roundtrip_and_tamper_rejection(tmp_path,monkeypatch):
+    import os
+    import subprocess
+    if not shutil.which('gpg') or not shutil.which('gpgv'):pytest.skip('Local GPG tools required')
+    home=tmp_path/'gnupg';home.mkdir(mode=0o700)
+    monkeypatch.setenv('GNUPGHOME',str(home))
+    subprocess.run(['gpg','--batch','--pinentry-mode','loopback','--passphrase','','--quick-generate-key','SHIELD synthetic signing fixture','ed25519','sign','0'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    listing=subprocess.run(['gpg','--batch','--with-colons','--list-keys'],check=True,capture_output=True,text=True)
+    fingerprint=next(line.split(':')[9] for line in listing.stdout.splitlines() if line.startswith('fpr:'))
+    public=tmp_path/'trusted.gpg'
+    public.write_bytes(subprocess.run(['gpg','--batch','--export',fingerprint],check=True,capture_output=True).stdout)
+    public.chmod(0o600)
+    legacy=archive(tmp_path,monkeypatch)
+    recovery.unpack(legacy,tmp_path/'source',b'fixture',allow_unsigned=True)
+    signed=tmp_path/'signed.gpg'
+    recovery.package(tmp_path/'source',signed,b'fixture',fingerprint)
+    manifest=recovery.unpack(signed,tmp_path/'verified',b'fixture',trusted_keyring=public)
+    assert manifest['format']==1
+    source=tmp_path/'source'
+    with pytest.raises(ValueError,match='modified'):
+        recovery.verify_manifest((source/'manifest.json').read_bytes()+b' ',(source/'manifest.sig').read_bytes(),public,tmp_path)

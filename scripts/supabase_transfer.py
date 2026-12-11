@@ -15,7 +15,7 @@ import psycopg
 from psycopg import sql
 from backend.app.object_store import LocalObjects,SupabaseObjects
 
-TABLES=['tenants','sites','users','memberships','membership_changes','invitations','invitation_events','site_config_owners','site_config_versions','site_config_publications','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log','site_export_grants','private_exports','case_links','priority_reviews']
+TABLES=['tenants','sites','users','sensitive_places','memberships','membership_changes','invitations','invitation_events','site_config_owners','site_config_versions','site_config_publications','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log','site_export_grants','private_exports','case_links','priority_reviews']
 
 def owner_bootstrap(source,target,auth_id):
     """Allow only the explicitly selected owner's pristine onboarding records."""
@@ -52,7 +52,9 @@ def transfer(source_url,target_url,store,apply=False,media_root=None,preserve_ow
     with psycopg.connect(source_url) as source,psycopg.connect(target_url) as target:
         source.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         target.execute('SELECT pg_advisory_xact_lock(730195)')
-        counts={name:source.execute(sql.SQL('SELECT count(*) FROM public.{}').format(sql.Identifier(name))).fetchone()[0] for name in TABLES}
+        has_sensitive=source.execute("SELECT to_regclass('public.sensitive_places') IS NOT NULL").fetchone()[0]
+        source_tables=TABLES if has_sensitive else [name for name in TABLES if name!='sensitive_places']
+        counts={name:(source.execute(sql.SQL('SELECT count(*) FROM public.{}').format(sql.Identifier(name))).fetchone()[0] if name in source_tables else 0) for name in TABLES}
         bound_auth_users=source.execute('SELECT count(*) FROM public.users WHERE auth_user_id IS NOT NULL').fetchone()[0]
         baseline={name:0 for name in TABLES}
         nonempty=any(target.execute(sql.SQL('SELECT EXISTS(SELECT 1 FROM shield.{})').format(sql.Identifier(name))).fetchone()[0] for name in TABLES)
@@ -95,7 +97,7 @@ def transfer(source_url,target_url,store,apply=False,media_root=None,preserve_ow
                 # Keep both snapshot transactions alive during long object copies.
                 source.execute('SELECT 1');target.execute('SELECT 1')
         target.execute('SET LOCAL search_path=shield,extensions,public')
-        for name in TABLES:
+        for name in source_tables:
             columns=[row[0] for row in source.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=%s ORDER BY ordinal_position",(name,))]
             selected=[
                 sql.SQL("'supabase-managed' AS password_hash") if name=='users' and c=='password_hash'
@@ -106,7 +108,7 @@ def transfer(source_url,target_url,store,apply=False,media_root=None,preserve_ow
             # Live sessions, password hashes and Auth credentials are not copied.
             query=sql.SQL('COPY (SELECT {} FROM public.{}) TO STDOUT').format(sql.SQL(',').join(selected),sql.Identifier(name))
             stage=sql.Identifier('shield_import_'+name)
-            target.execute(sql.SQL('CREATE TEMP TABLE {} (LIKE shield.{}) ON COMMIT DROP').format(stage,sql.Identifier(name)))
+            target.execute(sql.SQL('CREATE TEMP TABLE {} (LIKE shield.{} INCLUDING DEFAULTS) ON COMMIT DROP').format(stage,sql.Identifier(name)))
             insert=sql.SQL('COPY {} ({}) FROM STDIN').format(stage,sql.SQL(',').join(map(sql.Identifier,columns)))
             with source.cursor().copy(query) as reader,target.cursor().copy(insert) as writer:
                 for block in reader:writer.write(block)

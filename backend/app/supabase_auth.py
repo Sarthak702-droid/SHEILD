@@ -87,7 +87,7 @@ def verified_identity(token):
             raise ValueError('Expired access token.')
     except (KeyError, ValueError, TypeError, IndexError):
         raise HTTPException(401, 'A verified, active Supabase session is required.') from None
-    return {'user_id': user_id, 'session_id': session_id, 'expires': expires, 'email':user.get('email','').strip().lower(),'aal':claims.get('aal','aal1'),'mfa_enrolled':any(f.get('status')=='verified' for f in user.get('factors',[]))}
+    return {'user_id': user_id, 'session_id': session_id, 'expires': expires, 'email':(user.get('email') or '').strip().lower(),'aal':claims.get('aal','aal1'),'mfa_enrolled':any(f.get('status')=='verified' for f in (user.get('factors') or []))}
 
 def csrf_for(session_id, key):
     return hmac.new(key, ('supabase-csrf:' + str(session_id)).encode(), hashlib.sha256).hexdigest()
@@ -99,5 +99,5 @@ def revoke_session(token):
                               timeout=10, follow_redirects=False)
     except httpx.RequestError:
         raise HTTPException(503, 'Could not sign out of the identity service. Reconnect and retry.') from None
-    if response.status_code not in (200, 204):
+    if response.status_code not in (200, 204, 401, 403):
         raise HTTPException(503, 'Could not finish provider sign-out. Reconnect and retry.')
