@@ -400,7 +400,8 @@ def test_malformed_jwt_rejected_without_provider_call(configured,monkeypatch):
         with pytest.raises(HTTPException) as exc:supabase_auth.verified_identity(bad)
         assert exc.value.status_code==401
 
-def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db):
+@pytest.mark.parametrize('prior_corrections',[False,True])
+def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db,prior_corrections):
     from scripts.supabase_transfer import transfer
     f=isolated_identity_db
     src='shield_src_test_'+uuid.uuid4().hex[:12]
@@ -409,6 +410,9 @@ def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db):
     try:
         with psycopg.connect(src_url) as conn:
             for m in sorted((ROOT/'migrations').glob('*.sql')):conn.execute(m.read_text(encoding='utf-8'))
+            if prior_corrections:
+                conn.execute('DROP VIEW effective_report_locations')
+                conn.execute('DROP TABLE location_corrections')
             t,s,u,a=[uuid.uuid4() for _ in range(4)]
             conn.execute("INSERT INTO tenants VALUES(%s,'Src')",(t,))
             conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')",(s,t))

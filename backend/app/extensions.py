@@ -246,7 +246,7 @@ def priority_contexts(c,cases,as_of):
         # distance with provenance populates N even when the raw reporter GPS is missing or imprecise.
         gps_usable=report['location'] is not None and report['accuracy_m'] is not None and report['accuracy_m']<=250
         reviewer_distance=inputs.get('verified_distance_m')
-        reviewer_verified=reviewer_distance is not None and bool(str(inputs.get('sensitive_place_source') or '').strip())
+        reviewer_verified=reviewer_distance is not None and bool(str(inputs.get('sensitive_place_source') or '').strip()) and inputs.get('location_correction_id')==safe(report['correction_id'])
         usable=gps_usable or reviewer_verified
         sensitive=verified.get(report['id'])
         # Reviewer verification wins; a geofenced verified place only counts when the raw GPS is precise enough.
@@ -254,7 +254,7 @@ def priority_contexts(c,cases,as_of):
         elif gps_usable and sensitive:nearby=max(0,1-sensitive['distance_m']/500)
         else:nearby=None
         result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,nearby,counts.get(report['id']) if gps_usable else None,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
-        contexts[case['id']]={**result,'location_correction_id':report['correction_id'],'override_band':inputs.get('override_band'),'suggested_sensitive':suggested.get(report['id']),'history':past}
+        contexts[case['id']]={**result,'verified_distance_stale':reviewer_distance is not None and not reviewer_verified,'location_correction_id':report['correction_id'],'override_band':inputs.get('override_band'),'suggested_sensitive':suggested.get(report['id']),'history':past}
     return contexts
 
 def priority_context(c,case,as_of):
@@ -262,7 +262,7 @@ def priority_context(c,case,as_of):
 
 @router.get('/cases/{case_id}/priority')
 def priority(case_id:uuid.UUID,u=Depends(actor)):
-    with authorized_transaction(u) as c:
+    with authorized_transaction(u,repeatable_read=True) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'priority_rules');result=priority_context(c,case,datetime.now(timezone.utc))
     return {'data':safe(result)}
 
@@ -271,7 +271,7 @@ def review_priority(case_id:uuid.UUID,body:PriorityReview,request:Request,u=Depe
     with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'priority_rules')
         def perform():
-            current=lock_case(c,case_id,body.expected_version);pid=ident();baseline=priority_context(c,current,datetime.now(timezone.utc));inputs={**body.model_dump(mode='json'),'source_score':safe({k:v for k,v in baseline.items() if k!='history'})};c.execute('INSERT INTO priority_reviews(id,tenant_id,site_id,case_id,actor_id,inputs,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(pid,u['tenant_id'],current['site_id'],case_id,u['id'],Jsonb(inputs),body.reason));current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'priority_context_reviewed',body.model_dump(mode='json'));return {'id':pid,'case_version':current['version']}
+            current=lock_case(c,case_id,body.expected_version);pid=ident();baseline=priority_context(c,current,datetime.now(timezone.utc));inputs={**body.model_dump(mode='json'),'location_correction_id':safe(baseline['location_correction_id']),'source_score':safe({k:v for k,v in baseline.items() if k!='history'})};c.execute('INSERT INTO priority_reviews(id,tenant_id,site_id,case_id,actor_id,inputs,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(pid,u['tenant_id'],current['site_id'],case_id,u['id'],Jsonb(inputs),body.reason));current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'priority_context_reviewed',body.model_dump(mode='json'));return {'id':pid,'case_version':current['version']}
         result=command(c,u,request,body.model_dump(mode='json'),perform)
     return {'data':result}
 @router.get('/cases/{case_id}/visual-cues')

@@ -219,8 +219,12 @@ def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=Fa
         current=schema_hashes()
         # Older snapshots remain restorable with their exact reviewed migration
         # prefix; never silently reinterpret old rows against a newer schema.
-        prefix=list(current)[:len(recorded)]
-        compatible=len(recorded)>=3 and list(recorded)==prefix and all(recorded[name]==current[name] for name in recorded)
+        prior=[name for name in current if not name.endswith('_audited_location_corrections.sql')]
+        # The correction migration was inserted before information_requests;
+        # accept that known previous history as well as current-history prefixes.
+        compatible=(len(recorded)>=3
+                    and any(list(recorded)==history[:len(recorded)] for history in (list(current),prior))
+                    and all(name in current and recorded[name]==current[name] for name in recorded))
         tables=archive_tables(manifest)
         if manifest.get('format') != 1 or not compatible or set(manifest.get('counts', {})) != set(tables):
             raise ValueError('Recovery schema/version does not match this reviewed checkout.')

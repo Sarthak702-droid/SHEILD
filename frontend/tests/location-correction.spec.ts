@@ -18,3 +18,19 @@ test('Audited correction survives a lost acknowledgement and retains original so
   const original=(await (await reports.request.get('/api/v1/reports/'+receipt.report_id)).json()).data;expect(original.location).toMatchObject({longitude:85,latitude:21});expect(original.accuracy_m).toBe(10);expect(original.location_corrections).toHaveLength(1);
  }finally{await reports.close();await reviews.close()}
 });
+
+test('A stale correction keeps edits and retries with the refreshed case version',async({browser})=>{
+ const reports=await browser.newContext(),reviews=await browser.newContext();
+ try{
+  const reporter=await reports.newPage();await login(reporter,'reporter');const session=(await (await reports.request.get('/api/v1/session')).json()).data;
+  const created=await reports.request.post('/api/v1/reports',{headers:{Origin:new URL(reporter.url()).origin,'X-CSRF-Token':session.csrf_token,'Idempotency-Key':crypto.randomUUID()},data:{client_report_id:crypto.randomUUID(),site_id:session.memberships[0].site_id,observed_at:new Date().toISOString(),landmark_text:'SYNTHETIC correction conflict',location:{longitude:85,latitude:21,accuracy_m:10}}});expect(created.status()).toBe(201);const receipt=(await created.json()).data;
+  const reviewer=await reviews.newPage();await login(reviewer,'reviewer');await reviewer.goto('/console/cases/'+receipt.case_id);await reviewer.getByText('Audited location correction',{exact:true}).click();
+  await reviewer.getByLabel('Corrected longitude',{exact:true}).fill('85.02');await reviewer.getByLabel('Corrected latitude',{exact:true}).fill('21.02');await reviewer.getByLabel('Reason and location source',{exact:true}).fill('Preserve this reviewed explanation');
+  const rs=(await (await reviews.request.get('/api/v1/session')).json()).data;
+  const concurrent=await reviews.request.post('/api/v1/cases/'+receipt.case_id+'/location-correction',{headers:{Origin:new URL(reviewer.url()).origin,'X-CSRF-Token':rs.csrf_token,'Idempotency-Key':crypto.randomUUID()},data:{expected_version:1,longitude:85.01,latitude:21.01,reason:'Synthetic second reviewer correction'}});expect(concurrent.status()).toBe(201);
+  const attempts:{key:string,version:number}[]=[];await reviews.route('**/api/v1/cases/'+receipt.case_id+'/location-correction',route=>{attempts.push({key:route.request().headers()['idempotency-key'],version:route.request().postDataJSON().expected_version});return route.continue()});
+  await reviewer.getByRole('button',{name:'Record location correction',exact:true}).click();await expect(reviewer.getByRole('alert')).toContainText('changed');
+  await reviewer.getByRole('button',{name:'Refresh current facts',exact:true}).click();await expect(reviewer.getByText(/case version 2/)).toBeVisible();await expect(reviewer.getByRole('textbox',{name:'Reason and location source',exact:true})).toHaveValue('Preserve this reviewed explanation');
+  await reviewer.getByRole('button',{name:'Record location correction',exact:true}).click();await expect(reviewer.getByText('Correction recorded. The original report is unchanged.',{exact:true})).toBeVisible();expect(attempts.map(a=>a.version)).toEqual([1,2]);expect(attempts[0].key).not.toBe(attempts[1].key);
+ }finally{await reports.close();await reviews.close()}
+});

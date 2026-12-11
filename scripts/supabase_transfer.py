@@ -53,7 +53,7 @@ def transfer(source_url,target_url,store,apply=False,media_root=None,preserve_ow
         source.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         target.execute('SELECT pg_advisory_xact_lock(730195)')
         # Older sources predate these optional tables; their absence means no rows to copy.
-        absent={name for name in ('sensitive_places','information_requests') if not source.execute('SELECT to_regclass(%s) IS NOT NULL',('public.'+name,)).fetchone()[0]}
+        absent={name for name in ('sensitive_places','information_requests','location_corrections') if not source.execute('SELECT to_regclass(%s) IS NOT NULL',('public.'+name,)).fetchone()[0]}
         source_tables=[name for name in TABLES if name not in absent]
         counts={name:(source.execute(sql.SQL('SELECT count(*) FROM public.{}').format(sql.Identifier(name))).fetchone()[0] if name in source_tables else 0) for name in TABLES}
         bound_auth_users=source.execute('SELECT count(*) FROM public.users WHERE auth_user_id IS NOT NULL').fetchone()[0]
