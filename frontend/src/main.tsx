@@ -1,4 +1,4 @@
-import React, {Suspense, lazy, useEffect, useRef, useState} from 'react';
+import React, {Component, Suspense, lazy, type ErrorInfo, type ReactNode, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   AlertCircle,
@@ -266,6 +266,8 @@ function App() {
   const [pending, setPending] = useState(0);
   const [notice, setNotice] = useState<{text: string; error?: boolean} | null>(null);
   const [syncNotice, setSyncNotice] = useState('');
+  const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
+  const switchingWorker = useRef(false);
   const [ready, setReady] = useState(false);
   const [tick, setTick] = useState(0);
   const [activeSiteName, setActiveSiteName] = useState('');
@@ -414,9 +416,32 @@ function App() {
   }, [user, tick]);
 
   useEffect(() => {
-    const fn = () => reload();
+    const fn = () => {
+      // Reload only after the user accepted the update; the first install claiming this tab
+      // just refreshes readiness.
+      if (switchingWorker.current) window.location.reload();
+      else reload();
+    };
     navigator.serviceWorker?.addEventListener('controllerchange', fn);
     return () => navigator.serviceWorker?.removeEventListener('controllerchange', fn);
+  }, []);
+
+  useEffect(() => {
+    const onSwUpdate = (e: Event) => {
+      const worker = (e as CustomEvent<ServiceWorker>).detail;
+      if (worker) setWaitingWorker(worker);
+    };
+    const onRuntimeWarning = (e: Event) => {
+      const msg = (e as CustomEvent<string>).detail;
+      // Never replace a notice the user still needs (for example pending-evidence warnings).
+      if (msg) setNotice((current) => current ?? {text: msg, error: true});
+    };
+    window.addEventListener('shield-sw-update', onSwUpdate);
+    window.addEventListener('shield-runtime-warning', onRuntimeWarning);
+    return () => {
+      window.removeEventListener('shield-sw-update', onSwUpdate);
+      window.removeEventListener('shield-runtime-warning', onRuntimeWarning);
+    };
   }, []);
 
   useEffect(() => {
@@ -845,6 +870,21 @@ function App() {
         </nav>
       )}
       <main className={consoleView || fieldShell ? 'console-main' : ''} id="main" tabIndex={-1}>
+        {waitingWorker && (
+          <Notice>
+            A new version of SHIELD is ready.{' '}
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                switchingWorker.current = true;
+                waitingWorker.postMessage({type: 'SKIP_WAITING'});
+              }}
+            >
+              Reload to update
+            </button>
+          </Notice>
+        )}
         {notice && (
           <Notice error={Boolean(notice.error)}>
             {notice.text}{' '}
@@ -3285,5 +3325,99 @@ function ReopenForm({
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// Ported from Ankit Sahoo's #53 (71253eb): recover from render crashes and stale lazy chunks.
+class AppErrorBoundary extends Component<{children: ReactNode}, {hasError: boolean; isChunkError: boolean}> {
+  state = {hasError: false, isChunkError: false};
+
+  static getDerivedStateFromError(error: Error) {
+    const msg = error?.message || '';
+    const isChunkError =
+      error?.name === 'ChunkLoadError' ||
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed') ||
+      msg.includes('Loading chunk');
+    return {hasError: true, isChunkError};
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[AppErrorBoundary] Uncaught render error:', error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div className="reading" role="alert">
+        <div className="page-heading">
+          <div>
+            <h1>{this.state.isChunkError ? 'App update required' : 'Something went wrong'}</h1>
+            <p>
+              {this.state.isChunkError
+                ? 'A newer version of SHIELD was deployed while this tab was open. Reload to continue on this screen.'
+                : 'An unexpected error interrupted this screen. Your saved local drafts remain on this device.'}
+            </p>
+          </div>
+        </div>
+        <button type="button" className="button primary" onClick={() => window.location.reload()}>
+          Reload application
+        </button>
+      </div>
+    );
+  }
+}
+
+window.addEventListener('unhandledrejection', (event) => {
+  console.error('[UnhandledRejection]', event.reason);
+  // Only failures the user can act on become a notice: a stale deploy's missing chunk.
+  const msg = event.reason instanceof Error ? event.reason.message : '';
+  if (
+    !/Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/.test(msg)
+  )
+    return;
+  window.dispatchEvent(
+    new CustomEvent('shield-runtime-warning', {
+      detail: 'A newer version of SHIELD was deployed. Reload the page to continue.',
+    }),
+  );
+});
+
+// Script load errors do not bubble, so listen in the capture phase.
+window.addEventListener(
+  'error',
+  (event) => {
+    if (event.target instanceof HTMLScriptElement) {
+      console.error('[ScriptLoadError]', event.target.src);
+      window.dispatchEvent(
+        new CustomEvent('shield-runtime-warning', {
+          detail: 'A newer version of SHIELD was deployed. Reload the page to continue.',
+        }),
+      );
+    }
+  },
+  true,
+);
+
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>,
+);
+
+if ('serviceWorker' in navigator) {
+  // A new worker now waits instead of evicting the shell under open tabs; the user chooses
+  // when to switch, and only that explicit switch reloads the page.
+  navigator.serviceWorker
+    .register('/sw.js', {updateViaCache: 'none'})
+    .then((reg) => {
+      const announce = (worker: ServiceWorker) =>
+        window.dispatchEvent(new CustomEvent('shield-sw-update', {detail: worker}));
+      if (reg.waiting && navigator.serviceWorker.controller) announce(reg.waiting);
+      reg.addEventListener('updatefound', () => {
+        const nextWorker = reg.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener('statechange', () => {
+          if (nextWorker.state === 'installed' && navigator.serviceWorker.controller) announce(nextWorker);
+        });
+      });
+    })
+    .catch((err) => console.error('[SW Registration]', err));
+}
