@@ -19,6 +19,12 @@ def run_jobs(request:Request):
         valid=hmac.compare_digest(match[2],expected)
     if not valid:
         raise HTTPException(401,'Worker authorization required.')
+    # Commit the watermark separately: failed/terminated work must not make a
+    # captured signature usable again. The atomic update also fences replicas.
+    with transaction() as c:
+        accepted=one(c,'UPDATE worker_trigger_state SET last_timestamp=%s WHERE singleton AND last_timestamp<%s RETURNING last_timestamp',(int(match[1]),int(match[1])))
+        if not accepted:
+            raise HTTPException(401,'Worker authorization was already used or superseded.')
     from . import worker
     # A transaction-scoped lock is released even on process termination.
     with transaction() as c:
