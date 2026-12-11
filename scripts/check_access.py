@@ -49,7 +49,7 @@ def check_suite(suite, port, grep=None):
             # different passwords for their independently created databases.
             with (ROOT / '.runtime/access-check-seed.lock').open('a') as seed_lock:
                 fcntl.flock(seed_lock, fcntl.LOCK_EX)
-                subprocess.run([sys.executable, 'scripts/setup.py'], cwd=ROOT, env=environment, check=True)
+                subprocess.run([sys.executable, 'scripts/setup.py', '--seed-demo'], cwd=ROOT, env=environment, check=True)
             if suite == 'backend':
                 subprocess.run([sys.executable, '-m', 'pytest', 'backend/tests', '-q', '--tb=short',
                                 '--junitxml=.runtime/rbac-backend-results.xml'], cwd=ROOT, env=environment, check=True)
@@ -63,7 +63,9 @@ def check_suite(suite, port, grep=None):
             with (ROOT / '.runtime/rbac-browser-server.log').open('w') as log:
                 try:
                     api = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'backend.app.main:app',
-                                            '--host', '127.0.0.1', '--port', str(port), '--no-access-log'],
+                                            '--host', '127.0.0.1', '--port', str(port), '--no-access-log',
+                                            # client_address() owns proxy trust; uvicorn must not rewrite the peer first.
+                                            '--no-proxy-headers'],
                                            cwd=ROOT, env=environment, stdout=log, stderr=log)
                     processes.append(api)
                     for _ in range(100):

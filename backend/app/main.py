@@ -1,5 +1,5 @@
 from .security import authorized_transaction
-import hashlib,os,secrets,uuid,time,json
+import hashlib,ipaddress,os,secrets,uuid,time,json
 from datetime import datetime,timezone,timedelta,date
 from pathlib import Path
 from typing import Literal
@@ -44,6 +44,9 @@ async def security(request,call_next):
     response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Permissions-Policy':'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()'})
     if PRODUCTION:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
+    # Intentional for Bearer callers: the SPA authenticates API calls with Authorization, but browser-initiated
+    # <img>/navigation loads of signed /media/*/bytes URLs cannot send headers and rely on this HttpOnly cookie.
+    # Minting is limited to the session bootstrap and media download-URL responses.
     if getattr(request.state,'supabase_token',None) and response.status_code==200 and (request.url.path=='/api/v1/session' or (request.url.path.startswith('/api/v1/media/') and request.url.path.endswith('/download'))):
         response.set_cookie('shield_supabase_session',request.state.supabase_token,httponly=True,secure=not LOCAL,samesite='strict',max_age=max(0,request.state.supabase_expires-int(time.time())),path='/')
     if request.url.path not in ['/docs','/redoc']:
@@ -71,6 +74,30 @@ def ready():
 def scheduled_worker(request:Request):
     from .scheduled import run_jobs
     return run_jobs(request)
+def parse_trusted_proxies(value):
+    """Explicit proxy allow-list (IPs/CIDRs). Empty by default: X-Forwarded-For is never trusted implicitly."""
+    return tuple(ipaddress.ip_network(item.strip(),strict=False) for item in value.split(',') if item.strip())
+TRUSTED_PROXIES=parse_trusted_proxies(os.environ.get('SHIELD_TRUSTED_PROXIES',''))
+def client_address(request,trusted_proxies=None):
+    """Rate-limit address: the TCP peer, or the nearest untrusted X-Forwarded-For hop when the peer is a configured proxy.
+
+    Without SHIELD_TRUSTED_PROXIES every client behind one proxy shares the proxy address, so the
+    limit degrades to per-identifier keying instead of trusting client-supplied, spoofable headers.
+    """
+    networks=TRUSTED_PROXIES if trusted_proxies is None else trusted_proxies
+    def parsed(value):
+        try:return ipaddress.ip_address(value.strip())
+        except ValueError:return None
+    peer=request.client.host if request.client else 'unknown'
+    peer_ip=parsed(peer)
+    if peer_ip is None or not any(peer_ip in network for network in networks):return peer
+    hops=[hop for header in request.headers.getlist('x-forwarded-for') for hop in header.split(',')]
+    for hop in reversed(hops):
+        address=parsed(hop)
+        # A malformed hop appended by a trusted proxy is not attributable: keep the shared proxy key.
+        if address is None:return peer
+        if not any(address in network for network in networks):return str(address)
+    return peer
 @app.get('/api/v1/auth/config')
 def auth_config(request:Request):return envelope(supabase_auth.public_config(),request)
 def clear_session_cookies(response):
@@ -90,7 +117,7 @@ def session_status(request:Request,response:Response):
 def login(body:Login,request:Request,response:Response):
     if supabase_auth.AUTH_MODE=='supabase':fail(404,'Use the configured Supabase sign-in provider.')
     check_origin(request)
-    host=request.client.host if request.client else 'unknown'
+    host=client_address(request)
     key=hashlib.sha256((host+body.identifier.lower()).encode()).hexdigest()
     with transaction() as c:
         if one(c,"SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s AND NOT successful AND occurred_at>now()-interval '10 minutes'",(key,))['n']>=20:fail(429,'Too many attempts. Wait ten minutes before trying again.')

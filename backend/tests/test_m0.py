@@ -676,6 +676,21 @@ def test_status_validates_sessions_and_stale_logout_clears_matching_cookies():
  assert fresh.post('/api/v1/session/logout',json={}).status_code==403
  assert fresh.cookies.get('shield_session')
  assert fresh.post('/api/v1/session/logout',json={},headers={'Origin':'https://untrusted.example'}).status_code==403
+def test_status_rejects_empty_or_unverified_bearer_without_session_cookie():
+ anonymous=TestClient(app)
+ for header in ('Bearer ','Bearer not-a-session','Bearer'):
+  assert anonymous.get('/api/v1/session/status',headers={'Authorization':header}).json()['data']['authenticated'] is False
+
+def test_login_rate_limit_ignores_spoofed_forwarded_for_by_default():
+ identifier='ratelimit-'+uuid.uuid4().hex[:8]+'@shield.demo'
+ key=hashlib.sha256(('testclient'+identifier).encode()).hexdigest()
+ client=TestClient(app)
+ for spoofed in ('198.51.100.1','198.51.100.2'):
+  assert client.post('/api/v1/session/login',json={'identifier':identifier,'password':'wrong-password'},headers={'Origin':'http://testserver','X-Forwarded-For':spoofed}).status_code==401
+ with admin() as c:
+  try:assert c.execute('SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s',(key,)).fetchone()['n']==2
+  finally:c.execute('DELETE FROM login_attempts WHERE key_hash=%s',(key,))
+
 def test_device_registrations_are_bounded_owned_and_audited(monkeypatch):
  from backend.app import main
  c=login('reporter');other=login('reporter2')
