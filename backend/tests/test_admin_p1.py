@@ -16,9 +16,16 @@ def sandbox():
 
 @pytest.fixture
 def owner(sandbox):
-    with admin() as c:c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',(TENANT,SITE,USER['admin']['id']))
-    yield login('admin')
-    with admin() as c:c.execute('DELETE FROM site_config_owners WHERE user_id=%s',(USER['admin']['id'],))
+    # Configuration fixtures use two real accounts. Direct client.post remains
+    # available for explicit self-approval denial tests.
+    with admin() as c:
+        for name in ['admin','reviewer2']:
+            c.execute('INSERT INTO site_config_owners(tenant_id,site_id,user_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',(TENANT,SITE,USER[name]['id']))
+    coordinator=login('admin')
+    coordinator.configuration_approver=login('reviewer2')
+    yield coordinator
+    with admin() as c:
+        c.execute('DELETE FROM site_config_owners WHERE user_id=ANY(%s::uuid[])',([USER['admin']['id'],USER['reviewer2']['id']],))
 
 
 def test_configuration_proposal_owner_approval_immutable_history_and_old_revision(owner):
@@ -146,3 +153,25 @@ def test_admin_rotation_does_not_strand_sent_invitation(sandbox,monkeypatch):
   with admin() as connection:
    connection.execute("UPDATE memberships SET active=true WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['admin']['id'],SITE))
    connection.execute("DELETE FROM memberships WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['reviewer2']['id'],SITE))
+def test_configuration_self_approval_and_proposal_disposition(owner):
+ route='/sites/'+str(SITE)+'/configuration';current=owner.get('/api/v1'+route).json()['data']
+ proposal=post(owner,route+'/proposals',{'expected_version':current['version'],'configuration':DEFAULT,'reason':'Synthetic independent approval requirement'})
+ body={'expected_version':current['version'],'reason':'Self approval must be denied'}
+ assert owner.post('/api/v1'+route+'/'+str(proposal['version'])+'/publish',json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==403
+ outcome=post(owner,route+'/'+str(proposal['version'])+'/decision',{'expected_version':current['version'],'decision':'withdrawn','reason':'Withdraw synthetic proposal'})
+ assert outcome['status']=='withdrawn'
+ assert owner.configuration_approver.post('/api/v1'+route+'/'+str(proposal['version'])+'/publish',json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==409
+ fetched=owner.get('/api/v1'+route).json()['data']
+ assert next(item for item in fetched['proposals'] if item['version']==proposal['version'])['status']=='withdrawn'
+
+
+def test_owner_management_blocks_self_designation_and_final_owner_removal(sandbox):
+ manager=login('admin');route='/sites/'+str(SITE)+'/configuration/owners';target=USER['reporter2']['id']
+ assert manager.post('/api/v1'+route,json={'user_id':USER['admin']['id'],'active':True,'expected_version':0,'reason':'Self designation denied'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==403
+ created=post(manager,route,{'user_id':target,'active':True,'expected_version':0,'reason':'Designate a separate owner'})
+ try:
+  denied=manager.post('/api/v1'+route,json={'user_id':target,'active':False,'expected_version':created['version'],'reason':'Do not strand this site'},headers={'Idempotency-Key':str(uuid.uuid4())})
+  assert denied.status_code==409 and 'final owner' in denied.json()['detail']
+  with admin() as c:assert c.execute('SELECT reason FROM site_config_owner_changes WHERE user_id=%s ORDER BY created_at DESC LIMIT 1',(target,)).fetchone()['reason']=='Designate a separate owner'
+ finally:
+  with admin() as c:c.execute('DELETE FROM site_config_owners WHERE site_id=%s AND user_id=%s',(SITE,target))

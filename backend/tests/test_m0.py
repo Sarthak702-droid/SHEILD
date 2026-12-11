@@ -31,6 +31,7 @@ def login(name):
  return c
 
 def post(c,path,data,key=None,status=200):
+ if '/configuration/' in path and path.endswith('/publish') and getattr(c,'configuration_approver',None):c=c.configuration_approver
  r=c.post('/api/v1'+path,json=data,headers={'Idempotency-Key':key or str(uuid.uuid4())})
  assert r.status_code==status,r.text
  return r.json()['data']

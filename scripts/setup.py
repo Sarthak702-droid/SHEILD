@@ -28,6 +28,8 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
             c.execute('GRANT SELECT, UPDATE ON media_assets,jobs TO shield_worker')
             c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
         else:
+            c.execute('GRANT SELECT,INSERT ON site_config_owner_changes,site_config_decisions TO shield_app')
+            c.execute('GRANT INSERT,UPDATE ON site_config_owners TO shield_app')
             c.execute('GRANT DELETE ON private_exports TO shield_app')
 
             c.execute('GRANT SELECT,UPDATE ON worker_trigger_state TO shield_app')
