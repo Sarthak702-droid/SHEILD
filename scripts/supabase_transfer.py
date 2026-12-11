@@ -15,7 +15,7 @@ import psycopg
 from psycopg import sql
 from backend.app.object_store import LocalObjects,SupabaseObjects
 
-TABLES=['tenants','sites','users','sensitive_places','memberships','membership_changes','invitations','invitation_events','site_config_owners','site_config_owner_changes','site_config_versions','site_config_decisions','site_config_publications','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log','site_export_grants','private_exports','case_links','priority_reviews']
+TABLES=['tenants','sites','users','sensitive_places','memberships','membership_changes','invitations','invitation_events','site_config_owners','site_config_owner_changes','site_config_versions','site_config_decisions','site_config_publications','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','sync_heads','change_log','site_export_grants','private_exports','case_links','priority_reviews']
 
 def owner_bootstrap(source,target,auth_id):
     """Allow only the explicitly selected owner's pristine onboarding records."""

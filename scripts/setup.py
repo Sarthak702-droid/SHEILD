@@ -33,7 +33,7 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
             c.execute('GRANT DELETE ON private_exports TO shield_app')
 
             c.execute('GRANT SELECT,UPDATE ON worker_trigger_state TO shield_app')
-            c.execute('GRANT SELECT ON users,memberships,tenants,sites TO shield_app')
+            c.execute('GRANT SELECT ON users,memberships,tenants,sites,sync_heads TO shield_app')
             c.execute('GRANT UPDATE (boundary,buffer_m,boundary_source,boundary_updated_at) ON sites TO shield_app')
             c.execute('GRANT INSERT,UPDATE ON memberships TO shield_app')
             c.execute('GRANT INSERT ON users TO shield_app')

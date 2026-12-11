@@ -24,6 +24,8 @@ from .invitations import router as invitation_router
 from .configuration import router as configuration_router,configuration,validate_choice
 app.include_router(invitation_router)
 app.include_router(configuration_router)
+from .sync import router as sync_router
+app.include_router(sync_router)
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
 OBJECTS=configured_store(MEDIA)
 ph=PasswordHasher();dummy=ph.hash(secrets.token_hex(16))

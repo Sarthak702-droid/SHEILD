@@ -77,7 +77,7 @@ export const putMeta=async(key:string,value:any)=>{
 export const draftHasContent=(d:Draft)=>d.state==='draft'&&(Boolean(d.landmark_text?.trim())||Boolean(d.description?.trim())||Boolean(d.location)||(d.files?.length??0)>0);
 /** Task work with user input; TaskDetail autosaves the default form as soon as it loads. */
 export const taskWorkHasContent=(value:any)=>Boolean(value?.form?.note?.trim())||Boolean(value?.form?.exception?.trim())||(value?.files?.length??0)>0||Boolean(value?.visitLocation);
-const ACTOR_META_PREFIXES=['config:','working:','last-sync:','retired-op:','taskwork:','sync-pause:'];
+const ACTOR_META_PREFIXES=['config:','working:','last-sync:','retired-op:','taskwork:','sync-pause:','sync-cursor:'];
 // Sign-out invalidates in-flight actor writes. The local counter stops this tab's prepare
 // runs; the persisted ACTOR_EPOCH does the same for writes started in other tabs.
 let actorStorageEpoch=0;
@@ -116,6 +116,12 @@ export async function clearActorStorage(keepOwnerId?:string,requireActor=false,d
   // (even after the hold lapsed) makes this refuse, in the same transaction as the deletes.
   if(expectedWorkGen!==undefined&&await readWorkGeneration()!==expectedWorkGen)return false;
   const outboxOps=await db.outbox.toArray();
+  if(!keepOwnerId){
+   const pending=new Set(outboxOps.map(op=>op.aggregate));
+   await db.drafts.filter(d=>d.state==='received'&&!pending.has(d.id)).delete();
+   await db.tasks.clear();
+   await db.meta.filter(e=>['config:','sync-cursor:','last-sync:'].some(p=>e.key.startsWith(p))).delete();
+  }
   const protectedOwners=new Set<string>(outboxOps.map(op=>op.owner));
   // Unsent drafts and task work survive an actor switch; only their own author's confirmed
   // sign-out (discardOwnerId) discards them. Queries stay owner-scoped, so nobody else sees them.
@@ -361,12 +367,48 @@ export async function syncAll(owner:string,manual=true){
  activeSync=run().finally(()=>{activeSync=null;if(manual)emit()});if(manual)emit();
  return activeSync;
 }
+let refreshChain:Promise<void>=Promise.resolve();
 export async function refreshOwn(u:User){
+ const epoch=await readActorEpoch();
+ const run=refreshChain.catch(()=>{}).then(()=>refreshIncremental(u,epoch));
+ refreshChain=run;return run;
+}
+async function refreshIncremental(u:User,epoch:number){
+ const key='sync-cursor:'+u.id;
+ let cursor=await readMeta(key) as string|undefined;
+ for(let page=0;page<20;page++){
+  let data:any;
+  try{data=await api('/sync/changes'+(cursor?'?since='+encodeURIComponent(cursor):''))}
+  catch(e){
+   if(e instanceof ApiError&&e.status===404){await refreshOwnLegacy(u,epoch);return}
+   if(e instanceof ApiError&&e.status===409&&cursor){await db.meta.delete(key);cursor=undefined;continue}
+   throw e;
+  }
+  await db.transaction('rw',db.drafts,db.tasks,db.meta,db.outbox,async()=>{
+   if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,'Sign in again to refresh your saved reports.');
+   if(data.reset){
+    const pending=new Set((await db.outbox.where('owner').equals(u.id).toArray()).map(op=>op.aggregate));
+    await db.drafts.filter(d=>d.owner===u.id&&d.state==='received'&&!pending.has(d.id)).delete();
+    await db.tasks.where('owner').equals(u.id).delete();
+   }
+   for(const server of data.data){
+   const old=await db.drafts.get(server.client_report_id);
+   if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
+   await db.drafts.put(old?{...old,server,state:'received',refreshed_at:new Date().toISOString(),receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,refreshed_at:new Date().toISOString(),server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
+  }
+   await db.meta.put({key,value:data.cursor});
+  });
+  cursor=data.cursor;
+  if(!data.has_more)break;
+ }
+ emit();
+}
+async function refreshOwnLegacy(u:User,epoch:number){
  let cursor:string|null=null;
  for(let page=0;page<5;page++){
   const data:any=await api('/reports?mine=true'+(cursor?'&cursor='+cursor:''));
   await db.transaction('rw',db.drafts,db.meta,async()=>{
-   if((await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,'You are signed out on this device. Sign in again to refresh your reports.');
+   if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,'You are signed out on this device. Sign in again to refresh your reports.');
    for(const server of data.data){
    const old=await db.drafts.get(server.client_report_id);
    if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
