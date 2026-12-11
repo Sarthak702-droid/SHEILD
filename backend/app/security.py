@@ -65,8 +65,12 @@ def authorized_transaction(u,**options):
     """
     with transaction(u['tenant_id'],**options) as c:
         sites=sorted({str(m['site_id']) for m in u['memberships']})
+        request=u.get('request')
+        path=request.url.path if request else ''
+        administer=bool(request and request.method not in ('GET','HEAD','OPTIONS') and any(part in path for part in ('/access','/configuration','/invitations','/geofence','/sensitive-places')))
+        lock='pg_advisory_xact_lock' if administer else 'pg_advisory_xact_lock_shared'
         for site in sites:
-            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('access:'+site,))
+            c.execute('SELECT '+lock+'(hashtextextended(%s,0))',('access:'+site,))
         current=one(c,'SELECT lock_actor_scope(%s) AS active',(u['id'],))
         if not current or not current['active']:fail(401,'This account is no longer active. Sign in again.')
         memberships=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active ORDER BY m.site_id,m.role',(u['id'],))

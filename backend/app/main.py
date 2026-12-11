@@ -140,7 +140,7 @@ def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
 @app.get('/api/v1/devices')
 def list_devices(request:Request,u=Depends(actor)):
     with authorized_transaction(u) as c:
-        devices=rows(c,'SELECT id,created_at,revoked_at,revocation_reason FROM devices WHERE user_id=%s ORDER BY created_at DESC,id DESC LIMIT 100',(u['id'],))
+        devices=rows(c,'SELECT id,created_at,revoked_at,revocation_reason FROM devices WHERE user_id=%s ORDER BY (revoked_at IS NOT NULL),created_at DESC,id DESC LIMIT 100',(u['id'],))
     return envelope({'devices':devices,'active_limit':DEVICE_LIMIT},request)
 
 @app.post('/api/v1/devices',status_code=201)

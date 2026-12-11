@@ -569,7 +569,15 @@ def test_device_registrations_are_bounded_owned_and_audited(monkeypatch):
  with admin() as connection:
   assert connection.execute("SELECT count(*) AS n FROM audit_events WHERE action='device_revoked' AND resource_id=%s",(did,)).fetchone()['n']==1
   assert connection.execute('SELECT revocation_reason FROM devices WHERE id=%s',(did,)).fetchone()['revocation_reason']=='Lost synthetic device'
- assert c.post('/api/v1/devices',json={}).status_code==201
+ replacement=c.post('/api/v1/devices',json={});assert replacement.status_code==201
+ active_id=replacement.json()['data']['device_id']
+ history=[uuid.uuid4() for _ in range(101)]
+ try:
+  with admin() as connection:
+   for hid in history:connection.execute("INSERT INTO devices(id,tenant_id,user_id,created_at,revoked_at) VALUES(%s,%s,%s,now()+interval '1 day',now())",(hid,TENANT,USER['reporter']['id']))
+  assert any(str(row['id'])==active_id for row in c.get('/api/v1/devices').json()['data']['devices'])
+ finally:
+  with admin() as connection:connection.execute('DELETE FROM devices WHERE id=ANY(%s::uuid[])',(history,))
 
 
 @pytest.mark.parametrize('key',['','short','REPLACE_WITH_GENERATED_RANDOM_VALUE','example-'+'x'*48])

@@ -108,7 +108,7 @@ class OwnerChange(Explain):
 
 @router.post('/{site_id}/configuration/owners')
 def change_owner(site_id:UUID,body:OwnerChange,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('access:'+str(site_id),))
         lock_and_check(c,u,site_id,'settings.write')
         if str(body.user_id)==str(u['id']):fail(403,'Another site administrator must change your configuration ownership.')
@@ -134,7 +134,7 @@ class ProposalDecision(Explain):
 
 @router.post('/{site_id}/configuration/{version}/decision')
 def decide_proposal(site_id:UUID,version:int,body:ProposalDecision,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         lock_and_check(c,u,site_id,'settings.write' if body.decision=='withdrawn' else 'settings.approve')
         def perform():
             current=configuration(c,site_id)

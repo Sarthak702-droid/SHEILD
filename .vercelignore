@@ -12,3 +12,5 @@ supabase/migrations
 *.pdf
 .env*
 **/__pycache__
+
+!scripts/check_deployment.py

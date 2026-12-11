@@ -381,7 +381,8 @@ async function refreshIncremental(u:User,epoch:number){
   try{data=await api('/sync/changes'+(cursor?'?since='+encodeURIComponent(cursor):''))}
   catch(e){
    if(e instanceof ApiError&&e.status===404){await refreshOwnLegacy(u,epoch);return}
-   if(e instanceof ApiError&&e.status===409&&cursor){await db.meta.delete(key);cursor=undefined;continue}
+   if(e instanceof ApiError&&[401,403,409].includes(e.status)){await purgeDownloaded(u.id,epoch);}
+   if(e instanceof ApiError&&e.status===409&&cursor){cursor=undefined;continue}
    throw e;
   }
   await db.transaction('rw',db.drafts,db.tasks,db.meta,db.outbox,async()=>{
@@ -389,7 +390,6 @@ async function refreshIncremental(u:User,epoch:number){
    if(data.reset){
     const pending=new Set((await db.outbox.where('owner').equals(u.id).toArray()).map(op=>op.aggregate));
     await db.drafts.filter(d=>d.owner===u.id&&d.state==='received'&&!pending.has(d.id)).delete();
-    await db.tasks.where('owner').equals(u.id).delete();
    }
    for(const server of data.data){
    const old=await db.drafts.get(server.client_report_id);
@@ -402,6 +402,15 @@ async function refreshIncremental(u:User,epoch:number){
   if(!data.has_more)break;
  }
  emit();
+}
+async function purgeDownloaded(owner:string,epoch:number){
+ await db.transaction('rw',db.drafts,db.tasks,db.meta,db.outbox,async()=>{
+  if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==owner)return;
+  const pending=new Set((await db.outbox.where('owner').equals(owner).toArray()).map(op=>op.aggregate));
+  await db.drafts.filter(d=>d.owner===owner&&d.state==='received'&&!pending.has(d.id)).delete();
+  await db.tasks.where('owner').equals(owner).delete();
+  await db.meta.filter(e=>e.key==='sync-cursor:'+owner||e.key==='config:'+owner||e.key.startsWith('config:'+owner+':')).delete();
+ });
 }
 async function refreshOwnLegacy(u:User,epoch:number){
  let cursor:string|null=null;

@@ -1,8 +1,7 @@
 """Signed, actor-scoped report sync with a serialized per-tenant commit watermark."""
-import base64,hashlib,hmac,json,time,uuid
-from datetime import datetime
+import base64,hashlib,hmac,json,time
 from fastapi import APIRouter,Depends
-from .db import transaction,one,rows
+from .db import one,rows
 from .security import authorized_transaction,actor,fail,safe,KEY,digest,operational
 router=APIRouter(prefix='/api/v1/sync')
 TTL=7*24*3600
@@ -24,9 +23,9 @@ def decode(value):
 @router.get('/changes')
 def changes(since:str|None=None,u=Depends(actor)):
     from .main import report_view
-    scope=digest({'actor':u['id'],'tenant':u['tenant_id'],'memberships':sorted((str(m['site_id']),m['role']) for m in u['memberships'])})
-    sites=[m['site_id'] for m in u['memberships'] if operational(u,m['site_id'])]
     with authorized_transaction(u,repeatable_read=True) as c:
+        scope=digest({'actor':u['id'],'tenant':u['tenant_id'],'memberships':sorted((str(m['site_id']),m['role']) for m in u['memberships'])})
+        sites=[m['site_id'] for m in u['memberships'] if operational(u,m['site_id'])]
         head=one(c,'SELECT sequence FROM sync_heads WHERE tenant_id=%s',(u['tenant_id'],))
         high=head['sequence'] if head else 0
         state=decode(since) if since else {'scope':scope,'sequence':high,'full':True,'anchor':None,'expires':int(time.time())+TTL}

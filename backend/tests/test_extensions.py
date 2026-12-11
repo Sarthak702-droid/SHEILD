@@ -92,7 +92,7 @@ def test_optional_scope_and_preserved_direct_links(owner):
     with admin() as c:assert c.execute('SELECT count(*) FROM cases WHERE id=ANY(%s::uuid[])',(ids,)).fetchone()['count']==3
     p=post(manager,route+'/proposals',{'expected_version':proposed['version'],'configuration':DEFAULT,'reason':'Restore optional defaults'});post(manager,route+'/'+str(p['version'])+'/publish',{'expected_version':proposed['version'],'reason':'Restore defaults approved'})
 
-def test_priority_queue_rejects_cursor_drift_after_as_of(owner):
+def test_priority_queue_rejects_cursor_drift_after_as_of(owner,monkeypatch):
     manager=owner;reviewer=login('reviewer');reviewer2=login('reviewer2');reporter=login('reporter');inspector=login('inspector')
     route='/sites/'+str(SITE)+'/configuration';current=manager.get('/api/v1'+route).json()['data']
     config=copy.deepcopy(DEFAULT);config['features']={k:True for k in ['priority_rules','related_observations']}
@@ -106,9 +106,16 @@ def test_priority_queue_rejects_cursor_drift_after_as_of(owner):
             p=post(reporter,'/reports',{'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':base_time.isoformat(),'category':'dust_event','location':{'longitude':lon,'latitude':21.0,'accuracy_m':10},'landmark_text':f'SYNTHETIC queue case {i}'},status=201)
             case_ids.append(p['case_id'])
 
+        from backend.app import extensions
+        real_rows,real_one=extensions.rows,extensions.one
+        queries=[]
+        def counted_rows(*args,**kwargs):queries.append('rows');return real_rows(*args,**kwargs)
+        def counted_one(*args,**kwargs):queries.append('one');return real_one(*args,**kwargs)
+        monkeypatch.setattr(extensions,'rows',counted_rows);monkeypatch.setattr(extensions,'one',counted_one)
         queue_url=f'/api/v1/sites/{SITE}/priority-queue'
         page1=reviewer.get(queue_url).json()
         assert len(page1['data'])==20 and page1['next_cursor'] and page1['as_of']
+        assert 0<len(queries)<=16, 'Queue SQL round trips must stay bounded for 22 cases'
         assert reviewer.get(queue_url,params={'cursor':page1['next_cursor']}).status_code==409
         assert reviewer.get(queue_url,params={'cursor':page1['next_cursor'],'as_of':page1['as_of']}).status_code==409
 
@@ -180,6 +187,8 @@ def test_priority_queue_rejects_cursor_drift_after_as_of(owner):
         post(inspector,f'/tasks/{task_id}/inspections',{'expected_version':task_obj['version'],'finding':'visible_dust_observed','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Submitted after as_of'},status=201)
         assert reviewer.get(queue_url,params={'cursor':refreshed4['next_cursor'],'as_of':refreshed4['as_of'],'snapshot':refreshed4['snapshot']}).status_code==409
     finally:
+        if 'mid' in locals():
+            with admin() as c:c.execute('DELETE FROM media_assets WHERE id=%s',(mid,))
         restore=post(manager,route+'/proposals',{'expected_version':published['version'],'configuration':DEFAULT,'reason':'Restore defaults after priority queue test'})
         post(manager,route+'/'+str(restore['version'])+'/publish',{'expected_version':published['version'],'reason':'Restore defaults approved'})
 
