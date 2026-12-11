@@ -152,7 +152,14 @@ def create(body:Report,request:Request,u=Depends(actor)):
                 if old['reporter_id']!=u['id'] or old['payload_hash']!=digest(payload):fail(409,'Report ID already used for different source input.')
                 v=report_view(c,u,old);return {'report_id':old['id'],'case_id':v['case_id'],'received_at':old['received_at'],'version':old['version'],'case_status':v['case_status']}
             # Validate only new reports; a replay keeps the revision it was accepted under.
-            resolved_revision=validate_choice(c,body.site_id,'categories',body.category,body.config_revision)
+            revision=body.config_revision
+            if revision is None:
+                # Clients predating revision snapshots may still have canonical M0
+                # observations queued. Preserve their original approved choice if a
+                # later publication removed it; arbitrary codes still fail validation.
+                current=configuration(c,body.site_id)
+                if body.category not in {choice['code'] for choice in current['configuration']['categories']} and body.category in {choice['code'] for choice in configuration(c,body.site_id,1)['configuration']['categories']}:revision=1
+            resolved_revision=validate_choice(c,body.site_id,'categories',body.category,revision)
             if body.device_id:
                 d=resource(c,'devices',body.device_id)
                 if d['user_id']!=u['id'] or d['revoked_at']:fail(403,'Device not authorized.')

@@ -36,8 +36,9 @@ def test_configuration_proposal_owner_approval_immutable_history_and_old_revisio
         data={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':'2026-12-05T00:00:00Z','landmark_text':'SYNTHETIC P1 offline policy','category':category}
         if revision:data['config_revision']=revision
         return reporter.post('/api/v1/reports',json=data,headers={'Idempotency-Key':str(uuid.uuid4())})
-    # An omitted revision resolves the latest published revision, never built-in revision 1 (#17).
-    assert report('dust_event').status_code==422
+    # Current choices resolve latest; canonical pre-revision offline clients retain v1.
+    legacy=report('dust_event');assert legacy.status_code==201
+    with admin() as c:assert c.execute('SELECT config_revision FROM reports WHERE id=%s',(legacy.json()['data']['report_id'],)).fetchone()['config_revision']==1
     unversioned=report('p1_custom');assert unversioned.status_code==201,unversioned.text
     with admin() as c:assert c.execute('SELECT config_revision FROM reports WHERE id=%s',(unversioned.json()['data']['report_id'],)).fetchone()['config_revision']==published['version']
     assert report('p1_custom',published['version']).status_code==201

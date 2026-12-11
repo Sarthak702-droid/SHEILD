@@ -335,6 +335,7 @@ function App() {
 
   useEffect(() => {
     (async () => {
+      let epoch: number | undefined;
       try {
         const cfg = await authConfig();
         const bearer = cfg.mode === 'supabase' ? await authorization().catch(() => undefined) : undefined;
@@ -343,6 +344,8 @@ function App() {
           setUser(await cachedUser());
           return;
         }
+        // Captured before the request: a sign-out in another tab meanwhile must win.
+        epoch = await readActorEpoch();
         const u = await getSession();
         const cached = await cachedUser();
         if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
@@ -354,15 +357,14 @@ function App() {
           });
         } else {
           authGen.current += 1;
-          await cacheUser(u);
-          setUser(u);
+          // false: another tab signed out or switched actor; follow the device's actor instead.
+          setUser((await cacheUser(u, epoch)) ? u : await cachedUser());
         }
       } catch (error) {
         const cached = await cachedUser();
         if (error instanceof ApiError && error.status === 403) {
           const denied = cached ? {...cached, memberships: []} : null;
-          if (denied) await cacheUser(denied);
-          setUser(denied);
+          setUser(denied && (await cacheUser(denied, epoch)) ? denied : await cachedUser());
           setNotice({text: error.message, error: true});
         } else setUser(cached);
       } finally {
@@ -447,8 +449,12 @@ function App() {
       throw new Error('This device has unsent evidence. Sign in as its original author before switching accounts.');
     }
     authGen.current += 1;
+    if (!(await cacheUser(u))) {
+      // Another tab signed out or switched actor meanwhile: do not leave this session behind.
+      await post('/session/logout', {}).catch(() => {});
+      throw new Error('Another tab changed who is signed in on this device. Sign in again.');
+    }
     activeUserRef.current = u;
-    await cacheUser(u);
     await resumeSync(u.id);
     setUser(u);
     setNotice(null);
@@ -642,7 +648,8 @@ function App() {
         key={user.id}
         onSession={async (u) => {
           if (authGen.current !== gen || signingOut.current || u.id !== expectedUserId) return;
-          await cacheUser(u);
+          // false: another tab signed out or switched actor; nothing was written.
+          if (!(await cacheUser(u))) return;
           if (authGen.current !== gen || signingOut.current) {
             if (!signingOut.current && activeUserRef.current) await cacheUser(activeUserRef.current);
             else await db.meta.delete('actor');

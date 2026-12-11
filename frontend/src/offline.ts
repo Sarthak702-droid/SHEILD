@@ -167,10 +167,12 @@ export async function prepare(u:User){
 }
 async function prepareOnce(u:User){
  const startEpoch=actorStorageEpoch;
+ // The persisted epoch also catches a sign-out and re-sign-in of the same actor in another tab.
+ const startStoredEpoch=await readActorEpoch();
  // Skipping silently would let callers report a preparation that never happened.
  if(!await clearActorStorage(u.id,true)||startEpoch!==actorStorageEpoch)throw new Error('You are signed out on this device. Sign in again to prepare field data.');
  const isStale=async()=>{
-  if(startEpoch!==actorStorageEpoch)return true;
+  if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch)return true;
   const actor=await readMeta('actor');
   return !actor||actor.id!==u.id;
  };
@@ -181,7 +183,7 @@ async function prepareOnce(u:User){
  if(await isStale())return;
  await db.transaction('rw',db.meta,async()=>{
   const actor=await db.meta.get('actor');
-  if(startEpoch!==actorStorageEpoch||actor?.value?.id!==u.id)return;
+  if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
   await db.meta.put({key:'config:'+u.id,value:config});
   await db.meta.put({key:'config:'+u.id+':'+site,value:config});
  });
@@ -190,7 +192,7 @@ async function prepareOnce(u:User){
   if(await isStale())return;
   await db.transaction('rw',db.tasks,db.meta,async()=>{
    const actor=await db.meta.get('actor');
-   if(startEpoch!==actorStorageEpoch||actor?.value?.id!==u.id)return;
+   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
    await db.tasks.where('owner').equals(u.id).delete();
    await db.tasks.bulkPut(ts.map((t:any)=>({id:t.id,owner:u.id,data:t,refreshed_at:new Date().toISOString()})));
   });

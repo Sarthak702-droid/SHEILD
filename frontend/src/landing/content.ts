@@ -11,6 +11,11 @@ export const site = {
   url: 'https://shield-field-evidence.vercel.app',
   repo: 'https://github.com/Sarthak702-droid/SHEILD',
   region: 'Joda–Barbil ore belt · Keonjhar district, Odisha',
+  // Who is behind the product and how to reach them. Fill these before a public launch; empty
+  // fields are not rendered, and the repository link is always shown.
+  organisation: '',
+  contactEmail: '',
+  languages: 'English · Odia version in review',
 };
 
 /* Four destinations plus Help and Sign in. The problem, Capabilities and Boundaries stay reachable
@@ -20,17 +25,39 @@ export const nav = [
   {href: '#roles', label: 'Roles'},
   {href: '#evidence', label: 'Evidence & security'},
 ];
+/* The mobile menu lists every section, since the progress bar and scroll-spy are desktop only. */
+export const navMore = [
+  {href: '#problem', label: 'The problem'},
+  {href: '#simulator', label: 'Try the loop'},
+  {href: '#capabilities', label: 'Capabilities'},
+  {href: '#boundaries', label: 'Boundaries'},
+  {href: '#access', label: 'Access and contact'},
+];
 
 export const hero = {
   eyebrow: 'Mining-dust field evidence · Joda–Barbil ore belt, Odisha',
   headline: ['Dust reported on the haul road.', 'Prove what happened next.'],
   lede:
     'SHIELD is an offline-first reporting and case-accountability platform for suspected mining-dust events around roads and settlements. A report survives lost connectivity, reaches a human reviewer, becomes assigned field work, and closes only after an independent check.',
-  primary: {label: 'Sign in to your workspace', href: '/login'},
-  secondary: {label: 'See how a case moves', href: '#how-it-works'},
+  // Most visitors have no account (access is invited), so the hero sends them to the walkthrough
+  // and to the pilot conversation. Sign-in stays in the header for invited users.
+  primary: {label: 'See how a case moves', href: '#how-it-works'},
+  secondary: {label: 'Request a pilot conversation', href: '#access'},
   note: 'Invited access only. Public self-registration is intentionally not offered in this release.',
-  // Three product facts under the actions. Each is a shipped behaviour, not a metric.
+  // Three product facts under the actions, and one limit. Each is a shipped behaviour, not a metric.
   proof: ['Works without signal', 'Human-reviewed triage', 'Independent closure'],
+  limit: {label: 'Does not measure AQI', href: '#boundaries'},
+  // Shorter lede for phones, where the full paragraph pushes the actions below the fold.
+  ledeShort: 'Offline-first reporting and case accountability for suspected mining-dust events. A report survives lost signal, reaches a human reviewer, becomes field work, and closes only after an independent check.',
+  // Ambient background footage. Decorative: it carries no information the copy does not.
+  footage: {
+    webm: '/media/haul-road-bg.webm',
+    mp4: '/media/haul-road-bg.mp4',
+    poster: '/media/haul-road-poster.webp',
+    tag: 'Field footage · Haul corridor',
+    play: 'Play video',
+    pause: 'Pause video',
+  },
   // Case dossier shown beside the headline. A worked example of one report moving through the
   // real state machine (see receiptStates); the times, unit and identifiers are sample data and
   // the card says so. The region and coordinates are the Joda–Barbil belt.
@@ -41,7 +68,8 @@ export const hero = {
     sample: 'Sample record',
     status: 'Closed · independent check',
     label: 'Case custody steps',
-    footer: 'Event history preserved · 4 / 4 steps',
+    summary: 'Closed after an independent check · see the 5 handoffs',
+    footer: 'Event history preserved · 5 / 5 handoffs',
     checksum: 'Photo checksum SHA-256 · verified',
     stages: [
       {
@@ -49,11 +77,19 @@ export const hero = {
         title: 'Offline field capture',
         role: 'Reporter',
         time: '06:42',
-        states: 'Saved on this device → Received',
-        body: 'Category, GPS fix and photo committed locally in a dead zone on the haul road, then synced 14 minutes later under a stable idempotency key. No duplicate was created.',
+        states: 'Saved on this device',
+        body: 'Category, GPS fix and photo committed locally in a dead zone on the haul road. The app says “saved on this device” only after the local transaction commits; nothing pretends to be received.',
       },
       {
         n: '02',
+        title: 'Sync with a stable receipt',
+        role: 'Sync engine',
+        time: '06:56',
+        states: 'Saved on this device → Received',
+        body: 'Synced 14 minutes later under a stable idempotency key when signal returned. Interrupted retries created no duplicate; the photo registered separately with its own status.',
+      },
+      {
+        n: '03',
         title: 'Human review and assignment',
         role: 'Reviewer',
         time: '07:10',
@@ -61,7 +97,7 @@ export const hero = {
         body: 'A named reviewer recorded the decision from the site-scoped queue and assigned an inspector with a due time. The decision carries actor, time and reason.',
       },
       {
-        n: '03',
+        n: '04',
         title: 'Inspection, then mitigation evidence',
         role: 'Inspector · Contractor',
         time: '09:15',
@@ -69,7 +105,7 @@ export const hero = {
         body: 'The inspector recorded “observed” with evidence. A separate mitigation task went to a contractor, who uploaded after-photos and requested review.',
       },
       {
-        n: '04',
+        n: '05',
         title: 'Closure by someone else',
         role: 'Independent reviewer',
         time: '11:05',
@@ -99,7 +135,7 @@ export const problem = {
   failures: [
     {
       title: 'Reports that nobody owns',
-      body: 'WhatsApp threads and spreadsheets collect observations, but ownership, due times and closure reasons live in people’s heads. The PRD names this as the largest failure risk: collecting reports nobody has the authority, time or resources to act on.',
+      body: 'WhatsApp threads and spreadsheets collect observations, but ownership, due times and closure reasons live in people’s heads. The primary failure mode in dust reporting is collecting observations that nobody has the authority, time or resources to close.',
     },
     {
       title: 'Evidence lost with the signal',
@@ -155,6 +191,7 @@ export const steps = [
     title: 'Capture safely, even without signal',
     body: 'Category, GPS or landmark, optional photo and note. The local transaction commits before the app says “Saved on this device”. Nothing pretends to be received by the server.',
     surface: '/app/report',
+    stage: 'field',
   },
   {
     n: '02',
@@ -162,6 +199,7 @@ export const steps = [
     title: 'Sync with a retry-safe receipt',
     body: 'When connectivity returns, the outbox sends each report with a stable idempotency key. Interrupted retries never create duplicates; metadata and photos sync separately with their own status.',
     surface: '/app/sync',
+    stage: 'outbox',
   },
   {
     n: '03',
@@ -169,6 +207,7 @@ export const steps = [
     title: 'Human review and assignment',
     body: 'The site-scoped queue shows received time, observation time, accuracy radius, source and photo status. The reviewer records a decision and assigns an inspector with a due time.',
     surface: '/console/review',
+    stage: 'review',
   },
   {
     n: '04',
@@ -176,6 +215,7 @@ export const steps = [
     title: 'Inspection, then mitigation evidence',
     body: 'The inspector records observed, not observed or unable to access, with reason and evidence. A separate mitigation task goes to a contractor, who uploads proof and requests review.',
     surface: '/app/tasks',
+    stage: 'proof',
   },
   {
     n: '05',
@@ -183,8 +223,40 @@ export const steps = [
     title: 'Closure by someone else',
     body: 'A reviewer who did not perform the work verifies the proof or exception and closes, requests rework or reopens. Prior closure history is preserved, and the reporter sees the permitted disposition.',
     surface: '/console/cases',
+    stage: 'closure',
   },
-];
+] as const;
+
+export const stages = {
+  sampleTag: 'Sample record',
+  outbox: {
+    title: 'Outbox',
+    count: '2 queued · 1 sent',
+    rows: [
+      {name: 'Haul Rd km 4.2 · Heavy dust plume', state: 'Received', time: '06:56', kind: 'done'},
+      {name: 'Settlement edge · Dust on rooftops', state: 'Photo 1 of 1 · 64%', time: 'uploading', kind: 'active'},
+      {name: 'Crusher approach · Visible plume', state: 'Saved on this device', time: 'waiting for signal', kind: 'local'},
+    ],
+    footer: 'Stable idempotency key per report · interrupted retries never duplicate',
+  },
+  proof: {
+    title: 'Mitigation task',
+    subtitle: 'Water-tanker pass · Haul Rd km 4.2',
+    assignee: 'Contractor',
+    due: 'Due 11:00',
+    checks: ['After-photo attached · SHA-256 verified', 'Suppression activity recorded with time', 'Independent review requested 10:48'],
+    state: 'Awaiting independent review',
+  },
+  closure: {
+    title: 'Closure decision',
+    route: 'POST /api/v1/cases/{id}/closure-decision',
+    approver: 'Independent reviewer',
+    actor: 'Contractor who submitted proof',
+    outcome: 'Closed · suppression documented',
+    blocked: '403 · You cannot approve or review your own proof, even with several roles.',
+    note: 'Approver and proof actor must differ. Prior events stay locked; reopening appends.',
+  },
+};
 
 export const capabilities = {
   eyebrow: '03 — Capabilities',
@@ -197,6 +269,7 @@ export const capabilities = {
       problem: 'Captured evidence disappears when the connection does, or a progress bar lies about delivery.',
       how: 'Drafts, photo blobs and the outbox persist in IndexedDB in one atomic transaction. A visible outbox count, explicit retry and an auth-required pause keep unsent work on the device.',
       outcome: 'A report captured without signal is the same report the reviewer eventually sees, with its original observation time.',
+      proof: 'IndexedDB · atomic draft + photo blob + outbox',
     },
     {
       id: 'priority',
@@ -221,6 +294,7 @@ export const capabilities = {
       problem: 'If the contractor can approve their own closure, the record proves nothing.',
       how: 'Capabilities are resolved per request from site memberships. Self-approval is rejected by the API, not merely hidden by the interface. Admin status alone grants no case access.',
       outcome: 'A closed case always names a different approver from the person who did the work.',
+      proof: 'POST /cases/{id}/closure-decision → 403 · own proof',
     },
     {
       id: 'media',
@@ -254,13 +328,25 @@ export const roles = {
   heading: 'Each role sees its job. Nothing more.',
   intro:
     'Memberships and capabilities are resolved on the server for every request. URL changes, browser selectors and identity metadata grant no authority. The previews below describe what each role can do; they are not a dashboard.',
+  // Capabilities per role as resolved by the server (backend/app/permissions.py). The site owner
+  // row is the configuration-owner grant; export is a separate grant layered on case review.
+  surfaces: [
+    {label: 'Field report', route: 'POST /api/v1/reports', cap: 'report.create'},
+    {label: 'Own receipts', route: 'GET /api/v1/reports/{id}', cap: 'report.own'},
+    {label: 'Assigned tasks', route: 'GET /api/v1/tasks', cap: 'task.assigned'},
+    {label: 'Review queue', route: 'GET /api/v1/cases', cap: 'case.review'},
+    {label: 'Closure decision', route: 'POST /api/v1/cases/{id}/closure-decision', cap: 'case.close'},
+    {label: 'Site configuration', route: '/console/settings', cap: 'settings.read'},
+    {label: 'Access console', route: 'GET /api/v1/access', cap: 'access.manage'},
+    {label: 'Scoped export', route: 'export.create', cap: 'export.create'},
+  ],
   items: [
-    {role: 'Reporter', route: '/app/report', can: ['Capture observations offline or online', 'Attach optional photo and GPS or landmark', 'Follow private receipts and event history'], cannot: ['See other reporters’ records', 'See staff proof or review queues']},
-    {role: 'Inspector', route: '/app/tasks', can: ['Execute assigned site inspections', 'Record findings with reason and evidence', 'Save offline intent and sync later'], cannot: ['Act outside the active assignment, site and task kind']},
-    {role: 'Contractor', route: '/app/tasks', can: ['Submit mitigation results and proof', 'Request independent closure review'], cannot: ['Execute inspections', 'Approve own closure']},
-    {role: 'Reviewer', route: '/console/review', can: ['Triage the site-scoped queue', 'Assign inspectors and contractors with due times', 'Approve closure, request rework or reopen'], cannot: ['Execute tasks without a separate assignment', 'Approve work they performed']},
-    {role: 'Site owner', route: '/console/settings', can: ['Publish versioned operational configuration', 'Define categories, actions and SLA deadlines'], cannot: ['Alter source evidence']},
-    {role: 'Tenant admin', route: '/console/access', can: ['Invite users', 'Grant or revoke site memberships with an audit reason'], cannot: ['Read or write operational cases', 'Self-promote or self-revoke']},
+    {role: 'Reporter', route: '/app/report', caps: ['report.create', 'report.own', 'field.sync'], notes: {}, can: ['Capture observations offline or online', 'Attach optional photo and GPS or landmark', 'Follow private receipts and event history'], cannot: ['See other reporters’ records', 'See staff proof or review queues']},
+    {role: 'Inspector', route: '/app/tasks', caps: ['report.create', 'report.own', 'field.sync', 'task.assigned', 'inspection.record', 'mitigation.record'], notes: {'task.assigned': 'Current assignment only'}, can: ['Execute assigned site inspections', 'Record findings with reason and evidence', 'Save offline intent and sync later'], cannot: ['Act outside the active assignment, site and task kind']},
+    {role: 'Contractor', route: '/app/tasks', caps: ['report.own', 'field.sync', 'task.assigned', 'mitigation.record'], notes: {'task.assigned': 'Mitigation tasks only'}, can: ['Submit mitigation results and proof', 'Request independent closure review'], cannot: ['Execute inspections', 'Approve own closure']},
+    {role: 'Reviewer', route: '/console/review', caps: ['report.create', 'report.own', 'field.sync', 'case.review', 'case.assign', 'case.close', 'case.reopen'], notes: {'case.close': 'Never own proof', 'export.create': 'Separate grant'}, can: ['Triage the site-scoped queue', 'Assign inspectors and contractors with due times', 'Approve closure, request rework or reopen'], cannot: ['Execute tasks without a separate assignment', 'Approve work they performed']},
+    {role: 'Site owner', route: '/console/settings', caps: ['settings.read', 'settings.approve'], notes: {'settings.read': 'Publishes proposals'}, can: ['Publish versioned operational configuration', 'Define categories, actions and SLA deadlines'], cannot: ['Alter source evidence']},
+    {role: 'Tenant admin', route: '/console/access', caps: ['access.manage', 'settings.read', 'settings.write'], notes: {'settings.read': 'Proposes, cannot publish'}, can: ['Invite users', 'Grant or revoke site memberships with an audit reason'], cannot: ['Read or write operational cases', 'Self-promote or self-revoke']},
   ],
 };
 
@@ -270,12 +356,13 @@ export const evidence = {
   intro:
     'SHIELD is open source. The figures below are the latest results recorded in the repository documentation, not marketing estimates, and anyone can re-run them.',
   facts: [
-    {value: '91', label: 'backend integration tests', detail: 'RLS policies, advisory locks, idempotency, worker leases, MFA'},
-    {value: '50', label: 'browser scenarios', detail: 'Offline restart recovery, 20-report bursts, 360 px reflow, four-role loop'},
-    {value: '25', label: 'private tables under row-level security', detail: 'Composite tenant, site and case foreign keys; append-only audit'},
-    {value: '0', label: 'mismatches in the restore drill', detail: 'Backup restore with SHA-256 object verification'},
+    {value: '91', label: 'Backend integration tests', detail: 'Row-level security, advisory locks, idempotency, worker leases, MFA'},
+    {value: '50', label: 'Browser scenarios', detail: 'Offline restart recovery, 20-report bursts, 360 px reflow, four-role loop'},
+    {value: '25', label: 'Row-level isolated tables', detail: 'Tenant, site and case scoped keys; append-only audit'},
+    {value: '0', label: 'Restore-drill mismatches', detail: 'Backup restore with SHA-256 object verification'},
   ],
-  factsNote: 'Recorded in README.md and docs/PRODUCT_READINESS.md as of the current build. Re-run with scripts/check_access.py.',
+  factsNote: 'Latest results recorded in the repository as of the current build. Anyone can re-run them.',
+  factsLink: {label: 'View verification architecture', href: site.repo + '/blob/main/docs/PRODUCT_READINESS.md'},
   controls: [
     {title: 'Identity and MFA', body: 'Supabase Google sign-in (PKCE), email one-time codes and optional TOTP. When a factor is enrolled, AAL2 is enforced on every mutation and export.'},
     {title: 'Request integrity', body: 'Origin and CSRF checks, stable UUID idempotency keys and expected-version guards; stale revisions return a conflict instead of overwriting.'},
@@ -288,7 +375,7 @@ export const evidence = {
     {src: 'case-mobile', alt: 'Mobile case receipt showing the local and server status of a report', caption: 'Reporter receipt on a 360 px screen'},
     {src: 'sign-in-mobile', alt: 'Mobile sign-in screen for invited accounts', caption: 'Invited sign-in'},
   ],
-  screensNote: 'Rendered views from the current build. All sites, reports and people shown are synthetic.',
+  screensNote: 'Rendered views from the current build. Every site, report and person shown is a sample record.',
 };
 
 export const boundaries = {
@@ -300,17 +387,19 @@ export const boundaries = {
     'It does not establish legal violations, attribute a pollution source, or certify health outcomes. “Closed” never means the air is safe.',
     'It does not run public, anonymous intake. Access is invited and site-scoped; a supervised community-intake design is separate work.',
     'It does not replace instrument monitoring or regulatory reporting. It helps decide where to inspect and proves what was done.',
-    'The hosted environment is a synthetic demonstration with no live sponsor response. Field validation, Odia localization review and pilot governance remain open release gates.',
+    'The hosted environment is a demonstration on sample data with no live sponsor response. Field validation, Odia localization review and pilot governance remain open release gates.',
   ],
 };
 
 export const access = {
   eyebrow: '07 — Access',
-  heading: 'Invited teams sign in. Everyone else can read the code.',
+  heading: 'Discuss a pilot, or read the code.',
   body:
-    'SHIELD is being prepared for a controlled pilot with a site environmental team and a named response supervisor. There is no public sign-up, pricing or waitlist, and we will not pretend otherwise. If you operate a corridor like this and want to discuss a pilot, open the repository and start a conversation there.',
-  primary: {label: 'Sign in', href: '/login'},
-  secondary: {label: 'Open the repository', href: site.repo},
+    'SHIELD is being prepared for a controlled pilot with a site environmental team and a named response supervisor. There is no public sign-up, pricing or waitlist, and we will not pretend otherwise.',
+  pilot: 'If you operate a corridor like this and want to discuss a pilot, write to the team. Invited users sign in from the header.',
+  contact: {label: 'Write to the team'},
+  repository: {label: 'Open the repository', href: site.repo},
+  signIn: {label: 'Sign in · invited users', href: '/login'},
   tertiary: {label: 'Read the help guide', href: '/help'},
 };
 
@@ -329,5 +418,5 @@ export const footer = {
     {label: 'Role access contract', href: site.repo + '/blob/main/docs/ROLE_ACCESS.md'},
   ],
   legal:
-    'Synthetic demonstration. Seeded sites, reports and people are fictional. SHIELD is a working project identity, not a registered trademark.',
+    'Demonstration environment. Seeded sites, reports and people are sample records. SHIELD is a working project identity, not a registered trademark.',
 };

@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowRight, ArrowUpRight, Check, Menu, Pause, Play, RotateCcw, X} from 'lucide-react';
 import {Mark} from '../brand';
-import {access, boundaries, capabilities, evidence, footer, hero, nav, problem, roles, site, steps} from './content';
+import {access, boundaries, capabilities, evidence, footer, hero, nav, navMore, problem, roles, site, stages, steps} from './content';
 import {SketchIcon} from './sketch';
 import {useLandingMotion} from './motion';
 import reviewDesktop from './media/review-desktop.webp';
@@ -66,7 +66,19 @@ const shots: Record<string, Shot> = {
   },
 };
 
-const reduced = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const REDUCED = '(prefers-reduced-motion: reduce)';
+const mq = (query: string) => typeof matchMedia !== 'undefined' && matchMedia(query).matches;
+const reduced = () => mq(REDUCED);
+/* Phones and tablets: no hover, so nothing may rotate content under a reader's thumb. */
+const coarse = () => mq('(pointer: coarse)');
+const narrow = () => mq('(max-width: 1023px)');
+/* Ambient footage is a desktop nicety. Phones, metered connections and reduced-data users get the poster only. */
+const allowFootage = () => {
+  if (mq('(max-width: 767px)') || mq('(prefers-reduced-data: reduce)')) return false;
+  const conn = (navigator as Navigator & {connection?: {saveData?: boolean; effectiveType?: string}}).connection;
+  if (conn?.saveData || (conn?.effectiveType && /2g/.test(conn.effectiveType))) return false;
+  return true;
+};
 
 function useRouteLink(navigate: Navigate) {
   return useCallback(
@@ -101,7 +113,8 @@ function Tilt({children, className = '', max = 6}: {children: React.ReactNode; c
   );
 }
 
-function Screen({shot, kind, caption, eager = false}: {shot: Shot; kind: 'desktop' | 'phone'; caption?: string; eager?: boolean}) {
+/* Browser or phone frame around a rendered view. The chrome shows the product route, never a host name. */
+function Screen({shot, kind, route = '/console', caption, eager = false}: {shot: Shot; kind: 'desktop' | 'phone'; route?: string; caption?: string; eager?: boolean}) {
   return (
     <figure className={'frame frame-' + kind}>
       {kind === 'desktop' && (
@@ -109,7 +122,7 @@ function Screen({shot, kind, caption, eager = false}: {shot: Shot; kind: 'deskto
           <i />
           <i />
           <i />
-          <span>shield-field-evidence.vercel.app</span>
+          <span>{route}</span>
         </div>
       )}
       <img
@@ -174,6 +187,13 @@ function Header({navigate}: {navigate: Navigate}) {
                 </a>
               </li>
             ))}
+            {navMore.map((item) => (
+              <li key={item.href} className="nav-more">
+                <a href={item.href} onClick={() => setOpen(false)}>
+                  {item.label}
+                </a>
+              </li>
+            ))}
           </ul>
           <div className="site-nav-actions">
             <a href="/help" className="nav-text" onClick={onRoute}>
@@ -190,30 +210,75 @@ function Header({navigate}: {navigate: Navigate}) {
   );
 }
 
-/* ---------------- Hero ---------------- */
-/* Faint elevation contours, like a survey sheet of the ore belt. Drawn once, masked to the
-   middle of the stage so nothing is clipped hard at the viewport edge. Decorative only. */
-const CONTOURS = [
-  'M-80 140C210 90 390 250 680 210S1180 60 1520 130',
-  'M-80 215C230 165 420 320 710 275S1210 130 1520 205',
-  'M-80 295C250 245 450 395 740 345S1230 210 1520 285',
-  'M-80 380C260 330 480 470 770 420S1260 295 1520 370',
-  'M-80 470C270 420 510 550 800 500S1290 385 1520 460',
-  'M-80 565C280 515 540 635 830 585S1310 480 1520 555',
-  'M-80 665C290 615 560 720 860 675S1340 580 1520 650',
-  'M-80 765C310 720 580 810 890 770S1360 685 1520 750',
-];
+/* ---------------- Hero backdrop ----------------
+   Full-bleed ambient footage of a haul road, graded towards the slate UI and held behind two
+   directional scrims plus a film-grain overlay. The video is decorative: muted, inert to the
+   pointer, hidden from assistive tech, and it never autoplays under reduced motion. It also
+   pauses while the hero is off screen so a long read costs nothing. */
+function useAmbientVideo() {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [enabled] = useState(() => allowFootage());
+  const [motion, setMotion] = useState(() => !reduced());
+  useEffect(() => {
+    if (typeof matchMedia === 'undefined') return;
+    const mq = matchMedia(REDUCED);
+    const onChange = () => setMotion(!mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    if (!motion) {
+      video.pause();
+      return;
+    }
+    // A rejected play() (autoplay policy, low-power mode) leaves the poster up; the control must say so.
+    // Only a policy refusal flips the control. A pause() while play() is pending (visitor scrolled
+    // away) rejects with AbortError and must not disable motion.
+    const play = () => video.play().catch((err: unknown) => err instanceof DOMException && err.name === 'NotAllowedError' && setMotion(false));
+    if (typeof IntersectionObserver === 'undefined') {
+      play();
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) play();
+        else video.pause();
+      },
+      {threshold: 0.05},
+    );
+    io.observe(video);
+    return () => io.disconnect();
+  }, [motion]);
+  return {ref, enabled, motion, toggle: () => setMotion((m) => !m)};
+}
 
-function TopoBackdrop() {
+function HeroBackdrop({videoRef, enabled, motion}: {videoRef: React.RefObject<HTMLVideoElement | null>; enabled: boolean; motion: boolean}) {
+  const f = hero.footage;
   return (
     <div className="hero-backdrop" aria-hidden="true">
-      <div className="hero-glow" />
-      <svg className="hero-contours" viewBox="0 0 1440 860" preserveAspectRatio="xMidYMid slice" focusable="false">
-        {CONTOURS.map((d) => (
-          <path key={d} d={d} />
-        ))}
-        <path className="index" d="M-80 425C265 375 495 510 785 460S1275 340 1520 415" />
-      </svg>
+      {!enabled && <img className="hero-video" src={f.poster} alt="" width={1280} height={720} decoding="async" fetchPriority="high" />}
+      {enabled && (
+      <video
+        ref={videoRef}
+        className="hero-video"
+        autoPlay={motion}
+        muted
+        loop
+        playsInline
+        preload="metadata"
+        poster={f.poster}
+        tabIndex={-1}
+        disablePictureInPicture
+        disableRemotePlayback>
+        <source src={f.webm} type="video/webm" />
+        <source src={f.mp4} type="video/mp4" />
+      </video>
+      )}
+      <div className="hero-scrim hero-scrim-x" />
+      <div className="hero-scrim hero-scrim-y" />
+      <div className="hero-grain" />
     </div>
   );
 }
@@ -226,9 +291,28 @@ const LAST_STAGE = dossier.stages.length - 1;
 function Dossier() {
   const [active, setActive] = useState(() => (reduced() ? LAST_STAGE : 0));
   const [manual, setManual] = useState(false);
+  const [seen, setSeen] = useState(false);
+  // Phones get a one-line summary first; the full card sits far below the fold there.
+  const [expanded, setExpanded] = useState(() => !narrow());
+  const expandedByUser = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  // The summary button unmounts when it expands the card; keep keyboard focus inside the card.
   useEffect(() => {
-    if (manual || reduced()) return;
+    if (expanded && expandedByUser.current) tabsRef.current.find(Boolean)?.focus();
+  }, [expanded]);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setSeen(true);
+      return;
+    }
+    const io = new IntersectionObserver(([e]) => e.isIntersecting && setSeen(true), {threshold: 0.4});
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (manual || !seen || !expanded || reduced()) return;
     const id = setInterval(() => {
       setActive((i) => {
         if (i + 1 >= LAST_STAGE) clearInterval(id);
@@ -236,7 +320,7 @@ function Dossier() {
       });
     }, 2600);
     return () => clearInterval(id);
-  }, [manual]);
+  }, [manual, seen, expanded]);
   const pick = (i: number) => {
     setManual(true);
     setActive(i);
@@ -250,8 +334,28 @@ function Dossier() {
     tabsRef.current[next]?.focus();
   };
   const stage = dossier.stages[active];
+  if (!expanded)
+    return (
+      <div className="hero-dossier dossier dossier-compact" ref={rootRef}>
+        <button
+          type="button"
+          className="dossier-summary"
+          onClick={() => {
+            expandedByUser.current = true;
+            setExpanded(true);
+          }}
+          aria-expanded={false}
+          aria-controls="dossier-full">
+          <span className="dossier-id">
+            <strong>{dossier.id}</strong>
+          </span>
+          <span className="dossier-summary-text">{dossier.summary}</span>
+          <ArrowRight size={15} aria-hidden="true" className="dossier-chevron" />
+        </button>
+      </div>
+    );
   return (
-    <div className="hero-dossier dossier">
+    <div className="hero-dossier dossier" id="dossier-full" ref={rootRef}>
       <div className="dossier-head">
         <p className="dossier-id">
           <strong>{dossier.id}</strong>
@@ -301,11 +405,12 @@ function Dossier() {
   );
 }
 
-function Hero({navigate}: {navigate: Navigate}) {
-  const onRoute = useRouteLink(navigate);
+function Hero() {
+  const video = useAmbientVideo();
+  const f = hero.footage;
   return (
     <section className="hero" aria-labelledby="hero-title">
-      <TopoBackdrop />
+      <HeroBackdrop videoRef={video.ref} enabled={video.enabled} motion={video.motion} />
       {/* Header and hero share one container rail; copy left, case dossier right. */}
       <div className="container hero-inner">
         <div className="hero-copy">
@@ -327,13 +432,14 @@ function Hero({navigate}: {navigate: Navigate}) {
               </span>
             ))}
           </h1>
-          <p className="hero-lede">{hero.lede}</p>
+          <p className="hero-lede hero-lede-full">{hero.lede}</p>
+          <p className="hero-lede hero-lede-short">{hero.ledeShort}</p>
           <div className="hero-actions">
-            <a href={hero.primary.href} className="btn btn-primary btn-lg" onClick={onRoute}>
+            <a href={hero.primary.href} className="btn btn-primary btn-lg">
               {hero.primary.label}
               <ArrowRight size={18} aria-hidden="true" />
             </a>
-            <a href={hero.secondary.href} className="btn btn-outline-light btn-lg">
+            <a href={hero.secondary.href} className="btn btn-frost btn-lg">
               {hero.secondary.label}
             </a>
           </div>
@@ -341,29 +447,50 @@ function Hero({navigate}: {navigate: Navigate}) {
             {hero.proof.map((p) => (
               <li key={p}>{p}</li>
             ))}
+            <li className="hero-limit">
+              <a href={hero.limit.href}>{hero.limit.label}</a>
+            </li>
           </ul>
         </div>
         <Dossier />
       </div>
+      {video.enabled && (
+        <div className="hero-footage">
+          <span className="hero-footage-tag">{f.tag}</span>
+          <button type="button" className="hero-motion" onClick={video.toggle}>
+            {video.motion ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+            <span>{video.motion ? f.pause : f.play}</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }
 
-/* ---------------- Facts ---------------- */
-function Facts() {
+/* ---------------- Metrics ----------------
+   Four recorded verification results on the same rail as the header. The band shares the hero's
+   ink so the vertical scrim dissolves into it without a seam. */
+function Metrics() {
   return (
-    <section id="facts" className="facts" aria-label="Recorded verification results">
-      <div className="container facts-row">
-        {evidence.facts.map((f) => (
-          <div key={f.label} className="fact" data-reveal>
-            <span className="fact-value" data-count={f.value}>
-              {f.value}
-            </span>
-            <span className="fact-label">{f.label}</span>
-          </div>
-        ))}
-        <p className="facts-note" data-reveal>
-          {evidence.factsNote}
+    <section id="facts" className="metrics" aria-label="Recorded verification results">
+      <div className="container">
+        <ul className="metrics-row">
+          {evidence.facts.map((f) => (
+            <li key={f.label} className="metric" data-reveal>
+              <span className="metric-value" data-count={f.value}>
+                {f.value}
+              </span>
+              <span className="metric-label">{f.label}</span>
+              <span className="metric-detail">{f.detail}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="metrics-note" data-reveal>
+          <span>{evidence.factsNote}</span>
+          <a href={evidence.factsLink.href} target="_blank" rel="noopener noreferrer">
+            {evidence.factsLink.label}
+            <ArrowUpRight size={14} aria-hidden="true" />
+          </a>
         </p>
       </div>
     </section>
@@ -403,7 +530,9 @@ function Problem() {
         <ol className="failures">
           {problem.failures.map((f, i) => (
             <li key={f.title} data-reveal>
-              <SketchIcon name={failureIcons[i]} size={64} />
+              <span className="failure-badge">
+                <SketchIcon name={failureIcons[i]} size={34} />
+              </span>
               <div>
                 <span className="index">0{i + 1}</span>
                 <h3>{f.title}</h3>
@@ -417,13 +546,130 @@ function Problem() {
   );
 }
 
+/* ---------------- Journey stage previews ----------------
+   Each handoff gets its own view. Steps 01 and 03 are rendered screens; 02, 04 and 05 are
+   focused component cards for the moment the step describes, built from sample data. */
+function OutboxCard() {
+  const o = stages.outbox;
+  return (
+    <div className="ui-card" role="img" aria-label={`${o.title}: ${o.count}. ${o.rows.map((r) => `${r.name}, ${r.state}`).join('. ')}`}>
+      <div className="ui-card-head">
+        <strong>{o.title}</strong>
+        <span className="ui-mono">{o.count}</span>
+      </div>
+      <ul className="ui-rows">
+        {o.rows.map((r) => (
+          <li key={r.name} className={'ui-row is-' + r.kind}>
+            <span className="ui-dot" />
+            <span className="ui-row-main">
+              <span className="ui-row-name">{r.name}</span>
+              <span className="ui-row-state">{r.state}</span>
+            </span>
+            <span className="ui-mono ui-row-time">{r.time}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="ui-card-foot">
+        <span>{o.footer}</span>
+        <span className="ui-sample">{stages.sampleTag}</span>
+      </div>
+    </div>
+  );
+}
+
+function ProofCard() {
+  const p = stages.proof;
+  return (
+    <div className="ui-card" role="img" aria-label={`${p.title}, ${p.subtitle}. ${p.checks.join('. ')}. State: ${p.state}`}>
+      <div className="ui-card-head">
+        <span>
+          <strong>{p.title}</strong>
+          <span className="ui-sub">{p.subtitle}</span>
+        </span>
+        <span className="ui-mono">{p.due}</span>
+      </div>
+      <p className="ui-assignee">
+        Assigned to <strong>{p.assignee}</strong>
+      </p>
+      <ul className="ui-checks">
+        {p.checks.map((c) => (
+          <li key={c}>
+            <Check size={14} aria-hidden="true" />
+            <span>{c}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="ui-card-foot">
+        <span className="ui-state">{p.state}</span>
+        <span className="ui-sample">{stages.sampleTag}</span>
+      </div>
+    </div>
+  );
+}
+
+function ClosureCard() {
+  const c = stages.closure;
+  return (
+    <div className="ui-card ui-card-closure" role="img" aria-label={`${c.title}. Approver: ${c.approver}. ${c.outcome}. Self-approval: ${c.blocked}`}>
+      <div className="ui-card-head">
+        <strong>{c.title}</strong>
+        <span className="ui-mono">{c.route}</span>
+      </div>
+      <dl className="ui-pairs">
+        <div>
+          <dt>Approver</dt>
+          <dd>{c.approver}</dd>
+        </div>
+        <div>
+          <dt>Proof actor</dt>
+          <dd>{c.actor}</dd>
+        </div>
+        <div>
+          <dt>Outcome</dt>
+          <dd className="ui-state is-closed">{c.outcome}</dd>
+        </div>
+      </dl>
+      <p className="ui-blocked">
+        <X size={14} aria-hidden="true" />
+        <span>{c.blocked}</span>
+      </p>
+      <div className="ui-card-foot">
+        <span>{c.note}</span>
+        <span className="ui-sample">{stages.sampleTag}</span>
+      </div>
+    </div>
+  );
+}
+
+function StagePreview({stage, route}: {stage: (typeof steps)[number]['stage']; route: string}) {
+  if (stage === 'field')
+    return (
+      <Tilt className="stage-shot is-phone">
+        <Screen shot={shots.field} kind="phone" />
+      </Tilt>
+    );
+  if (stage === 'review')
+    return (
+      <Tilt className="stage-shot is-desktop">
+        <Screen shot={shots.review} kind="desktop" route={route} />
+      </Tilt>
+    );
+  if (stage === 'outbox') return <OutboxCard />;
+  if (stage === 'proof') return <ProofCard />;
+  return <ClosureCard />;
+}
+
 /* ---------------- Journey (interactive) ---------------- */
-const stepShots = [shots.field, shots.caseMobile, shots.review, shots.case, shots.case];
 function Journey() {
   const [active, setActive] = useState(0);
-  const [paused, setPaused] = useState(false);
+  // Never rotates under a thumb (coarse pointer) and stops for good once the visitor picks a step.
+  const [paused, setPaused] = useState(() => coarse());
   const [hover, setHover] = useState(false);
   const running = !paused && !hover && !reduced();
+  const pick = (i: number) => {
+    setPaused(true);
+    setActive(i);
+  };
   useEffect(() => {
     if (!running) return;
     const id = setTimeout(() => setActive((a) => (a + 1) % steps.length), 5200);
@@ -433,10 +679,10 @@ function Journey() {
     const next = tabKeyTarget(e.key, active, steps.length);
     if (next === null) return;
     e.preventDefault();
-    setActive(next);
+    pick(next);
     document.getElementById('step-tab-' + next)?.focus();
   };
-  const shot = stepShots[active];
+  const step = steps[active];
   return (
     <section id="how-it-works" className="section journey-section" aria-labelledby="how-it-works-title">
       <div className="container">
@@ -449,13 +695,11 @@ function Journey() {
             The same loop the hosted demonstration runs end to end. Pick a step, or let it play.
           </p>
         </div>
-        <div
-          className="journey"
-          onMouseEnter={() => setHover(true)}
-          onMouseLeave={() => setHover(false)}>
+        <div className="journey" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
           <svg className="journey-line" aria-hidden="true" viewBox="0 0 2 1000" preserveAspectRatio="none">
             <path d="M1 0V1000" />
           </svg>
+          <div className="journey-side">
           <div
             className="journey-tabs"
             role="tablist"
@@ -473,7 +717,7 @@ function Journey() {
                 aria-controls="step-panel"
                 tabIndex={active === i ? 0 : -1}
                 className={'journey-tab' + (active === i ? ' is-active' : '')}
-                onClick={() => setActive(i)}
+                onClick={() => pick(i)}
                 onFocus={() => setActive(i)}>
                 <span className="journey-n">{s.n}</span>
                 <span className="journey-text">
@@ -485,18 +729,19 @@ function Journey() {
             ))}
           </div>
           <button type="button" className="journey-pause" onClick={() => setPaused((p) => !p)} aria-pressed={paused}>
-            {paused ? <Play size={16} aria-hidden="true" /> : <Pause size={16} aria-hidden="true" />}
-            <span>{paused ? 'Play' : 'Pause'}</span>
+            {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+            <span>{paused ? 'Play walkthrough' : 'Pause walkthrough'}</span>
           </button>
+          </div>
           <div id="step-panel" role="tabpanel" aria-labelledby={'step-tab-' + active} className="journey-panel" key={active}>
             <div className="journey-copy">
-              <p className="route">{steps[active].surface}</p>
-              <h3>{steps[active].title}</h3>
-              <p>{steps[active].body}</p>
+              <p className="route">{step.surface}</p>
+              <h3>{step.title}</h3>
+              <p>{step.body}</p>
             </div>
-            <Tilt className={'journey-shot ' + (shot.width < 600 ? 'is-phone' : 'is-desktop')}>
-              <Screen shot={shot} kind={shot.width < 600 ? 'phone' : 'desktop'} />
-            </Tilt>
+            <div className="stage">
+              <StagePreview stage={step.stage} route={step.surface} />
+            </div>
           </div>
         </div>
       </div>
@@ -555,6 +800,24 @@ function Simulator() {
   const [blocked, setBlocked] = useState(false);
   const next = sim[done];
   const canSelfApprove = done === sim.length - 1;
+  const nextRef = useRef<HTMLButtonElement>(null);
+  const reset = () => {
+    setDone(0);
+    setBlocked(false);
+    // The reset button unmounts with the ledger rows; hand focus to the first action.
+    requestAnimationFrame(() => nextRef.current?.focus());
+  };
+  const current = done === 0 ? 'Uninitialized' : sim[done - 1].state;
+  const ledgerRef = useRef<HTMLDivElement>(null);
+  // On phones the ledger sits below the buttons; bring the row that just fired into view.
+  useEffect(() => {
+    if (done === 0 || !narrow()) return;
+    ledgerRef.current?.querySelector('.ledger-row.is-new')?.scrollIntoView({block: 'nearest', behavior: reduced() ? 'auto' : 'smooth'});
+  }, [done]);
+  useEffect(() => {
+    if (!blocked || !narrow()) return;
+    ledgerRef.current?.querySelector('.ledger-row.is-blocked')?.scrollIntoView({block: 'nearest', behavior: reduced() ? 'auto' : 'smooth'});
+  }, [blocked]);
   return (
     <section id="simulator" className="section simulator" aria-labelledby="simulator-title">
       <div className="container split">
@@ -569,12 +832,16 @@ function Simulator() {
           <div className="sim-actions" data-reveal>
             {next ? (
               <button
+                ref={nextRef}
                 type="button"
                 className="btn btn-primary btn-lg"
                 onClick={() => {
                   setBlocked(false);
                   setDone((d) => d + 1);
                 }}>
+                <span className="sim-step">
+                  {done + 1} / {sim.length}
+                </span>
                 {next.actor}: {next.action}
                 <ArrowRight size={18} aria-hidden="true" />
               </button>
@@ -588,17 +855,6 @@ function Simulator() {
                 Contractor: approve own closure
               </button>
             )}
-            {done > 0 && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => {
-                  setDone(0);
-                  setBlocked(false);
-                }}>
-                <RotateCcw size={16} aria-hidden="true" /> Reset
-              </button>
-            )}
             {blocked && (
               <p className="sim-blocked" role="status">
                 <X size={16} aria-hidden="true" /> Blocked (simulated here; the API returns 403). The contractor who submitted proof cannot approve it; a different reviewer must.
@@ -606,17 +862,51 @@ function Simulator() {
             )}
           </div>
         </div>
-        <ol className="ledger" aria-label="Case event history" aria-live="polite">
-          {sim.slice(0, done).map((s, i) => (
-            <li key={s.state} className={'ledger-row' + (i === done - 1 ? ' is-new' : '') + (i === 0 ? ' is-local' : '') + (s.state === 'Closed' ? ' is-closed' : '')}>
-              <span className="ledger-i">{String(i + 1).padStart(2, '0')}</span>
-              <span className="ledger-state">{s.state}</span>
-              <span className="ledger-actor">{s.actor}</span>
-              <span className="ledger-note">{s.note}</span>
+        {/* State-machine ledger: a header bar with the live state, fired events, then ghosted slots for what remains. */}
+        <div className="ledger" ref={ledgerRef}>
+          <div className="ledger-head">
+            <span className="ledger-title">
+              Case ledger · State: <strong>{current}</strong> · {done} / {sim.length} transitions
+            </span>
+            <span className="ledger-model">5 handoffs · {sim.length} recorded state transitions</span>
+            {done > 0 && (
+              <button type="button" className="ledger-reset" onClick={reset}>
+                <RotateCcw size={13} aria-hidden="true" /> Reset simulation
+              </button>
+            )}
+          </div>
+          <ol className="ledger-rows" aria-label="Case event history" aria-live="polite">
+            {sim.map((s, i) => {
+              const fired = i < done;
+              return (
+                <li
+                  key={s.state}
+                  className={
+                    'ledger-row' +
+                    (fired ? ' is-fired' : ' is-pending') +
+                    (fired && i === done - 1 ? ' is-new' : '') +
+                    (fired && i === 0 ? ' is-local' : '') +
+                    (fired && s.state === 'Closed' ? ' is-closed' : '')
+                  }
+                  aria-hidden={fired ? undefined : true}>
+                  <span className="ledger-i">{String(i + 1).padStart(2, '0')}</span>
+                  <span className="ledger-state">{s.state}</span>
+                  <span className="ledger-actor">{fired ? s.actor : 'pending'}</span>
+                  <span className="ledger-note">{fired ? s.note : s.actor + ': ' + s.action.toLowerCase()}</span>
+                </li>
+              );
+            })}
+            {/* The one transition the server refuses, visible from the first tap so the payoff is never missed. */}
+            <li className={'ledger-row is-blocked' + (blocked ? ' is-new' : '')} aria-hidden={blocked ? undefined : true}>
+              <span className="ledger-i">
+                <X size={13} aria-hidden="true" />
+              </span>
+              <span className="ledger-state">Self-approval</span>
+              <span className="ledger-actor">{blocked ? 'Contractor' : 'blocked'}</span>
+              <span className="ledger-note">{blocked ? 'Rejected by the API with 403: the proof actor cannot approve their own closure.' : 'Contractor: approve own closure → 403, always'}</span>
             </li>
-          ))}
-          {done === 0 && <li className="ledger-empty">No events yet. Start with the reporter.</li>}
-        </ol>
+          </ol>
+        </div>
       </div>
     </section>
   );
@@ -644,11 +934,14 @@ function Capabilities() {
         <div className="bento">
           {capabilities.items.map((c) => (
             <article key={c.id} className={'bento-item bento-' + c.id} data-reveal>
-              <SketchIcon name={capIcons[c.id]} size={56} />
+              <span className="bento-badge">
+                <SketchIcon name={capIcons[c.id]} size={30} />
+              </span>
               <h3>{c.title}</h3>
               <p className="bento-who">{c.who}</p>
               <p>{c.how}</p>
               <p className="bento-outcome">{c.outcome}</p>
+              {'proof' in c && c.proof && <code className="bento-proof">{c.proof}</code>}
             </article>
           ))}
         </div>
@@ -657,12 +950,19 @@ function Capabilities() {
   );
 }
 
-/* ---------------- Roles (switcher) ---------------- */
-const roleShots = [shots.field, shots.caseMobile, shots.caseMobile, shots.review, shots.access, shots.access];
+/* ---------------- Roles (switcher + access matrix) ---------------- */
 function Roles() {
   const [active, setActive] = useState(3);
+  const [showDenied, setShowDenied] = useState(() => !narrow());
+  const tableRef = useRef<HTMLTableElement>(null);
   const r = roles.items[active];
-  const shot = roleShots[active];
+  const revealDenied = () => {
+    setShowDenied(true);
+    requestAnimationFrame(() => tableRef.current?.focus());
+  };
+  const caps = new Set<string>(r.caps);
+  const notes = r.notes as Record<string, string | undefined>;
+  const deniedCount = roles.surfaces.filter((s) => !caps.has(s.cap) && !notes[s.cap]).length;
   return (
     <section id="roles" className="section roles" aria-labelledby="roles-title">
       <div className="container">
@@ -699,10 +999,10 @@ function Roles() {
             ))}
           </div>
           <div id="role-panel" role="tabpanel" aria-labelledby={'role-tab-' + active} className="role-panel" key={active}>
-            <div className="role-copy">
-              <p className="route">Default route · {r.route}</p>
+            <div className="role-spec">
+              <p className="route role-route">GET {r.route}</p>
               <h3>{r.role}</h3>
-              <h4>Can</h4>
+              <h4>Permitted</h4>
               <ul>
                 {r.can.map((c) => (
                   <li key={c}>
@@ -711,7 +1011,7 @@ function Roles() {
                   </li>
                 ))}
               </ul>
-              <h4>Cannot</h4>
+              <h4>Blocked by server</h4>
               <ul className="cannot">
                 {r.cannot.map((c) => (
                   <li key={c}>
@@ -721,9 +1021,38 @@ function Roles() {
                 ))}
               </ul>
             </div>
-            <Tilt className={'role-shot ' + (shot.width < 600 ? 'is-phone' : 'is-desktop')}>
-              <Screen shot={shot} kind={shot.width < 600 ? 'phone' : 'desktop'} />
-            </Tilt>
+            <table className="matrix" ref={tableRef} tabIndex={-1}>
+              <caption>Server-resolved access for {r.role}. Every row is a capability checked on each request.</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Surface</th>
+                  <th scope="col">Route or capability</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roles.surfaces.map((s) => {
+                  const allowed = caps.has(s.cap);
+                  const note = notes[s.cap];
+                  if (!allowed && !note && !showDenied) return null;
+                  return (
+                    <tr key={s.cap} className={allowed ? 'is-allowed' : note ? 'is-conditional' : 'is-denied'}>
+                      <th scope="row">{s.label}</th>
+                      <td className="matrix-route">{s.route}</td>
+                      <td className="matrix-result">
+                        <span className="matrix-code">{allowed ? '200' : '403'}</span>
+                        <span>{note ?? (allowed ? 'Allowed' : 'Denied')}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!showDenied && deniedCount > 0 && (
+              <button type="button" className="matrix-more" onClick={revealDenied}>
+                Show {deniedCount} denied {deniedCount === 1 ? 'surface' : 'surfaces'}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -755,10 +1084,10 @@ function Evidence() {
         </div>
         <div className="gallery">
           <Tilt className="gallery-item is-desktop">
-            <Screen shot={shots.case} kind="desktop" caption="Case detail and evidence timeline" />
+            <Screen shot={shots.case} kind="desktop" route="/console/cases" caption="Case detail and evidence timeline" />
           </Tilt>
           <Tilt className="gallery-item is-desktop">
-            <Screen shot={shots.access} kind="desktop" caption="Role and access governance" />
+            <Screen shot={shots.access} kind="desktop" route="/console/access" caption="Role and access governance" />
           </Tilt>
           <Tilt className="gallery-item is-phone">
             <Screen shot={shots.signIn} kind="phone" caption="Invited sign-in" />
@@ -810,19 +1139,31 @@ function Access({navigate}: {navigate: Navigate}) {
           {access.heading}
         </h2>
         <p data-reveal>{access.body}</p>
+        <p data-reveal>{access.pilot}</p>
         <div className="cta-actions" data-reveal>
-          <a href={access.primary.href} className="btn btn-primary btn-lg" onClick={onRoute}>
-            {access.primary.label}
-            <ArrowRight size={18} aria-hidden="true" />
-          </a>
-          <a href={access.secondary.href} className="btn btn-outline-light btn-lg" target="_blank" rel="noopener noreferrer">
-            {access.secondary.label}
-            <ArrowUpRight size={18} aria-hidden="true" />
+          {site.contactEmail ? (
+            <a href={'mailto:' + site.contactEmail} className="btn btn-primary btn-lg">
+              {access.contact.label}
+              <ArrowRight size={18} aria-hidden="true" />
+            </a>
+          ) : (
+            <a href={access.repository.href} className="btn btn-primary btn-lg" target="_blank" rel="noopener noreferrer">
+              {access.repository.label}
+              <ArrowUpRight size={18} aria-hidden="true" />
+            </a>
+          )}
+          <a href={access.signIn.href} className="btn btn-outline-light btn-lg" onClick={onRoute}>
+            {access.signIn.label}
           </a>
           <a href={access.tertiary.href} className="nav-text" onClick={onRoute}>
             {access.tertiary.label}
           </a>
         </div>
+        {site.contactEmail && (
+          <p className="cta-contact" data-reveal>
+            {site.contactEmail}
+          </p>
+        )}
       </div>
     </section>
   );
@@ -840,6 +1181,13 @@ function Footer({navigate}: {navigate: Navigate}) {
             SHIELD<small>{site.descriptor}</small>
           </p>
           <p className="footer-region">{site.region}</p>
+          <p className="footer-region">{site.languages}</p>
+          {(site.organisation || site.contactEmail) && (
+            <p className="footer-contact">
+              {site.organisation && <span>{site.organisation}</span>}
+              {site.contactEmail && <a href={'mailto:' + site.contactEmail}>{site.contactEmail}</a>}
+            </p>
+          )}
         </div>
         <nav aria-label="Product">
           <h3>Product</h3>
@@ -890,8 +1238,8 @@ export default function Landing({navigate}: {navigate: Navigate}) {
       </a>
       <Header navigate={navigate} />
       <main id="main" tabIndex={-1}>
-        <Hero navigate={navigate} />
-        <Facts />
+        <Hero />
+        <Metrics />
         <Problem />
         <Journey />
         <Simulator />

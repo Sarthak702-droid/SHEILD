@@ -576,7 +576,7 @@ def test_transfer_skips_absent_geofencing_table_from_older_source(isolated_ident
     try:
         with psycopg.connect(src_url) as conn:
             for m in sorted((ROOT / 'migrations').glob('*.sql')):
-                if m.name.endswith('_geofencing.sql'):
+                if m.name.endswith(('_geofencing.sql', '_review_extension_indexes.sql')):
                     continue
                 conn.execute(m.read_text())
             t, s, u = [uuid.uuid4() for _ in range(3)]

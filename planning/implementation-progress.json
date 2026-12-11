@@ -22,7 +22,7 @@
           "evidence": "Server capabilities and canonical role destinations tested; admin-only uses Access workspace and cannot read operational data, self-promote or approve proof. Unconfigured accounts remain blocked. See docs/ROLE_ACCESS.md."
         }
       },
-      "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Five-member setup acceptance remains pending."
+      "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Five-member setup acceptance remains pending. Current software regression: 100 backend / 62 browser tests and real hosted response loop passed; original manual gates stay open."
     },
     "E02": {
       "state": "awaiting_manual",
@@ -44,7 +44,7 @@
           "evidence": "Whitespace-only landmark denied inline; immediate offline Help navigation preserves GPS, photo and latest note; shell eviction clears readiness."
         }
       },
-      "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Named physical Android acceptance remains pending."
+      "note": "Implementation complete with dedicated regression coverage; see docs/E01_E02_CONTRACT.md. Named physical Android acceptance remains pending. Current software regression: 100 backend / 62 browser tests and real hosted response loop passed; original manual gates stay open."
     },
     "E03": {
       "state": "implemented",
@@ -158,7 +158,7 @@
           "evidence": "Verified by backend integration / real-browser tests; scope and commands in docs/M0_TEST_REPORT.md."
         }
       },
-      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open."
+      "note": "Implementation and automated checks complete. Manual team/device acceptance remains open. Current software regression: 100 backend / 62 browser tests and real hosted response loop passed; original manual gates stay open."
     },
     "E13": {
       "state": "implemented",
@@ -209,6 +209,128 @@
         }
       },
       "note": "P1 admin flow deployed and verified: 91 backend tests, 50 browser scenarios, 16 live P1 checks including actual invite email acceptance. Wider pilot gates remain independent."
+    },
+    "E07": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        }
+      },
+      "note": "Shipped software; optional review tools remain default-off per site. Actual live verification and source traceability: docs/REMAINING_EPIC_AUDIT.md."
+    },
+    "E08": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "3": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        }
+      },
+      "note": "Shipped software; optional review tools remain default-off per site. Actual live verification and source traceability: docs/REMAINING_EPIC_AUDIT.md."
+    },
+    "E10": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        }
+      },
+      "note": "Shipped software; optional review tools remain default-off per site. Actual live verification and source traceability: docs/REMAINING_EPIC_AUDIT.md."
+    },
+    "E16": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        }
+      },
+      "note": "Shipped software; optional review tools remain default-off per site. Actual live verification and source traceability: docs/REMAINING_EPIC_AUDIT.md."
+    },
+    "E17": {
+      "state": "implemented",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        },
+        "1": {
+          "passed": true,
+          "evidence": "Implemented and verified against source acceptance. 100 backend / 62 browser tests; hosted evidence and limitations in docs/HOSTED_REMAINING_EPICS_VERIFICATION.md."
+        }
+      },
+      "note": "Shipped software; optional review tools remain default-off per site. Actual live verification and source traceability: docs/REMAINING_EPIC_AUDIT.md."
+    },
+    "E11": {
+      "state": "awaiting_manual",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "No anonymous/public intake: managed invited identity and current membership required. Application remains labelled synthetic; no sponsor response invented."
+        },
+        "1": {
+          "passed": false,
+          "evidence": "Actual sponsor interviews, response/governance agreements, baseline/outcomes and support cost require real participants and operational evidence."
+        }
+      },
+      "note": "Pilot operations and governance remain outside software completion. See docs/REMAINING_EPIC_AUDIT.md."
+    },
+    "E12": {
+      "state": "awaiting_manual",
+      "checks": {
+        "0": {
+          "passed": true,
+          "evidence": "Retained scoped full refresh/own lookups and committed-revision safeguards; priority pages detect late commits and require refresh rather than silently skipping records."
+        },
+        "1": {
+          "passed": false,
+          "evidence": "Managed identity, live TOTP/AAL checks and encrypted application recovery passed. Physical/assistive/outdoor/Odia validation, recovery ownership and policy approvals remain open."
+        },
+        "2": {
+          "passed": true,
+          "evidence": "No evaluated model configured; optional visual panel returns unavailable with no suggestions and human decisions remain required."
+        }
+      },
+      "note": "Software hardening verified; community/pilot acceptance remains manual. Recovery: 921 objects / 30 forced-RLS tables; managed Auth recovery remains separate."
     }
   },
   "journeys": {
@@ -602,7 +724,7 @@
       "message": "Applied hosted role_access migration and promoted dpl_D117wA9UpVpTXHtRNsNpCKAraEuj. Fixed Vercel rewrite metadata breaking strict own lookup. 87 backend tests, 47 browser regressions, 15 live API groups, nine real-session role workspaces and nine public checks passed. Removed nine temporary Auth identities, disabled synthetic accounts/sites, preserved original 2,224 reports/cases and 3,511 events. Current scoped runtime error scan returned zero entries; remaining P1/pilot gates remain open."
     }
   ],
-  "updated_at": "2026-12-06T18:45:19.934483+05:30",
+  "updated_at": "2026-12-11T11:06:07.439679+05:30",
   "summary": {
     "backend_tests": 87,
     "browser_scenarios": 47,
@@ -737,6 +859,28 @@
       "temporary_auth_identities_removed": 2,
       "forced_rls_tables": 25,
       "original_evidence_retained": true
+    },
+    "remaining_epics": {
+      "backend_tests": 100,
+      "browser_tests": 62,
+      "base_live_api_groups": 15,
+      "live_role_workspaces": 9,
+      "extension_live_checks": 23,
+      "public_live_checks": 10,
+      "deployment_id": "dpl_CJXNmarv77ihTXZe1JcBhmzwr3KZ",
+      "hosted_migrations": [
+        "20261211051546_remaining_product",
+        "20261211051557_geofencing",
+        "20261211053342_review_extension_indexes"
+      ],
+      "forced_rls_tables": 30,
+      "backup_objects_verified": 921,
+      "temporary_auth_identities_removed": 9,
+      "original_reports": 2224,
+      "original_events": 3511,
+      "report": "docs/HOSTED_REMAINING_EPICS_VERIFICATION.md",
+      "epic_audit": "docs/REMAINING_EPIC_AUDIT.md",
+      "runtime_errors": 0
     }
   }
 }

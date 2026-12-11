@@ -26,7 +26,9 @@ test.describe('Public landing page', () => {
       imgs.filter((i) => !(i as HTMLImageElement).alt || ((i as HTMLImageElement).complete && (i as HTMLImageElement).naturalWidth === 0)).length,
     );
     expect(broken).toBe(0);
-    await page.getByRole('link', {name: 'Sign in to your workspace'}).click();
+    // The hero sends visitors to the walkthrough; invited users sign in from the header.
+    await expect(page.getByRole('link', {name: 'See how a case moves'})).toBeVisible();
+    await page.getByRole('banner').getByRole('link', {name: 'Sign in'}).click();
     await expect(page).toHaveURL('/login');
     await expect(page.getByRole('heading', {name: 'Sign in to SHIELD', exact: true})).toBeVisible();
     await page.goto('/about');
@@ -39,19 +41,19 @@ test.describe('Public landing page', () => {
     await landingOn(page);
     await page.goto('/');
     const tabs = page.getByRole('tablist', {name: 'Case custody steps'});
-    await expect(tabs.getByRole('tab')).toHaveCount(4);
+    await expect(tabs.getByRole('tab')).toHaveCount(5);
     // The headline never splits a colour change mid-line: each sentence is its own block.
     const lines = await page.locator('.hero-title .hero-line').evaluateAll((els) => els.map((e) => getComputedStyle(e).display));
     expect(lines).toEqual(['block', 'block']);
-    await tabs.getByRole('tab', {name: /02/}).click();
-    await expect(tabs.getByRole('tab', {name: /02/})).toHaveAttribute('aria-selected', 'true');
+    await tabs.getByRole('tab', {name: /03/}).click();
+    await expect(tabs.getByRole('tab', {name: /03/})).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#dossier-panel')).toContainText('Under review');
     await page.keyboard.press('ArrowDown');
-    await expect(tabs.getByRole('tab', {name: /03/})).toBeFocused();
+    await expect(tabs.getByRole('tab', {name: /04/})).toBeFocused();
     await expect(page.locator('#dossier-panel')).toContainText('Visit recorded');
     // Three seconds later the visitor's choice still stands.
     await page.waitForTimeout(3000);
-    await expect(tabs.getByRole('tab', {name: /03/})).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.getByRole('tab', {name: /04/})).toHaveAttribute('aria-selected', 'true');
   });
 
   test('L02 explicit public_landing=false still routes / and /about to sign-in', async ({page}) => {
@@ -96,6 +98,8 @@ test.describe('Public landing page', () => {
     await expect(page.getByRole('button', {name: 'Menu'})).toHaveAttribute('aria-expanded', 'false');
     await expect(page.getByRole('button', {name: 'Menu'})).toBeFocused();
     await toggle.click();
+    // Phones get every section in the menu, including the ones the desktop nav omits.
+    await expect(page.getByRole('navigation', {name: 'Site'}).getByRole('link', {name: 'Boundaries'})).toBeVisible();
     await page.getByRole('navigation', {name: 'Site'}).getByRole('link', {name: 'Roles'}).click();
     await expect(page.getByRole('navigation', {name: 'Site'})).toBeHidden();
     await expect(page.locator('#roles')).toBeInViewport();

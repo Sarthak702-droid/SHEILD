@@ -2341,3 +2341,7 @@ footer {
   gap: 8px;
   margin: 10px 0 14px;
 }
+
+.optional-review-context { min-width:0; overflow-wrap:anywhere; }
+.optional-review-context .sensitive-context { display:block; }
+.sensitive-context .button { display:block; max-width:100%; margin-top:12px; }

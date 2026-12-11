@@ -31,3 +31,7 @@ Worker decode/type/pixel/checksum failures are permanent visible rejections. Sto
 - Real pilot intake requires an operational sponsor, identity/retention/grievance policy, approved action categories and the separate P1 hardening gates.
 
 The current machine's recorded results and exact counts are in `docs/M0_TEST_REPORT.md` and `planning/implementation-progress.json`. Pending manual gates remain unchecked even when all implementation tests pass.
+
+## Manual acceptance execution pack — 11 December 2026
+
+Pending human/device/operational gates now have an [owner/evidence checklist](acceptance/MANUAL_GATE_CHECKLIST.md), a [physical Android offline report-to-closure runbook](acceptance/ANDROID_OFFLINE_TEST_RUNBOOK.md), and a [blank two-run evidence/sign-off record](acceptance/ANDROID_TEST_RECORD_TEMPLATE.md). These are procedures; no manual gate is marked passed by their creation.

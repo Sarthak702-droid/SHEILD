@@ -64,3 +64,7 @@ The release additionally passed 15 real hosted API check groups, nine live role 
 ## P1 admin completion — 6 December 2026
 
 New-user invitation/verified acceptance, role/site assignment and owner-approved versioned configuration are now deployed and live verified. Final regression: 91 backend tests and 50 browser scenarios passed. Sixteen live P1 checks include actual email delivery/link acceptance, immediate revocation and old/new configuration compatibility. Both temporary Auth identities were removed. Earlier pending-invitation/configuration notes are superseded; wider pilot gates remain open. See [hosted P1 evidence](HOSTED_P1_VERIFICATION.md).
+
+## Remaining software epics — 11 December 2026
+
+Exports, priority/related review, map/geofencing, account MFA and the public explanation flows are deployed and verified. Final evidence: 100 backend tests, 62 browser scenarios, 15 base live API groups, nine role workspaces, 23 extension checks and 10 public/release checks. Encrypted application restore verified 921 objects and 30 forced-RLS tables. Original evidence remained unchanged and nine temporary Auth identities were removed. See [full hosted verification](HOSTED_REMAINING_EPICS_VERIFICATION.md) and [all-epic audit / external gates](REMAINING_EPIC_AUDIT.md). Earlier incomplete-software notes are historical; physical-device, reviewed-Odia and pilot-governance gates remain open.
