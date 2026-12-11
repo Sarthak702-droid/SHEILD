@@ -67,3 +67,11 @@ A later live attempt completed the provider exchange but hit an application-sess
 ## Role-access schema revision — 6 December 2026 (deployed)
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
+
+## Committed MFA changes and sign-out cache coordination — #24
+
+Factor verification/removal is a provider commit. Subsequent factor-list, assurance and app-session reads run independently; a failure offers a session-update retry without repeating the provider mutation. A failed assurance lookup remains unknown, and authenticator setup is offered only after a successful factor list confirms no verified factor.
+
+After removal, failed refresh retains an explicit refresh-only recovery path even though the factor has disappeared. While recovery is pending, new factor mutations are disabled. The SDK's short refresh-failure cooldown can require waiting before a provider retry succeeds.
+
+Completed sign-out waits for any in-flight account-security actor-cache write before deleting the actor. A sign-out that is merely in flight cannot delete the cached actor; failed logout preserves offline recovery metadata. Browser regressions hold an actual IndexedDB transaction while successful/failed logout races the MFA session update.
