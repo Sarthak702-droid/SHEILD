@@ -5,9 +5,10 @@ Compose service name is named with --allow-host), AUTH_MODE other than local, an
 """
 import argparse,json,os,secrets,sys,uuid
 from pathlib import Path
-from urllib.parse import parse_qs,unquote,urlsplit
+from urllib.parse import parse_qs,urlsplit
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 R=Path(__file__).resolve().parents[1]
 LOOPBACK={'127.0.0.1','localhost','::1'}
 def uid(s):return str(uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/'+s))
@@ -36,8 +37,10 @@ def role_passwords(environ):
     worker=environ.get('WORKER_DB_PASSWORD')
     if not worker:
         # The worker connects with WORKER_DATABASE_URL, so a password set only there must win over the shared one.
-        endpoint=urlsplit(environ.get('WORKER_DATABASE_URL',''))
-        worker=unquote(endpoint.password) if endpoint.username=='shield_worker' and endpoint.password else app
+        # Parse as libpq does, so a ?password= parameter keeps its precedence over the authority part.
+        try:params=conninfo_to_dict(environ.get('WORKER_DATABASE_URL',''))
+        except psycopg.ProgrammingError:params={}
+        worker=params.get('password') if params.get('user')=='shield_worker' and params.get('password') else app
         if worker==app:
             # Legacy .runtime/env files predate a separate worker credential; rerun init_env.py to split them.
             print('WORKER_DB_PASSWORD is not set; shield_worker keeps the shared legacy password. Run scripts/init_env.py to generate a distinct one.',file=sys.stderr)

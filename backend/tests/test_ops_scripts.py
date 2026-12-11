@@ -81,6 +81,7 @@ def test_setup_worker_password_is_distinct_when_configured_and_legacy_falls_back
     # A customised env file may carry the worker password only in the URL the worker actually uses.
     assert setup.role_passwords({'APP_DB_PASSWORD':'a','WORKER_DATABASE_URL':'postgresql://shield_worker:w%40x@127.0.0.1:55439/shield'})=={'shield_app':'a','shield_worker':'w@x'}
     assert setup.role_passwords({'APP_DB_PASSWORD':'a','WORKER_DATABASE_URL':'postgresql://other:w@127.0.0.1/shield'})['shield_worker']=='a'
+    assert setup.role_passwords({'APP_DB_PASSWORD':'a','WORKER_DATABASE_URL':'postgresql://shield_worker:w@127.0.0.1/shield?password=q'})['shield_worker']=='q'
 
 def values(path):
     return dict(line.split('=',1) for line in path.read_text().splitlines() if line)
