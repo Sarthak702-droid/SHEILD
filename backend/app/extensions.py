@@ -17,12 +17,13 @@ LIMITATION='Synthetic demonstration; reported observations are not AQI measureme
 STATES={'received','under_review','assigned','inspected','mitigation_pending','closure_review','closed','unsupported'}
 def resolve_tz(tz_name:str|None=None):
     if tz_name:
+        # Malformed keys (e.g. '../x', embedded NULs) raise ValueError/OSError rather than ZoneInfoNotFoundError.
         try:return ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError:fail(422,'Unknown timezone.')
+        except (ZoneInfoNotFoundError,ValueError,OSError):fail(422,'Unknown timezone.')
     configured=os.environ.get('SHIELD_TIMEZONE')
     if configured:
         try:return ZoneInfo(configured)
-        except ZoneInfoNotFoundError:pass
+        except (ZoneInfoNotFoundError,ValueError,OSError):pass
     return datetime.now().astimezone().tzinfo or timezone.utc
 def date_bounds(received_from:date|None,received_to:date|None,tz_name:str|None=None):
     # Calendar dates are local to the requesting reviewer; compare as half-open timestamptz ranges.

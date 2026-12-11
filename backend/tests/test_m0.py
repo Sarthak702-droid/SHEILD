@@ -208,6 +208,16 @@ def test_lifecycle_invariants_due_time_review_reopen_and_closure_scope():
  assert t['task_id'] not in [x['id'] for x in ins.get('/api/v1/tasks?mine=true').json()['data']]
  assert opened['status']=='under_review'
 
+def test_closure_decision_refuses_when_reviewed_task_is_not_submitted():
+ rep,rv,r,t=reviewed_assigned();ins=login('inspector')
+ i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Not seen at the recorded time.'},status=201)
+ req=post(ins,'/cases/'+r['case_id']+'/closure-requests',{'expected_version':i['case_version'],'outcome':'not_observed_during_visit','note':'A timed finding, not safe air.','evidence_media_ids':[]})
+ with admin() as d:d.execute("UPDATE tasks SET status='rework' WHERE id=%s",(t['task_id'],))
+ for decision in ['approve','request_rework']:
+  res=rv.post('/api/v1/cases/'+r['case_id']+'/closure-decision',json={'expected_version':req['case_version'],'decision':decision,'reason':'Out-of-step task'},headers={'Idempotency-Key':str(uuid.uuid4())})
+  assert res.status_code==409,res.text
+ with transaction(TENANT) as d:assert one(d,'SELECT status FROM cases WHERE id=%s',(r['case_id'],))['status']=='closure_review'
+
 def test_e06_pending_proof_and_non_mitigation_disposition():
  rep,rv,r,t=reviewed_assigned();ins=login('inspector')
  i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Not seen at the recorded time; earlier evidence retained.'},status=201)

@@ -13,6 +13,10 @@ def test_date_bounds_use_local_calendar_days():
     start,end=date_bounds(date(2026,12,10),date(2026,12,10),'Asia/Kolkata')
     assert start.isoformat()=='2026-12-10T00:00:00+05:30' and end.isoformat()=='2026-12-11T00:00:00+05:30'
     assert date_bounds(None,None,'Asia/Kolkata')==(None,None)
+    from fastapi import HTTPException
+    for bad in ['Not/AZone','../etc/passwd','/abs','bad\x00zone']:
+        with pytest.raises(HTTPException) as e:date_bounds(date(2026,12,10),None,bad)
+        assert e.value.status_code==422
 
 def test_priority_worked_example_and_unknowns():
     r=priority_score(1,True,.8,3,12,0,'now');assert r['score']==71

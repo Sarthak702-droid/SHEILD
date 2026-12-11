@@ -351,6 +351,9 @@ def close(case_id:uuid.UUID,body:Decision,request:Request,u=Depends(actor)):
         # Decide only the task whose result is under review, never every historical submitted task.
         target=one(c,'SELECT task_id FROM results WHERE case_id=%s ORDER BY created_at DESC,id DESC LIMIT 1',(case_id,))
         if not target:fail(409,'No submitted task result is available for closure review.')
+        task=one(c,'SELECT status FROM tasks WHERE id=%s FOR UPDATE',(target['task_id'],))
+        # Advancing the case without deciding its reviewed task would leave the two out of step.
+        if not task or task['status']!='submitted':fail(409,'The reviewed task is no longer awaiting a decision. Refresh the case.')
         status='closed' if body.decision=='approve' else ('mitigation_pending' if x['closure_outcome']=='action_recorded' else 'assigned')
         if body.decision=='request_rework':c.execute("UPDATE tasks SET status='rework',version=version+1 WHERE id=%s AND status='submitted'",(target['task_id'],))
         else:c.execute("UPDATE tasks SET status='accepted',version=version+1 WHERE id=%s AND status='submitted'",(target['task_id'],))
