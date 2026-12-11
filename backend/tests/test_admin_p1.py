@@ -102,3 +102,47 @@ def test_revoked_or_wrong_recipient_invitation_cannot_be_claimed(sandbox,monkeyp
     identity['user_id']=provider
     assert client.get('/api/v1/invitations/preview').status_code==403
     assert login('reporter').post('/api/v1/access/invitations',json={'site_id':str(SITE),'email':email,'display_name':'X','role':'reviewer','reason':'Forged'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==403
+
+
+def test_invitations_do_not_enumerate_other_tenants_and_expiry_is_superseded(sandbox):
+ manager=login('admin')
+ body={'site_id':str(SITE),'email':'outsider@shield.demo','display_name':'Synthetic cross-tenant invite','role':'reporter','reason':'Tenant-scoped invitation check'}
+ created=post(manager,'/access/invitations',body,status=201)
+ with admin() as connection:connection.execute("UPDATE invitations SET expires_at=now()-interval '1 hour' WHERE id=%s",(created['id'],))
+ replacement=post(manager,'/access/invitations',body,status=201)
+ assert replacement['id']!=created['id']
+ with admin() as connection:
+  assert connection.execute('SELECT status FROM invitations WHERE id=%s',(created['id'],)).fetchone()['status']=='revoked'
+  assert connection.execute("SELECT count(*) AS n FROM invitation_events WHERE invitation_id=%s AND action='invitation_expired'",(created['id'],)).fetchone()['n']==1
+
+
+def test_invitation_acceptance_records_accepting_actor(sandbox,monkeypatch):
+ manager=login('admin');email='actor-'+uuid.uuid4().hex+'@example.invalid';provider=uuid.uuid4()
+ monkeypatch.setattr(invitations,'provider_invite',lambda recipient:(str(provider),'sent',None))
+ created=post(manager,'/access/invitations',{'site_id':str(SITE),'email':email,'display_name':'Synthetic accepting actor','role':'reporter','reason':'Verify acceptance attribution'},status=201)
+ post(manager,'/access/invitations/'+created['id']+'/send',{'expected_version':1,'reason':'Deliver once'})
+ identity={'email':email,'user_id':provider,'session_id':uuid.uuid4()};monkeypatch.setattr(invitations,'invitee',lambda request:identity)
+ recipient=TestClient(app);recipient.headers.update({'Origin':'http://testserver','X-CSRF-Token':supabase_auth.csrf_for(identity['session_id'],KEY)})
+ assert recipient.post('/api/v1/invitations/accept').status_code==200
+ with admin() as connection:
+  accepting=connection.execute('SELECT id FROM users WHERE auth_user_id=%s',(provider,)).fetchone()['id']
+  event=connection.execute("SELECT actor_id FROM invitation_events WHERE invitation_id=%s AND action='invitation_accepted'",(created['id'],)).fetchone()
+  assert event['actor_id']==accepting
+
+
+def test_admin_rotation_does_not_strand_sent_invitation(sandbox,monkeypatch):
+ manager=login('admin');email='rotation-'+uuid.uuid4().hex+'@example.invalid';provider=uuid.uuid4()
+ monkeypatch.setattr(invitations,'provider_invite',lambda recipient:(str(provider),'sent',None))
+ created=post(manager,'/access/invitations',{'site_id':str(SITE),'email':email,'display_name':'Synthetic rotated invite','role':'reporter','reason':'Verify administrator handover'},status=201)
+ post(manager,'/access/invitations/'+created['id']+'/send',{'expected_version':1,'reason':'Deliver before rotation'})
+ identity={'email':email,'user_id':provider,'session_id':uuid.uuid4()};monkeypatch.setattr(invitations,'invitee',lambda request:identity)
+ try:
+  with admin() as connection:
+   connection.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin') ON CONFLICT(user_id,site_id,role) DO UPDATE SET active=true",(TENANT,USER['reviewer2']['id'],SITE))
+   connection.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['admin']['id'],SITE))
+  recipient=TestClient(app)
+  assert recipient.get('/api/v1/invitations/preview').status_code==200
+ finally:
+  with admin() as connection:
+   connection.execute("UPDATE memberships SET active=true WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['admin']['id'],SITE))
+   connection.execute("DELETE FROM memberships WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['reviewer2']['id'],SITE))

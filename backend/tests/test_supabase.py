@@ -54,6 +54,8 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_device_lifecycle.sql')).read_text())
 
             connection.execute(next((ROOT/'supabase/migrations').glob('*_authorization_scope_lock.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_scope.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))

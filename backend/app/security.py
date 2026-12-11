@@ -30,7 +30,7 @@ def actor(request:Request):
             c.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(identity['user_id']),'session_id':str(identity['session_id'])}),))
             alive=one(c,'SELECT shield.identity_session_active(%s,%s) AS active',(identity['user_id'],identity['session_id']))
             if not alive or not alive['active']:fail(401,'This identity session has ended. Sign in again; saved work is retained.')
-            u=one(c,'SELECT * FROM users WHERE auth_user_id=%s AND active',(identity['user_id'],))
+            u=one(c,'SELECT * FROM shield.identity_actor(%s)',(identity['user_id'],))
             if not u:fail(403,'Access not configured. Ask your SHIELD coordinator to assign your account to a site.')
             u['csrf']=supabase_auth.csrf_for(identity['session_id'],KEY)
             # MFA enroll/challenge/verify in frontend/src/account-security.tsx calls Supabase Auth directly rather than /api/v1/*, so requiring aal2 here does not block an aal1 session from verifying.
@@ -39,7 +39,7 @@ def actor(request:Request):
             request.state.supabase_expires=identity['expires']
         else:
             token=request.cookies.get('shield_session','')
-            u=one(c,'SELECT u.*,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=%s AND s.expires_at>now() AND u.active',(hashlib.sha256(token.encode()).hexdigest(),))
+            u=one(c,'SELECT * FROM local_session_actor(%s)',(hashlib.sha256(token.encode()).hexdigest(),))
             if not u:fail(401,'Sign in to send. Your local records are preserved.')
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))

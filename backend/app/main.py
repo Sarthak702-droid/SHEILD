@@ -88,7 +88,7 @@ def login(body:Login,request:Request,response:Response):
     with transaction() as c:
         if one(c,"SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s AND NOT successful AND occurred_at>now()-interval '10 minutes'",(key,))['n']>=20:fail(429,'Too many attempts. Wait ten minutes before trying again.')
         attempt=one(c,'INSERT INTO login_attempts(key_hash) VALUES(%s) RETURNING id',(key,))['id']
-        u=one(c,'SELECT * FROM users WHERE identifier=%s AND active',(body.identifier.lower(),))
+        u=one(c,'SELECT * FROM local_login_identity(%s)',(body.identifier.lower(),))
     try:valid=ph.verify(u['password_hash'] if u else dummy,body.password)
     except (VerifyMismatchError,InvalidHashError):valid=False
     if not valid or not u:fail(401,'Identifier or password is incorrect.')

@@ -4,7 +4,8 @@ from .security import authorized_transaction
 Recipient acceptance requires a verified provider email, live identity session,
 explicit confirmation, active site and a still-authorized inviter.
 """
-import os,secrets,uuid
+import os,secrets,uuid,json
+from psycopg.errors import UniqueViolation
 from datetime import datetime,timezone,timedelta
 from fastapi import APIRouter,Depends,Request
 import httpx
@@ -42,10 +43,12 @@ def list_invitations(site_id:uuid.UUID,request:Request,q:str='',cursor:uuid.UUID
 def create_invitation(body:InvitationCreate,request:Request,u=Depends(actor)):
     with authorized_transaction(u) as c:
         authorized(c,u,body.site_id)
-        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('invite-email:'+body.email,))
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('invite-email:'+str(u['tenant_id'])+':'+body.email,))
         def perform():
-            if one(c,'SELECT 1 FROM users WHERE lower(identifier)=%s',(body.email,)):fail(409,'This account already exists. Manage its current memberships instead.')
-            if one(c,"SELECT 1 FROM invitations WHERE email=%s AND status NOT IN ('accepted','revoked')",(body.email,)):fail(409,'A pending invitation already exists for this address. Refresh or revoke it before creating another.')
+            if one(c,'SELECT 1 FROM users WHERE tenant_id=%s AND lower(identifier)=%s',(u['tenant_id'],body.email)):fail(409,'This account already exists. Manage its current memberships instead.')
+            expired=rows(c,"UPDATE invitations SET status='revoked',version=version+1,last_error=NULL WHERE tenant_id=%s AND lower(email)=%s AND expires_at<=now() AND status NOT IN ('accepted','revoked') RETURNING *",(u['tenant_id'],body.email))
+            for old_invite in expired:record(c,u,old_invite,'invitation_expired','Expired invitation superseded by a new request.')
+            if one(c,"SELECT 1 FROM invitations WHERE tenant_id=%s AND lower(email)=%s AND status NOT IN ('accepted','revoked')",(u['tenant_id'],body.email)):fail(409,'A pending invitation already exists for this address. Refresh or revoke it before creating another.')
             if one(c,"SELECT count(*) AS n FROM invitations WHERE tenant_id=%s AND created_at>now()-interval '1 day'",(u['tenant_id'],))['n']>=50:fail(429,'Daily invitation limit reached. Contact your coordinator.')
             invite=one(c,"INSERT INTO invitations(id,tenant_id,site_id,email,display_name,role,created_by,expires_at,reason) VALUES(%s,%s,%s,%s,%s,%s,%s,now()+interval '7 days',%s) RETURNING *",(ident(),u['tenant_id'],body.site_id,body.email,body.display_name,body.role,u['id'],body.reason))
             record(c,u,invite,'invitation_created');return visible(invite)
@@ -125,15 +128,17 @@ def invitee(request):
 def pending(c,identity):
     email=identity.get('email','').strip().lower()
     if not email:fail(403,'A verified invitation email is required.')
-    invite=one(c,"SELECT * FROM invitations WHERE email=%s AND status NOT IN ('revoked') ORDER BY created_at DESC LIMIT 1",(email,))
-    if invite:
-        c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(invite['tenant_id']),))
-        invite=one(c,'SELECT * FROM invitations WHERE id=%s FOR UPDATE',(invite['id'],))
+    c.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(identity['user_id']),'session_id':str(identity['session_id']),'email':email}),))
+    reference=one(c,'SELECT * FROM lookup_pending_invitation(%s,%s)',(email,identity['user_id']))
+    invite=None
+    if reference:
+        c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(reference['tenant_id']),))
+        invite=one(c,'SELECT * FROM invitations WHERE id=%s FOR UPDATE',(reference['invitation_id'],))
     if not invite or invite['status'] not in ('sent','failed','delivery_uncertain','accepted'):fail(403,'No active invitation is available for this verified email.')
     c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(invite['tenant_id']),))
     if invite['status']!='accepted' and invite['expires_at']<=datetime.now(timezone.utc):fail(403,'This invitation expired. Ask your coordinator for a new one.')
     if invite['provider_auth_id'] and str(invite['provider_auth_id'])!=str(identity['user_id']):fail(403,'This invitation belongs to another verified identity.')
-    if not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.site_id=%s AND m.role='tenant_admin' AND m.active AND u.active AND s.active",(invite['created_by'],invite['site_id'])):fail(403,'The invitation site or inviter is no longer active.')
+    if not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN sites s ON s.id=m.site_id WHERE m.site_id=%s AND m.role='tenant_admin' AND m.active AND u.active AND s.active",(invite['site_id'],)):fail(403,'The invitation site has no active administrator.')
     return invite
 
 @router.get('/invitations/preview')
@@ -155,10 +160,12 @@ def accept(request:Request):
             return {'data':{'accepted':True},'request_id':request.state.request_id}
         if one(c,'SELECT 1 FROM users WHERE lower(identifier)=%s OR auth_user_id=%s',(invite['email'],identity['user_id'])):fail(409,'This identity is already configured. Ask your coordinator to manage its existing roles.')
         uid=ident()
-        c.execute('INSERT INTO users(id,tenant_id,identifier,display_name,password_hash,auth_user_id) VALUES(%s,%s,%s,%s,%s,%s)',(uid,invite['tenant_id'],invite['email'],invite['display_name'],'supabase-managed',identity['user_id']))
+        try:
+            c.execute('INSERT INTO users(id,tenant_id,identifier,display_name,password_hash,auth_user_id) VALUES(%s,%s,%s,%s,%s,%s)',(uid,invite['tenant_id'],invite['email'],invite['display_name'],'supabase-managed',identity['user_id']))
+        except UniqueViolation:fail(409,'This verified identity is already configured. Ask your coordinator to manage its existing access.')
         c.execute('INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,%s)',(invite['tenant_id'],uid,invite['site_id'],invite['role']))
         c.execute("UPDATE invitations SET status='accepted',accepted_user_id=%s,provider_auth_id=%s,version=version+1 WHERE id=%s",(uid,identity['user_id'],invite['id']))
         invite.update(version=invite['version']+1)
-        operator={'id':invite['created_by'],'tenant_id':invite['tenant_id'],'request':request};record(c,operator,invite,'invitation_accepted')
+        operator={'id':uid,'tenant_id':invite['tenant_id'],'request':request};record(c,operator,invite,'invitation_accepted')
         c.execute('INSERT INTO membership_changes(id,tenant_id,site_id,user_id,actor_id,role,active,version,reason) VALUES(%s,%s,%s,%s,%s,%s,true,1,%s)',(ident(),invite['tenant_id'],invite['site_id'],uid,invite['created_by'],invite['role'],'Invitation accepted: '+invite['reason']))
     return {'data':{'accepted':True},'request_id':request.state.request_id}

@@ -137,3 +137,33 @@ def test_membership_writes_rollback_with_audit_and_reject_cross_tenant_rls(resto
                 c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'reporter')",(uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/other'),USER['outsider']['id'],uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/Other organization')))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             with c.transaction():c.execute('DELETE FROM membership_changes')
+
+
+def test_general_identity_tables_are_tenant_scoped():
+ from test_m0 import admin,TENANT
+ with admin() as connection:
+  connection.execute('SET ROLE shield_app')
+  connection.execute("SELECT set_config('app.tenant_id',%s,true)",(str(TENANT),))
+  for table in ['users','memberships','invitations']:
+   assert connection.execute('SELECT count(*) AS n FROM '+table+' WHERE tenant_id<>%s',(TENANT,)).fetchone()['n']==0
+
+
+def test_reviewer_revocation_explicitly_revokes_export_and_guards_last_reviewer():
+ from test_m0 import login,post,admin,report,USER,SITE,TENANT
+ import uuid
+ report()
+ manager=login('admin');target=USER['reviewer']['id']
+ with admin() as connection:
+  prior=connection.execute('SELECT version FROM site_export_grants WHERE site_id=%s AND user_id=%s ORDER BY version DESC LIMIT 1',(SITE,target)).fetchone()
+  membership=connection.execute("SELECT version FROM memberships WHERE site_id=%s AND user_id=%s AND role='reviewer'",(SITE,target)).fetchone()['version']
+ post(manager,'/access/export-grants',{'site_id':str(SITE),'user_id':target,'active':True,'expected_version':prior['version'] if prior else 0,'reason':'Synthetic explicit export access'})
+ change={'site_id':str(SITE),'user_id':target,'role':'reviewer','active':False,'expected_version':membership,'reason':'Synthetic reviewer offboarding'}
+ result=post(manager,'/access/memberships',change)
+ with admin() as connection:assert connection.execute('SELECT active FROM site_export_grants WHERE site_id=%s AND user_id=%s ORDER BY version DESC LIMIT 1',(SITE,target)).fetchone()['active'] is False
+ post(manager,'/access/memberships',{**change,'active':True,'expected_version':result['version'],'reason':'Restore reviewer without implicit exports'})
+ try:
+  with admin() as connection:connection.execute("UPDATE memberships SET active=false WHERE site_id=%s AND user_id=%s AND role='reviewer'",(SITE,USER['reviewer2']['id']))
+  response=manager.post('/api/v1/access/memberships',json={**change,'expected_version':result['version']+1},headers={'Idempotency-Key':str(uuid.uuid4())})
+  assert response.status_code==409 and 'final reviewer' in response.json()['detail']
+ finally:
+  with admin() as connection:connection.execute("UPDATE memberships SET active=true WHERE site_id=%s AND user_id=%s AND role='reviewer'",(SITE,USER['reviewer2']['id']))

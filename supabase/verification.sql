@@ -10,3 +10,12 @@ SELECT rolname,rolsuper,rolbypassrls FROM pg_roles WHERE rolname IN ('shield_app
 SELECT id,public,file_size_limit,allowed_mime_types FROM storage.buckets WHERE id='shield-evidence';
 -- Must return no legacy live sessions. Supabase owns production authentication.
 SELECT count(*) AS legacy_sessions FROM shield.sessions;
+
+-- Fail closed if a new unconditional policy is added to sensitive tables.
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='shield'
+   AND regexp_replace(coalesce(qual,''),'[()[:space:]]','','g')='true'
+   AND NOT ((tablename='tenants' AND policyname='server_tenant_read')
+         OR (tablename='worker_trigger_state' AND policyname='worker_trigger_runtime')))
+ THEN RAISE EXCEPTION 'Unexpected unconditional RLS read policy'; END IF;
+END $$;
