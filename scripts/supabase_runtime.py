@@ -101,7 +101,9 @@ def configure():
                 if not flags or any(flags):raise ValueError('Missing or over-privileged runtime role.')
             provisioned=True
             for role,password in passwords.items():
-                connection.execute(sql.SQL('ALTER ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role),sql.Literal(password)))
+                # Send a client-computed SCRAM-SHA-256 verifier; cleartext never reaches SQL text, logs or pg_stat_statements.
+                verifier=connection.pgconn.encrypt_password(password.encode(),role.encode(),b'scram-sha-256').decode()
+                connection.execute(sql.SQL('ALTER ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role),sql.Literal(verifier)))
         common={'AUTH_MODE':'supabase','SUPABASE_URL':url,'SUPABASE_PUBLISHABLE_KEY':publishable,
                 'SUPABASE_SECRET_KEY':secret,'SUPABASE_STORAGE_BUCKET':bucket,'MEDIA_BACKEND':'supabase','SHIELD_DB_SCHEMA':'shield'}
         allowed_origins=os.environ.get('SHIELD_ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180')

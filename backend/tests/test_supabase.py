@@ -483,7 +483,14 @@ def test_supabase_runtime_validates_project_endpoints_and_stages_cleanly(tmp_pat
     monkeypatch.setenv('SUPABASE_PUBLISHABLE_KEY','sb_publishable_test');monkeypatch.setenv('SUPABASE_SECRET_KEY','sb_secret_test')
     monkeypatch.setenv('SUPABASE_ADMIN_DATABASE_URL',f'postgresql://postgres.{proj}:pw@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full')
     monkeypatch.setenv('SUPABASE_RUNTIME_DATABASE_URL','postgresql://aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full')
+    statements=[]
+    class DummyPGconn:
+        @staticmethod
+        def encrypt_password(password,user,algorithm):
+            assert algorithm==b'scram-sha-256'
+            return b'SCRAM-SHA-256$4096:fixture$verifier:for-'+user
     class DummyConn:
+        pgconn=DummyPGconn()
         def __init__(self,dsn):self.dsn=dsn
         def __enter__(self):return self
         def __exit__(self,*a):pass
@@ -491,7 +498,7 @@ def test_supabase_runtime_validates_project_endpoints_and_stages_cleanly(tmp_pat
             class Res:
                 def __init__(self,v):self.v=v
                 def fetchone(self):return self.v
-            s=str(q)
+            s=str(q);statements.append(s)
             if 'pg_roles' in s:return Res((False,False))
             if 'current_user' in s:
                 if f'shield_worker.{proj}' in self.dsn:raise psycopg.OperationalError('worker login failed')
@@ -499,6 +506,9 @@ def test_supabase_runtime_validates_project_endpoints_and_stages_cleanly(tmp_pat
             return Res((0,))
     monkeypatch.setattr(supabase_runtime.psycopg,'connect',lambda dsn:DummyConn(dsn))
     with pytest.raises(psycopg.OperationalError):supabase_runtime.configure()
+    # Role passwords are sent as client-computed SCRAM verifiers, never cleartext SQL literals (#42).
+    altered=[x for x in statements if "SQL(' LOGIN PASSWORD ')" in x]
+    assert len(altered)==2 and all('SCRAM-SHA-256$4096:fixture$verifier:for-' in x for x in altered)
     assert not (tmp_path/'.runtime/supabase-api.env').exists()
     assert not (tmp_path/'.runtime/supabase-worker.env').exists()
 
@@ -712,6 +722,22 @@ def test_managed_status_and_logout_fail_closed_without_stale_cookie_lockout(conf
     monkeypatch.setattr(supabase_auth,'verified_identity',unavailable)
     assert client.get('/api/v1/session/status').status_code==503
     assert client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'}).status_code==503
+
+def test_managed_status_rejects_empty_bearer_even_with_cookie(configured,monkeypatch):
+    calls=[]
+    def provider(token):
+        calls.append(token)
+        raise HTTPException(401,'Expired session')
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *a,**k:pytest.fail('empty Bearer must not reach the provider'))
+    client=TestClient(main.app)
+    # An empty Bearer header is never treated as authenticated, even when a cookie exists.
+    client.cookies.set('shield_supabase_session','header.payload.cookie-signature')
+    result=client.get('/api/v1/session/status',headers={'Authorization':'Bearer '})
+    assert result.status_code==200 and result.json()['data']['authenticated'] is False
+    assert any(value.startswith('shield_supabase_session=""') and 'Max-Age=0' in value for value in result.headers.get_list('set-cookie'))
+    monkeypatch.setattr(supabase_auth,'verified_identity',provider)
+    assert client.get('/api/v1/session/status',headers={'Authorization':'Bearer header.payload.sig'}).json()['data']['authenticated'] is False
+    assert calls==['header.payload.sig']
 
 def test_privileged_managed_actor_must_enroll_then_verify_but_can_recover(isolated_identity_db,monkeypatch):
     f=isolated_identity_db

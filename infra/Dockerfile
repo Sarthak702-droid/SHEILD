@@ -16,4 +16,4 @@ RUN python scripts/build_sw.py && useradd -m -u 1000 shield && mkdir -p /var/lib
 USER shield
 ENV MEDIA_ROOT=/var/lib/shield/media
 EXPOSE 4180
-CMD ["uvicorn","backend.app.main:app","--host","0.0.0.0","--port","4180","--no-access-log"]
+CMD ["uvicorn","backend.app.main:app","--host","0.0.0.0","--port","4180","--no-access-log","--no-proxy-headers"]
