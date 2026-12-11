@@ -31,19 +31,52 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_ARCHIVE_BYTES = 2 * 1024**3
 
 
+def init_key(path):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        out.write(secrets.token_urlsafe(48))
+
+
 def private_key(path):
     path = Path(path)
     if not path.exists():
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, 'w') as out:
-            out.write(secrets.token_urlsafe(48))
+        raise ValueError('Existing recovery key is required; use init-key explicitly.')
     if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_mode & 0o077:
         raise ValueError('Recovery key must be an owner-only regular file.')
     key = path.read_bytes()
     if not 32 <= len(key) <= 256 or b'\n' in key:
         raise ValueError('Invalid recovery key file.')
     return key
+
+
+def sign_manifest(directory, fingerprint):
+    import re
+    if not re.fullmatch(r'[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}', fingerprint or ''):
+        raise ValueError('An explicit full signing-key fingerprint is required.')
+    signature = directory / 'manifest.sig'
+    result = subprocess.run(['gpg', '--batch', '--no-options', '--local-user', fingerprint,
+                             '--output', str(signature), '--detach-sign', str(directory / 'manifest.json')],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+    if result.returncode:
+        raise ValueError('Manifest signing failed; no signed backup was produced.')
+    signature.chmod(0o600)
+
+
+def verify_manifest(manifest_bytes, signature_bytes, keyring, directory):
+    keyring = Path(keyring)
+    if keyring.is_symlink() or not keyring.is_file() or keyring.stat().st_mode & 0o022:
+        raise ValueError('Trusted signing keyring must be a regular file not writable by others.')
+    with tempfile.TemporaryDirectory(prefix='signature-', dir=directory) as scratch:
+        work = Path(scratch)
+        (work/'manifest.json').write_bytes(manifest_bytes)
+        (work/'manifest.sig').write_bytes(signature_bytes)
+        result = subprocess.run(['gpgv', '--homedir', str(work), '--keyring', str(keyring.resolve()),
+                                 str(work/'manifest.sig'), str(work/'manifest.json')],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
+        if result.returncode:
+            raise ValueError('Recovery manifest signature is not trusted or has been modified.')
 
 
 def crypt(source, destination, key, decrypt=False):
@@ -124,20 +157,21 @@ def capture(dsn, store, directory):
         files[name] = hashlib.sha256((directory / name).read_bytes()).hexdigest()
     manifest = {'format': 1, 'created_at': datetime.now(timezone.utc).isoformat(),
                 'schema_hashes': schema_hashes(), 'counts': counts, 'files': files,
-                'managed_auth_secrets_included': False}
+                'managed_auth_secrets_included': False, 'contains_personal_data': True}
     (directory / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
     (directory / 'manifest.json').chmod(0o600)
     return manifest
 
 
-def package(directory, destination, key):
+def package(directory, destination, key, signing_key=None):
     if destination.exists():
         raise ValueError('Archive destination already exists.')
+    sign_manifest(directory, signing_key)
     with tempfile.TemporaryDirectory(prefix='pack-', dir=destination.parent) as scratch:
         plain = Path(scratch) / 'snapshot.tar'
         with tarfile.open(plain, 'w') as archive:
             manifest = json.loads((directory / 'manifest.json').read_text())
-            for name in ['manifest.json', *sorted(manifest['files'])]:
+            for name in ['manifest.json', 'manifest.sig', *sorted(manifest['files'])]:
                 archive.add(directory / name, arcname=name, recursive=False)
         crypt(plain, destination, key)
 
@@ -152,7 +186,7 @@ def archive_tables(manifest):
     return [table for table in TABLES if (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
-def unpack(archive_path, directory, key):
+def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):
     directory.mkdir(mode=0o700)
     plain = directory / 'encrypted-payload.tar'
     crypt(archive_path, plain, key, decrypt=True)
@@ -166,7 +200,16 @@ def unpack(archive_path, directory, key):
         member = archive.getmember('manifest.json')
         if not member.isfile() or member.size > 1024 * 1024:
             raise ValueError('Invalid recovery manifest.')
-        manifest = json.load(archive.extractfile(member))
+        manifest_bytes = archive.extractfile(member).read()
+        signed = 'manifest.sig' in names
+        if signed:
+            signature = archive.getmember('manifest.sig')
+            if not trusted_keyring or not signature.isfile() or signature.size > 65536:
+                raise ValueError('Signed recovery requires a trusted public keyring.')
+            verify_manifest(manifest_bytes, archive.extractfile(signature).read(), trusted_keyring, directory)
+        elif not allow_unsigned:
+            raise ValueError('Unsigned legacy archive requires explicit allow_unsigned approval.')
+        manifest = json.loads(manifest_bytes)
         recorded=manifest.get('schema_hashes',{})
         current=schema_hashes()
         # Older snapshots remain restorable with their exact reviewed migration
@@ -177,13 +220,14 @@ def unpack(archive_path, directory, key):
         if manifest.get('format') != 1 or not compatible or set(manifest.get('counts', {})) != set(tables):
             raise ValueError('Recovery schema/version does not match this reviewed checkout.')
         expected = {'manifest.json', *manifest['files']}
+        if signed:expected.add('manifest.sig')
         if set(names) != expected or sum(m.size for m in members) > MAX_ARCHIVE_BYTES:
             raise ValueError('Unexpected recovery archive entries or size.')
         for m in members:
             parts = Path(m.name).parts
             if not m.isfile() or Path(m.name).is_absolute() or '..' in parts or m.size > MAX_ARCHIVE_BYTES:
                 raise ValueError('Unsafe recovery archive entry.')
-            allowed = m.name == 'manifest.json' or m.name in {'tables/' + t + '.jsonl' for t in tables}
+            allowed = m.name in {'manifest.json','manifest.sig'} or m.name in {'tables/' + t + '.jsonl' for t in tables}
             allowed = allowed or (len(parts) == 2 and parts[0] == 'objects' and parts[1] not in {'.', '..'})
             if not allowed:
                 raise ValueError('Unrecognized recovery archive path.')
@@ -192,7 +236,7 @@ def unpack(archive_path, directory, key):
             with target.open('xb') as out:
                 target.chmod(0o600)
                 shutil.copyfileobj(archive.extractfile(m), out, length=1024 * 1024)
-            if m.name != 'manifest.json' and hashlib.sha256(target.read_bytes()).hexdigest() != manifest['files'][m.name]:
+            if m.name not in {'manifest.json','manifest.sig'} and hashlib.sha256(target.read_bytes()).hexdigest() != manifest['files'][m.name]:
                 raise ValueError('Recovery archive checksum mismatch.')
     plain.unlink()
     # Checksums alone cannot prove that all referenced evidence was packaged.
@@ -234,11 +278,11 @@ def restore_rows(connection, directory, manifest):
     connection.execute("SELECT setval('shield.change_log_id_seq',GREATEST(COALESCE(max(id),0)+1,1),false) FROM shield.change_log")
 
 
-def verify_local(admin_dsn, archive, key, work):
+def verify_local(admin_dsn, archive, key, work, trusted_keyring=None, allow_unsigned=False):
     if urlsplit(admin_dsn).hostname not in {'127.0.0.1', 'localhost', '::1'}:
         raise ValueError('Recovery drill requires an explicitly local disposable database.')
     directory = work / 'verified'
-    manifest = unpack(archive, directory, key)
+    manifest = unpack(archive, directory, key, trusted_keyring, allow_unsigned)
     name = 'shield_recovery_' + uuid.uuid4().hex[:12]
     target = admin_dsn.rsplit('/',1)[0] + '/' + name
     roles = [name + '_app', name + '_worker']
@@ -270,10 +314,20 @@ def verify_local(admin_dsn, archive, key, work):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command',choices=['capture','verify-local'])
-    parser.add_argument('--archive',type=Path,required=True)
+    parser.add_argument('command',choices=['init-key','capture','verify-local'])
+    parser.add_argument('--archive',type=Path)
     parser.add_argument('--key-file',type=Path,required=True)
+    parser.add_argument('--signing-key',help='Full GPG signing-key fingerprint for capture.')
+    parser.add_argument('--trusted-keyring',type=Path,help='Pinned public-key export used by gpgv.')
+    parser.add_argument('--allow-unsigned',action='store_true',help='Explicit legacy-archive recovery exception.')
     args=parser.parse_args()
+    if args.command=='init-key':
+        init_key(args.key_file)
+        print('Owner-only recovery key created; retain a separate protected copy.')
+        return
+    if not args.archive:parser.error('--archive is required for capture/verify-local')
+    if args.command=='capture' and not args.signing_key:parser.error('--signing-key is required for capture')
+    if args.command=='verify-local' and not args.trusted_keyring and not args.allow_unsigned:parser.error('--trusted-keyring is required unless explicitly recovering an unsigned legacy archive')
     args.archive.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     if args.command=='verify-local' and not args.key_file.exists():raise ValueError('Existing recovery key is required.')
     key=private_key(args.key_file)
@@ -282,9 +336,9 @@ def main():
         if args.command=='capture':
             store=SupabaseObjects(os.environ['SUPABASE_URL'],os.environ['SUPABASE_SECRET_KEY'])
             manifest=capture(os.environ['DATABASE_URL'],store,work/'snapshot')
-            package(work/'snapshot',args.archive,key)
-            print(json.dumps({'status':'captured','counts':manifest['counts'],'files':len(manifest['files']),'encrypted':True}))
-        else:print(json.dumps(verify_local(os.environ['ADMIN_DATABASE_URL'],args.archive,key,work)))
+            package(work/'snapshot',args.archive,key,args.signing_key)
+            print(json.dumps({'status':'captured','counts':manifest['counts'],'files':len(manifest['files']),'encrypted':True,'signed':True,'contains_personal_data':True}))
+        else:print(json.dumps(verify_local(os.environ['ADMIN_DATABASE_URL'],args.archive,key,work,args.trusted_keyring,args.allow_unsigned)))
 
 
 if __name__=='__main__':

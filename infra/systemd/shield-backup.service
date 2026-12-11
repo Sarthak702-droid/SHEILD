@@ -1,0 +1,11 @@
+[Unit]
+Description=SHIELD signed encrypted local backup and restore drill
+[Service]
+Type=oneshot
+User=shield
+WorkingDirectory=/opt/shield
+EnvironmentFile=/etc/shield/backup.env
+ExecStart=/opt/shield/.venv/bin/python -m scripts.backup_cycle
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
