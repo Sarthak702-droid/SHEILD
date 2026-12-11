@@ -1,8 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,post} from './api';
+import {useUnsavedWork} from './workspace';
 type Correction={id:string;case_version:number;longitude:number;latitude:number;accuracy_m:number|null;reason:string;created_at:string};
 export function LocationCorrections({caseId,version,onChanged}:{caseId:string;version:number;onChanged:()=>Promise<void>}){
  const [history,setHistory]=useState<Correction[]>([]),[form,setForm]=useState({longitude:'',latitude:'',accuracy:'',reason:''}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false);
+ const dirty=useRef(false);dirty.current=busy||Object.values(form).some(value=>value.trim()!=='');useUnsavedWork(dirty);
  const intent=useRef<{key:string;body:unknown}|null>(null);
  useEffect(()=>{let active=true;void api('/cases/'+caseId+'/location-corrections').then(r=>{if(active)setHistory(r.data)}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[caseId,version]);
  function edit(key:keyof typeof form,value:string){intent.current=null;setSaved(false);setForm(old=>({...old,[key]:value}))}
@@ -11,7 +13,7 @@ export function LocationCorrections({caseId,version,onChanged}:{caseId:string;ve
   try{
    if(!intent.current)intent.current={key:crypto.randomUUID(),body:{expected_version:version,longitude:Number(form.longitude),latitude:Number(form.latitude),accuracy_m:form.accuracy===''?null:Number(form.accuracy),reason:form.reason}};
    await post('/cases/'+caseId+'/location-correction',intent.current.body,intent.current.key);
-   intent.current=null;setForm({longitude:'',latitude:'',accuracy:'',reason:''});setSaved(true);
+   intent.current=null;dirty.current=false;setForm({longitude:'',latitude:'',accuracy:'',reason:''});setSaved(true);
    await onChanged();
    const result=await api('/cases/'+caseId+'/location-corrections');setHistory(result.data);
   }catch(e){setError((e as Error).message)}finally{setBusy(false)}

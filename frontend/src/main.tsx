@@ -2971,7 +2971,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               <LockKeyhole size={17} aria-hidden="true" />
             </div>
             {c.allowed_actions?.includes('review') && (
-              <ReviewForm busy={busy} waitingForReporter={c.status === 'needs_information'} onSubmit={(d) => act('review', d)} />
+              <ReviewForm busy={busy} informationEnabled={Boolean(c.information_requests_enabled)} waitingForReporter={c.status === 'needs_information'} onSubmit={(d) => act('review', d)} />
             )}
             {c.allowed_actions?.includes('assign') && (
               <AssignmentForm configuration={c.configuration?.configuration} users={c.assignees} mitigation={false} busy={busy} onSubmit={(d) => act('assign', d)} />
@@ -3054,13 +3054,13 @@ function CaseDetail({user, id}: {user: User; id: string}) {
   );
 }
 
-function ReviewForm({busy, waitingForReporter, onSubmit}: {busy: boolean; waitingForReporter: boolean; onSubmit: (v: any) => void}) {
+function ReviewForm({busy, waitingForReporter, informationEnabled, onSubmit}: {busy: boolean; waitingForReporter: boolean; informationEnabled:boolean; onSubmit: (v: any) => void}) {
   const [noteError, setNoteError] = useState('');
   const [questionError, setQuestionError] = useState('');
   const [decision, setDecision] = useState('accept_for_inspection');
   useEffect(() => {
-    if (waitingForReporter && decision === 'needs_information') setDecision('accept_for_inspection');
-  }, [waitingForReporter, decision]);
+    if ((waitingForReporter||!informationEnabled) && decision === 'needs_information') setDecision('accept_for_inspection');
+  }, [waitingForReporter, informationEnabled, decision]);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const questionRef = useRef<HTMLTextAreaElement>(null);
   const asking = decision === 'needs_information';
@@ -3094,7 +3094,7 @@ function ReviewForm({busy, waitingForReporter, onSubmit}: {busy: boolean; waitin
         <select name="decision" value={decision} onChange={(e) => setDecision(e.target.value)}>
           <option value="accept_for_inspection">Accept for inspection</option>
           <option value="unsupported">Unsupported (reason required)</option>
-          {!waitingForReporter && <option value="needs_information">Ask the reporter for more information</option>}
+          {informationEnabled&&!waitingForReporter && <option value="needs_information">Ask the reporter for more information</option>}
         </select>
       </label>
       {waitingForReporter && (

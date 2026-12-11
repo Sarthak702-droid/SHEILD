@@ -33,3 +33,17 @@ def test_correction_preserves_original_and_updates_scoped_spatial_context(owner)
             with admin() as c:c.execute('INSERT INTO location_corrections(id,tenant_id,site_id,case_id,report_id,actor_id,case_version,corrected_location,reason) SELECT %s,tenant_id,site_id,id,%s,%s,999,ST_SetSRID(ST_MakePoint(85,21),4326)::geography,%s FROM cases WHERE id=%s',(uuid.uuid4(),second['report_id'],USER['reviewer']['id'],'Mismatched report must fail',cid))
     finally:
         current=manager.get('/api/v1'+route).json()['data']['version'];restore=post(manager,route+'/proposals',{'expected_version':current,'configuration':prior['configuration'],'reason':'Restore correction fixture configuration'});post(manager,route+'/'+str(restore['version'])+'/publish',{'expected_version':current,'reason':'Independent fixture restoration'})
+
+
+def test_information_creation_requires_pilot_approval_but_existing_reply_stays_reachable(monkeypatch):
+    from backend.app import main
+    reviewer=login('reviewer');reporter=login('reporter')
+    first=post(reporter,'/reports',{'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':datetime.now(timezone.utc).isoformat(),'landmark_text':'SYNTHETIC pilot approval gate'},status=201)
+    path='/cases/'+first['case_id']+'/review';body={'expected_version':1,'decision':'needs_information','visual_relevance':'uncertain','note':'Synthetic clarification','question_for_reporter':'Which landmark did you mean?'}
+    monkeypatch.setattr(main,'LOCAL',False);monkeypatch.delenv('SHIELD_PILOT_INFORMATION_APPROVED',raising=False)
+    assert reviewer.post('/api/v1'+path,json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==403
+    monkeypatch.setenv('SHIELD_PILOT_INFORMATION_APPROVED','1')
+    result=post(reviewer,path,body)
+    monkeypatch.delenv('SHIELD_PILOT_INFORMATION_APPROVED')
+    post(reporter,'/reports/'+first['report_id']+'/information-replies',{'expected_version':result['case_version'],'request_id':result['information_request_id'],'reply':'Synthetic clarifying landmark'})
+    assert reporter.get('/api/v1/reports/'+first['report_id']).json()['data']['case_status']=='under_review'

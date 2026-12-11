@@ -49,8 +49,9 @@ try:
   has_geo=c.execute("SELECT to_regclass('public.sensitive_places') IS NOT NULL AS present").fetchone()['present']
   has_governance=c.execute("SELECT to_regclass('public.site_config_decisions') IS NOT NULL AS present").fetchone()['present']
   has_sync=c.execute("SELECT to_regclass('public.sync_heads') IS NOT NULL AS present").fetchone()['present']
+  has_info=c.execute("SELECT to_regclass('public.information_requests') IS NOT NULL AS present").fetchone()['present']
   has_corrections=c.execute("SELECT to_regclass('public.location_corrections') IS NOT NULL AS present").fetchone()['present']
-  policies=c.execute("SELECT count(*) AS n FROM pg_policies WHERE policyname='scoped'").fetchone()['n'];assert policies==(23 if has_geo else 22)+(2 if has_governance else 0)+(1 if has_sync else 0)+(1 if has_corrections else 0)
+  policies=c.execute("SELECT count(*) AS n FROM pg_policies WHERE policyname='scoped'").fetchone()['n'];assert policies==(23 if has_geo else 22)+(2 if has_governance else 0)+(1 if has_sync else 0)+(1 if has_corrections else 0)+(1 if has_info else 0)
   c.execute('SET ROLE shield_app');assert c.execute('SELECT count(*) AS n FROM reports').fetchone()['n']==0
  result={'status':'passed','scope':'Disposable local demo restore; all nonexpired referenced source/derivative objects verified; no RPO/RTO promise','counts':counts,'ready_media_verified':sum(f['state']=='ready' for f in files),'referenced_objects_verified':len(manifest),'rls_policies':policies,'duration_seconds':round(time.monotonic()-start,2),'backup':str(backup.relative_to(R))}
  (R/'.runtime/restore-result.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
