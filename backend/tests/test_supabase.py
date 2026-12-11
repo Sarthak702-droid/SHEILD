@@ -8,7 +8,7 @@ import hashlib,json,os,time,uuid
 from pathlib import Path
 import httpx,psycopg,pytest
 from psycopg import sql
-from fastapi import HTTPException
+from fastapi import HTTPException,Request
 from fastapi.testclient import TestClient
 from backend.app import main,security,supabase_auth
 from backend.app.object_store import SupabaseObjects
@@ -736,3 +736,24 @@ def test_worker_lease_expiry_and_stale_release_fencing(isolated_identity_db,monk
     with main.transaction() as c:
         assert scheduled.one(c,'UPDATE worker_trigger_state SET lease_token=NULL,lease_until=NULL WHERE singleton AND lease_token=%s RETURNING singleton',(first,)) is None
     assert scheduled.acquire_lease() is None
+
+
+def test_concurrent_privileged_grant_rechecks_managed_mfa_in_domain_transaction(isolated_identity_db):
+    from backend.app.configuration import DEFAULT
+    f=isolated_identity_db
+    client=TestClient(main.app)
+    client.headers['Authorization']='Bearer '+f['token']
+    session=client.get('/api/v1/session').json()['data']
+    client.headers.update({'Origin':'http://testserver','X-CSRF-Token':session['csrf_token'],'Idempotency-Key':str(uuid.uuid4())})
+    def promoted_after_auth(request:Request):
+        snapshot=security.actor(request)
+        with psycopg.connect(f['url']) as c:
+            c.execute("INSERT INTO shield.memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin')",(f['tenant'],f['user'],f['site']))
+        return snapshot
+    main.app.dependency_overrides[security.actor]=promoted_after_auth
+    try:
+        result=client.post('/api/v1/sites/'+str(f['site'])+'/configuration/proposals',json={'expected_version':1,'configuration':DEFAULT,'reason':'Synthetic role grant between auth and transaction'})
+        assert result.status_code==403,result.text
+        assert 'authenticator' in result.json()['detail']
+        with psycopg.connect(f['url']) as c:assert c.execute('SELECT count(*) FROM shield.site_config_versions WHERE site_id=%s',(f['site'],)).fetchone()[0]==0
+    finally:main.app.dependency_overrides.pop(security.actor,None)

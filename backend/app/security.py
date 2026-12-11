@@ -46,15 +46,19 @@ def actor(request:Request):
         u['config_owner_sites']=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.user_id=%s AND o.active AND s.active',(u['id'],))]
         u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(g.site_id) g.site_id,g.active FROM site_export_grants g JOIN sites s ON s.id=g.site_id AND s.active JOIN memberships m ON m.site_id=g.site_id AND m.user_id=g.user_id AND m.role='reviewer' AND m.active WHERE g.user_id=%s ORDER BY g.site_id,g.version DESC",(u['id'],)) if r['active']]
     if identity is not None:
-        privileged=any(m['role']=='tenant_admin' for m in u['memberships']) or bool(u['config_owner_sites']) or request.url.path.startswith('/api/v1/exports')
-        recovery=request.url.path in ('/api/v1/session','/api/v1/session/status','/api/v1/session/logout')
-        if privileged and not recovery and (not identity.get('mfa_enrolled') or identity.get('aal')!='aal2'):
-            fail(403,'Enroll and verify an authenticator in Account security before using privileged access. Saved work is retained.')
+        u['_managed_assurance']={'mfa_enrolled':bool(identity.get('mfa_enrolled')),'aal':identity.get('aal')}
+        require_managed_assurance(u,request,u['_managed_assurance'])
     if request.method not in ('GET','HEAD','OPTIONS'):
         check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')
     u['request']=request
     return u
+
+def require_managed_assurance(u,request,identity):
+    privileged=any(m['role']=='tenant_admin' for m in u['memberships']) or bool(u['config_owner_sites']) or request.url.path.startswith('/api/v1/exports')
+    recovery=request.url.path in ('/api/v1/session','/api/v1/session/status','/api/v1/session/logout')
+    if privileged and not recovery and (not identity.get('mfa_enrolled') or identity.get('aal')!='aal2'):
+        fail(403,'Enroll and verify an authenticator in Account security before using privileged access. Saved work is retained.')
 
 @contextmanager
 def authorized_transaction(u,**options):
@@ -82,6 +86,8 @@ def authorized_transaction(u,**options):
         if not {str(x) for x in u.get('config_owner_sites',[])}.issubset({str(x) for x in owners}):fail(403,'Configuration ownership changed. Refresh your session.')
         if not {str(x) for x in u.get('export_sites',[])}.issubset({str(x) for x in exports}):fail(403,'Export permission changed. Refresh your session.')
         u.update(memberships=memberships,config_owner_sites=owners,export_sites=exports)
+        if u.get('_managed_assurance') is not None and request:
+            require_managed_assurance(u,request,u['_managed_assurance'])
         yield c
 
 def operational(u,site):return roles(u,site).intersection(OPERATIONAL_ROLES)
