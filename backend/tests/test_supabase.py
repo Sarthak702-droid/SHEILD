@@ -134,7 +134,8 @@ def test_large_photo_chunks_retry_without_replacing_original(isolated_identity_d
         # A lost final response may replay only the last range after parts were deleted.
         assert client.put(url+'&chunk_offset='+str(chunk),content=data[chunk:]).status_code==200
         assert client.put(url+'&chunk_offset='+str(chunk),content=b'z'*len(data[chunk:])).status_code==409
-        assert not store.exists(mid+'-part-0.upload') and not store.exists(mid+'-part-'+str(chunk)+'.upload')
+        # Parts remain for concurrent assembly retries, then expire in bounded cleanup.
+        assert store.exists(mid+'-part-0.upload') and store.exists(mid+'-part-'+str(chunk)+'.upload')
         with psycopg.connect(f['url']) as connection:
             key=connection.execute('SELECT object_key FROM shield.media_assets WHERE id=%s',(mid,)).fetchone()[0]
             assert store.read(key)==data

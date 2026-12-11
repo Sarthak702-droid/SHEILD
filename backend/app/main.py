@@ -325,6 +325,7 @@ def reserve(report_id:uuid.UUID,body:Media,request:Request,u=Depends(actor)):
             if ca['primary_report_id']!=report_id or t['kind']!=('inspection' if body.purpose=='inspection_evidence' else 'mitigation') or t['assignee_id']!=u['id']:fail(403,'Proof must match your assigned task and case.')
             require_task(u,t)
         def perform():
+            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_media_id)+'media-id',))
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(report_id)+'media',))
             old=one(c,'SELECT * FROM media_assets WHERE client_media_id=%s',(body.client_media_id,))
             if old:
@@ -375,7 +376,9 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
                 return envelope({'uploaded':False,'media_id':media_id,'next_offset':offset+len(data)},request)
             parts=[]
             for start in range(0,m['size_bytes'],UPLOAD_CHUNK_BYTES):
-                part=await run_in_threadpool(OBJECTS.read,str(media_id)+'-part-'+str(start)+'.upload')
+                selected_part=str(media_id)+'-part-'+str(start)+'.upload'
+                if not await run_in_threadpool(OBJECTS.exists,selected_part):fail(422,'Incomplete upload chunks. Retry the saved photo.')
+                part=await run_in_threadpool(OBJECTS.read,selected_part)
                 if len(part)!=min(UPLOAD_CHUNK_BYTES,m['size_bytes']-start):fail(422,'Incomplete upload chunks. Retry the saved photo.')
                 parts.append(part)
             data=bytearray(b''.join(parts))
@@ -392,15 +395,17 @@ async def upload(media_id:uuid.UUID,request:Request,u=Depends(actor)):
             if not current:fail(404,'Photo is no longer in your scope.')
             authorize_upload(c,current_actor,current)
             if current['state'] not in ['reserved','uploading']:fail(409,'Upload already finalized.')
-            if current['object_key']!=m['object_key']:fail(409,'Another upload was recorded. Retry the saved photo.')
+            incoming_sha=hashlib.sha256(data).hexdigest()
+            if current['object_key']!=m['object_key']:
+                if current['state']=='uploading' and current['sha256']==incoming_sha:
+                    return envelope({'uploaded':True,'media_id':media_id},request)
+                fail(409,'Another upload was recorded with different bytes. Replace the photo.')
             # Preserve bytes if the database commit result is ambiguous.
             linked=True
-            c.execute("UPDATE media_assets SET state='uploading',object_key=%s WHERE id=%s",(key,media_id))
-        if offset is not None:
-            for start in range(0,m['size_bytes'],UPLOAD_CHUNK_BYTES):
-                try:await run_in_threadpool(OBJECTS.delete,str(media_id)+'-part-'+str(start)+'.upload')
-                except OSError:pass  # Retain selected bytes if temporary-part cleanup fails.
-    except OSError:
+            c.execute("UPDATE media_assets SET state='uploading',object_key=%s,sha256=%s WHERE id=%s",(key,incoming_sha,media_id))
+        # Keep immutable parts until bounded terminal-state cleanup. Concurrent
+        # final-chunk retries may still be assembling the same saved photo.
+    except (OSError,ValueError):
         fail(503,'Private storage is unavailable. Your report is retained; retry the photo.')
     finally:
         if stored and not linked:
@@ -428,9 +433,10 @@ def complete(media_id:uuid.UUID,request:Request,u=Depends(actor)):
             if asset['state']=='uploading':
                 if not present or not key or asset['object_key']!=key:fail(409,'Upload bytes before requesting validation, then retry with current facts.')
                 c.execute("UPDATE media_assets SET state='quarantined' WHERE id=%s",(media_id,))
+                asset['state']='quarantined'
                 c.execute('INSERT INTO jobs(id,tenant_id,media_id,kind,dedupe_key) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',(ident(),u['tenant_id'],media_id,'media.validate','media:'+str(media_id)))
             elif asset['state'] not in ['quarantined','ready','rejected']:fail(409,'Upload bytes before requesting validation.')
-            return {'media_id':media_id,'state':'quarantined'}
+            return {'media_id':media_id,'state':asset['state']}
         out=command(c,u,request,{},perform)
     return envelope(out,request)
 @app.get('/api/v1/media/{media_id}/download')
