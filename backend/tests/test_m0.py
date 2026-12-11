@@ -532,3 +532,48 @@ def test_remote_raw_cleanup_is_tenant_scoped_and_retries(monkeypatch):
  worker.sweep(TENANT,deadline=time.monotonic()+10)
  assert not main.OBJECTS.exists(key)
  with admin() as db:assert db.execute('SELECT object_key FROM media_assets WHERE id=%s',(reservation['media_id'],)).fetchone()['object_key'] is None
+
+def refuse(c,path,data,status):
+ r=c.post('/api/v1'+path,json=data,headers={'Idempotency-Key':str(uuid.uuid4())})
+ assert r.status_code==status,r.text
+def review_body(decision,**extra):return {'decision':decision,'visual_relevance':'uncertain','note':'Synthetic reviewer note.',**extra}
+def test_e05_information_request_reply_loop_scope_and_replay():
+ rep,p,r=report();rv=login('reviewer');case='/cases/'+r['case_id']
+ refuse(rv,case+'/review',{'expected_version':1,**review_body('needs_information')},422)
+ refuse(rv,case+'/review',{'expected_version':1,**review_body('accept_for_inspection',question_for_reporter='Unused?')},422)
+ asked=post(rv,case+'/review',{'expected_version':1,**review_body('needs_information',question_for_reporter='  Which side of the road was the dust on?  ')})
+ assert asked['status']=='needs_information' and asked['case_version']==2
+ detail=rv.get('/api/v1'+case).json()['data']
+ assert detail['allowed_actions']==['review'] and detail['information_requests'][0]['question']=='Which side of the road was the dust on?'
+ refuse(rv,case+'/review',{'expected_version':2,**review_body('needs_information',question_for_reporter='Again?')},409)
+ refuse(rv,case+'/assign',{'expected_version':2,'assignee_id':USER['inspector']['id'],'instructions':'Not yet.','task_kind':'inspection'},409)
+ view=rep.get('/api/v1/reports/'+r['report_id']).json()['data']
+ q=view['information_request'];assert view['case_status']=='needs_information' and q['can_reply'] and q['case_version']==2 and 'asked_by' not in q
+ other=login('reporter2');body={'request_id':q['id'],'expected_version':2,'reply':'North side, near the culvert.'}
+ assert other.post('/api/v1/reports/'+r['report_id']+'/information-replies',json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==404
+ refuse(rep,'/reports/'+r['report_id']+'/information-replies',{**body,'reply':'   '},422)
+ refuse(rep,'/reports/'+r['report_id']+'/information-replies',{**body,'expected_version':1},409)
+ key=str(uuid.uuid4());done=post(rep,'/reports/'+r['report_id']+'/information-replies',body,key=key)
+ assert done['status']=='under_review' and done['case_version']==3 and done['request_status']=='answered'
+ assert post(rep,'/reports/'+r['report_id']+'/information-replies',body,key=key)==done
+ refuse(rep,'/reports/'+r['report_id']+'/information-replies',body,409)
+ view=rep.get('/api/v1/reports/'+r['report_id']).json()['data']
+ assert view['information_request']['status']=='answered' and not view['information_request']['can_reply']
+ assert [e['event_type'] for e in view['timeline']][-1]=='information_reply_received' and all('payload' not in e for e in view['timeline'])
+ v=post(rv,case+'/review',{'expected_version':3,**review_body('accept_for_inspection')})
+ post(rv,case+'/assign',{'expected_version':v['case_version'],'assignee_id':USER['inspector']['id'],'instructions':'Inspect the north side.','task_kind':'inspection'})
+
+def test_e05_unanswered_information_request_is_withdrawn_by_decision():
+ rep,p,r=report();rv=login('reviewer');case='/cases/'+r['case_id']
+ post(rv,case+'/review',{'expected_version':1,**review_body('needs_information',question_for_reporter='Was the road wet?')})
+ assert post(rv,case+'/review',{'expected_version':2,**review_body('unsupported')})['status']=='unsupported'
+ q=rep.get('/api/v1/reports/'+r['report_id']).json()['data']['information_request']
+ assert q['status']=='withdrawn' and not q['can_reply'] and q['reply'] is None
+ refuse(rep,'/reports/'+r['report_id']+'/information-replies',{'request_id':q['id'],'expected_version':3,'reply':'Late answer.'},409)
+
+def test_e05_information_request_needs_a_reachable_reporter():
+ rep,p,r=report();rv=login('reviewer')
+ with admin() as d:d.execute("UPDATE memberships SET active=false WHERE user_id=%s AND role='reporter'",(USER['reporter']['id'],))
+ try:refuse(rv,'/cases/'+r['case_id']+'/review',{'expected_version':1,**review_body('needs_information',question_for_reporter='Anyone there?')},422)
+ finally:
+  with admin() as d:d.execute("UPDATE memberships SET active=true WHERE user_id=%s AND role='reporter'",(USER['reporter']['id'],))

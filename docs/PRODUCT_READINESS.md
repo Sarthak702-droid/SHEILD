@@ -45,11 +45,11 @@ This is a focused source/security regression pass, not a production security cer
 
 - Run the complete flow twice on a named physical Android phone, including offline close/reopen and failure recovery.
 - Record each of the five team members running the setup and explaining their owned path; complete rehearsal.
-- Record real assistive-technology/outdoor usability and reviewed Odia before community pilot use.
+- Record real assistive-technology/outdoor usability and reviewed Odia before community pilot use. The field workspace and Help/Privacy now offer a draft Odia option (FEAT-19), labelled "Draft – review pending" in the interface; it has not been checked by a fluent speaker or on a physical phone and is not field-ready.
 - Confirm event eligibility rules and real response ownership.
 - Follow the separate pilot gates for managed identity/MFA, retention/recovery/grievance policy and deployment security.
 
-Maps, AI, related observations, rule priority and the public explanation page are default-off M1. Exports, reviewed Odia and access/settings administration are P1. Those features are deliberately outside the required M0 release in the controlling specification.
+Maps, AI, related observations, rule priority and the public explanation page are default-off M1. Exports, reviewed Odia and access/settings administration are P1; only an unreviewed draft Odia exists so far. Those features are deliberately outside the required M0 release in the controlling specification.
 
 
 ## Final recorded validation

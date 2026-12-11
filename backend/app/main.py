@@ -12,9 +12,9 @@ from psycopg.types.json import Jsonb
 from .db import transaction,one,rows,ROOT
 from . import supabase_auth
 from .object_store import configured_store
-from .models import Login,Report,Review,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media
+from .models import Login,Report,Review,InformationReply,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media
 from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL,require_capability,require_task,authorize_upload
-from .permissions import ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
+from .permissions import OPERATIONAL_ROLES,ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
 PRODUCTION=os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'
 app=FastAPI(title='SHIELD',version='0.1.0',docs_url=None if PRODUCTION else '/docs',redoc_url=None if PRODUCTION else '/redoc',openapi_url=None if PRODUCTION else '/openapi.json')
 from .access import router as access_router
@@ -136,7 +136,15 @@ def report_view(c,u,r):
     hidden={'payload_hash','tenant_id','reporter_id'}
     if not is_reviewer:
         hidden.update({'nearest_sensitive_id','nearest_sensitive_m'})
-    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled'}
+    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled','information_request':information_request_view(c,u,r,case,is_reviewer)}
+def information_request_view(c,u,r,case,is_reviewer):
+    # Only the original reporter and site reviewers see the question/reply. Staff identities stay hidden.
+    if not is_reviewer and r['reporter_id']!=u['id']:return None
+    x=one(c,'SELECT id,question,asked_at,status,reply,replied_at,closed_at FROM information_requests WHERE case_id=%s ORDER BY asked_at DESC,id DESC LIMIT 1',(case['id'],))
+    if not x:return None
+    x['can_reply']=bool(x['status']=='open' and case['status']=='needs_information' and r['reporter_id']==u['id'] and operational(u,r['site_id']))
+    x['case_version']=case['version']
+    return x
 @app.post('/api/v1/reports',status_code=201)
 def create(body:Report,request:Request,u=Depends(actor)):
     require_capability(u,body.site_id,'report.create')
@@ -217,6 +225,7 @@ def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
         x['report']=report_view(c,u,r);x['events']=rows(c,'SELECT event_type,payload,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(case_id,))
         x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id,visit_accuracy_m,visit_distance_m,ST_X(visit_location::geometry) AS visit_longitude,ST_Y(visit_location::geometry) AS visit_latitude FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
         x['assignees']=rows(c,"SELECT u.id,u.display_name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.site_id=%s AND m.active AND u.active AND m.role IN ('inspector','contractor')",(x['site_id'],))
+        x['information_requests']=rows(c,'SELECT id,question,asked_at,status,reply,replied_at,closed_at FROM information_requests WHERE case_id=%s ORDER BY asked_at,id',(case_id,))
         x['allowed_actions']=case_actions(u,x)
         x['configuration']=configuration(c,x['site_id'])
         x['geofence']=site_geofence_summary(c,x['site_id'])
@@ -234,10 +243,37 @@ def case_result(case):return {'case_id':case['id'],'case_version':case['version'
 @app.post('/api/v1/cases/{case_id}/review')
 def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
     def run(c,x):
-        if x['status'] not in ['received','under_review']:fail(409,'Case is not awaiting review.')
-        advance(c,x,'unsupported' if body.decision=='unsupported' else 'under_review',visual_relevance=body.visual_relevance,disposition=body.note if body.decision=='unsupported' else None)
-        event(c,u,x,'review_recorded',body.model_dump());return case_result(x)
+        if x['status'] not in ['received','under_review','needs_information']:fail(409,'Case is not awaiting review.')
+        if body.decision=='needs_information':
+            if x['status']=='needs_information':fail(409,'A question is already waiting for the reporter. Record a review decision or wait for the reply.')
+            reporter=one(c,'SELECT u.id FROM reports r JOIN users u ON u.id=r.reporter_id JOIN memberships m ON m.user_id=u.id AND m.site_id=r.site_id WHERE r.id=%s AND u.active AND m.active AND m.role=ANY(%s) LIMIT 1',(x['primary_report_id'],list(OPERATIONAL_ROLES)))
+            if not reporter:fail(422,'The original reporter no longer has active access, so nobody can answer. Record a review decision instead.')
+        else:
+            c.execute("UPDATE information_requests SET status='withdrawn',closed_at=now() WHERE case_id=%s AND status='open'",(x['id'],))
+        status={'unsupported':'unsupported','needs_information':'needs_information'}.get(body.decision,'under_review')
+        advance(c,x,status,visual_relevance=body.visual_relevance,disposition=body.note if body.decision=='unsupported' else None)
+        result=case_result(x)
+        if body.decision=='needs_information':
+            rid=ident();c.execute('INSERT INTO information_requests(id,tenant_id,site_id,case_id,question,asked_by) VALUES(%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],x['site_id'],x['id'],body.question_for_reporter,u['id']))
+            result['information_request_id']=rid
+        event(c,u,x,'review_recorded',body.model_dump());return result
     return case_command(case_id,body,request,u,run)
+@app.post('/api/v1/reports/{report_id}/information-replies')
+def information_reply(report_id:uuid.UUID,body:InformationReply,request:Request,u=Depends(actor)):
+    with transaction(u['tenant_id']) as c:
+        r=resource(c,'reports',report_id)
+        if r['reporter_id']!=u['id'] or not operational(u,r['site_id']):fail(404,'This record is not available in your scope.')
+        def perform():
+            x=one(c,'SELECT * FROM cases WHERE primary_report_id=%s FOR UPDATE',(report_id,))
+            q=one(c,'SELECT * FROM information_requests WHERE id=%s AND case_id=%s FOR UPDATE',(body.request_id,x['id']))
+            if not q:fail(404,'This question is not available.')
+            if q['status']!='open' or x['status']!='needs_information':fail(409,'This question was already answered or closed by the reviewer. Refresh your report.')
+            if x['version']!=body.expected_version:fail(409,'A newer case version exists. Refresh your report and send again.')
+            c.execute("UPDATE information_requests SET status='answered',reply=%s,replied_by=%s,replied_at=now(),closed_at=now() WHERE id=%s",(body.reply,u['id'],q['id']))
+            advance(c,x,'under_review');event(c,u,x,'information_reply_received',{'request_id':q['id']})
+            return {**case_result(x),'request_id':q['id'],'request_status':'answered'}
+        result=command(c,u,request,body.model_dump(mode='json'),perform)
+    return envelope(result,request)
 def new_task(c,u,x,body,kind):
     cfg=configuration(c,x['site_id'])
     if kind=='mitigation':validate_choice(c,x['site_id'],'action_types',body.action_type,cfg['version'])
@@ -511,6 +547,8 @@ def media_bytes(media_id:uuid.UUID,request:Request,u=Depends(actor)):
 DIST=ROOT/'frontend/dist'
 if DIST.exists():
     app.mount('/assets',StaticFiles(directory=DIST/'assets'),name='assets')
+    # Self-hosted faces (including the draft-Odia script font) are precached by the service worker.
+    if (DIST/'fonts').is_dir():app.mount('/fonts',StaticFiles(directory=DIST/'fonts'),name='fonts')
     @app.get('/{path:path}',include_in_schema=False)
     def frontend(path:str):
         if path.startswith('api/'):fail(404,'Endpoint not available.')

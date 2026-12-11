@@ -13,7 +13,7 @@ from .geofencing import evaluate_report_geofence,list_sensitive_places,nearest_s
 router=APIRouter(prefix='/api/v1')
 FLAGS=('priority_rules','related_observations','observation_map','visual_cue_ai')
 LIMITATION='Synthetic demonstration; reported observations are not AQI measurements, proof of a violation or a safe-air declaration.'
-STATES={'received','under_review','assigned','inspected','mitigation_pending','closure_review','closed','unsupported'}
+STATES={'received','under_review','needs_information','assigned','inspected','mitigation_pending','closure_review','closed','unsupported'}
 def feature_flags(c,site):return {name:bool(configuration(c,site)['configuration'].get('features',{}).get(name,False)) for name in FLAGS}
 def enabled(c,u,site,flag):
     require_capability(u,site,'case.review')

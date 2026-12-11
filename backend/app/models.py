@@ -42,9 +42,25 @@ class Version(Strict):
         if len(value)!=len(set(value)):raise ValueError('Evidence IDs must be distinct.')
         return value
 class Review(Version):
-    decision:Literal['accept_for_inspection','unsupported']
+    decision:Literal['accept_for_inspection','unsupported','needs_information']
     visual_relevance:Literal['relevant','uncertain','not_relevant']
     note:str=Field(min_length=1,max_length=2000)
+    question_for_reporter:str|None=Field(default=None,max_length=1000)
+    @model_validator(mode='after')
+    def question_matches_decision(self):
+        asking=self.decision=='needs_information'
+        if asking and not (self.question_for_reporter or '').strip():raise ValueError('Write the question the reporter will see.')
+        if not asking and self.question_for_reporter is not None:raise ValueError('A reporter question is only used when requesting information.')
+        if asking:self.question_for_reporter=self.question_for_reporter.strip()
+        return self
+class InformationReply(Version):
+    request_id:UUID
+    reply:str=Field(min_length=1,max_length=2000)
+    @field_validator('reply')
+    @classmethod
+    def nonblank_reply(cls,value):
+        if not value.strip():raise ValueError('Write a reply before sending.')
+        return value.strip()
 class Assign(Version):
     assignee_id:UUID
     due_at:datetime|None=None

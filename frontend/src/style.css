@@ -10,8 +10,8 @@
   text-rendering: optimizeLegibility;
 
   /* Type */
-  --font-body: 'Noto Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-display: 'Archivo', 'Noto Sans', system-ui, sans-serif;
+  --font-body: 'Noto Sans', 'Noto Sans Oriya', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Archivo', 'Noto Sans', 'Noto Sans Oriya', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Core palette (brand doc 02, contrast-checked) */
@@ -2345,3 +2345,90 @@ footer {
 .optional-review-context { min-width:0; overflow-wrap:anywhere; }
 .optional-review-context .sensitive-context { display:block; }
 .sensitive-context .button { display:block; max-width:100%; margin-top:12px; }
+
+.information-request {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--teal);
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.information-request h3 {
+  margin-top: 0;
+}
+.information-request textarea {
+  width: 100%;
+  min-height: 96px;
+}
+
+/* FEAT-19 language switch: English default, Odia offered only as a marked draft. */
+.language-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+}
+
+.language-switch select {
+  width: auto;
+  min-height: 48px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+
+.language-draft {
+  margin-bottom: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--attention);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  background: var(--attention-bg);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.language-draft p {
+  margin: 0 0 var(--space-2);
+}
+
+.language-draft .button {
+  margin-top: var(--space-2);
+}
+
+/* Odia conjuncts and vowel signs need a little more vertical room than Latin text. */
+html:lang(or) body {
+  line-height: 1.6;
+}
+
+.app-header > .language-switch {
+  margin-left: auto;
+}
+
+/* The Odia "Prepare for field" label is wider than the English one. */
+html:lang(or) .field-checklist summary {
+  padding-right: 260px;
+}
+
+@media (max-width: 760px) {
+  /* Top row: logo and language. Account, connection and sign-out wrap below. */
+  .app-header:has(> .language-switch) {
+    flex-wrap: wrap;
+  }
+
+  .language-switch > svg {
+    display: none;
+  }
+
+  .app-header:has(> .language-switch) .header-tools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+  }
+}
+
+@media (max-width: 539px) {
+  html:lang(or) .field-checklist summary {
+    padding-right: 12px;
+  }
+}

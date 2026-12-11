@@ -184,7 +184,8 @@ def archive_tables(manifest):
     extra={'site_export_grants','private_exports','case_links','priority_reviews'}
     has_extra=any(name.endswith('_remaining_product.sql') for name in manifest.get('schema_hashes',{}))
     has_geo=any(name.endswith('_geofencing.sql') for name in manifest.get('schema_hashes',{}))
-    return [table for table in TABLES if (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    has_info=any(name.endswith('_information_requests.sql') for name in manifest.get('schema_hashes',{}))
+    return [table for table in TABLES if (has_info or table!='information_requests') and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):

@@ -61,3 +61,21 @@ test('E05: an older queue request cannot overwrite a newer case-state filter',as
  await context.route('**/api/v1/cases?*',async route=>{const url=new URL(route.request().url());if(!url.searchParams.has('status')&&!held){held=true;const result=await route.fetch();await gate;await route.fulfill({response:result});complete();return}return route.continue()});
  try{await login(page,'reviewer');await expect.poll(()=>held).toBe(true);await page.getByRole('combobox',{name:'Case state',exact:true}).selectOption('closed');await expect(page.locator('.queue-row').first()).toBeVisible();const response=page.waitForResponse(r=>r.url().includes('/api/v1/cases?')&&!new URL(r.url()).searchParams.has('status'));release();await completed;await (await response).finished();await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));await expect.poll(async()=>{const states=await page.locator('.queue-row>div:nth-child(3) .tag').allTextContents();return states.length>0&&states.every(s=>s==='Closed')}).toBe(true)}finally{release()}
 });
+
+test('E05/E14: reviewer asks the reporter a question and the in-app reply returns the case to review',async({page,context,browser})=>{
+ await login(page);const s=(await (await context.request.get('/api/v1/session')).json()).data;const site_id=s.memberships.find((m:any)=>m.role==='reporter').site_id;
+ const landmark='SYNTHETIC information request '+Date.now();const report=await send(context,'/reports',{client_report_id:crypto.randomUUID(),site_id,observed_at:new Date().toISOString(),landmark_text:landmark});
+ const reviewer=await browser.newContext({baseURL:base});try{
+  const p=await reviewer.newPage();await login(p,'reviewer');await p.goto('/console/cases/'+report.case_id);
+  await p.getByLabel('Decision').selectOption('needs_information');await p.getByRole('textbox',{name:/Review note/}).fill('Location unclear; asking the reporter.');
+  await p.getByRole('button',{name:'Save human review'}).click();await expect(p.getByText('Write the question the reporter will see.')).toBeVisible();
+  await p.getByRole('textbox',{name:/Question for the reporter/}).fill('Which side of the road was the dust on?');await p.getByRole('button',{name:'Save human review'}).click();
+  await expect(p.getByRole('heading',{name:'Questions to the reporter'})).toBeVisible();await expect(p.getByText(/^Waiting for the reporter\. You can still/)).toBeVisible();
+  await expect(p.getByLabel('Decision').locator('option[value=needs_information]')).toHaveCount(0);
+  await page.goto('/app/reports');await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.getByRole('link').filter({hasText:landmark}).click();await page.getByRole('button',{name:'Refresh disposition'}).click();
+  await expect(page.getByRole('heading',{name:'Question from the reviewer'})).toBeVisible();await expect(page.getByText('Which side of the road was the dust on?')).toBeVisible();
+  await page.getByRole('textbox',{name:'Your reply'}).fill('North side, near the culvert.');await page.getByRole('button',{name:'Send reply'}).click();
+  await expect(page.getByText(/Your reply was received .*North side, near the culvert\..*back under review/)).toBeVisible();await expect(page.getByRole('button',{name:'Send reply'})).toHaveCount(0);
+  await p.reload();await expect(p.getByText('North side, near the culvert.')).toBeVisible();await expect(p.getByLabel('Decision').locator('option[value=accept_for_inspection]')).toHaveCount(1);
+ }finally{await reviewer.close()}
+});

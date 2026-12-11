@@ -220,6 +220,13 @@ For a fresh local environment (with no running local Compose API/worker on port 
 ./scripts/run-local.sh
 ```
 
+To show the optional review aids (priority order, related observations, observation map) in a local demo, publish them on the fictional *Demo corridor A* with the reviewed setup command below. It writes a normal versioned configuration revision with audit events, refuses non-loopback databases and keeps visual cues off. Use `--disable` to publish a revision that turns them off again. Hosted sites use **Console → Settings** with the site owner instead.
+
+```bash
+set -a; . .runtime/env; set +a
+.venv/bin/python scripts/enable_demo_features.py
+```
+
 > **⚠️ Post-Cutover / Supabase Mode (`infra/compose.supabase.yaml`):** Both `infra/compose.yaml` and `./scripts/run-local.sh` start the local `postgres` container and execute local setup. **Never** run either against a preserved pre-cutover local database after Supabase cutover (hosted writes have diverged; resuming source writes without reconciliation corrupts history — see [`docs/HOSTED_OPERATIONS.md`](docs/HOSTED_OPERATIONS.md)). After cutover, operate via `infra/compose.supabase.yaml` ([`docs/SUPABASE_SETUP.md`](docs/SUPABASE_SETUP.md)). For isolated local test runs on a stopped post-cutover host, start **only** PostgreSQL (`docker compose -f infra/compose.yaml up -d --wait postgres`, without `--profile app` so the source `migrate`/`api`/`worker` do not start) or point all three URLs (`ADMIN_DATABASE_URL`, `DATABASE_URL`, and `WORKER_DATABASE_URL`, with matching host, port, and role credentials) at a separate disposable local Postgres cluster, then run `scripts/check_access.py --suite all` (which creates and drops its own `shield_access_check_*` database and temporary media directory without writing to the preserved `shield` database).
 
 > **🔐 Local Demo Accounts:** Generated into `.runtime/demo-accounts.json` (excluded from source &amp; planning server). Use `reporter@shield.demo`, `reviewer@shield.demo`, `inspector@shield.demo`, and `contractor@shield.demo` with the generated password in that file. Additional accounts verify wrong-site, unconfigured, and admin-only boundaries. **Never publish `.runtime/` credentials.**

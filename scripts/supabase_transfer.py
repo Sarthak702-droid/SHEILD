@@ -15,7 +15,7 @@ import psycopg
 from psycopg import sql
 from backend.app.object_store import LocalObjects,SupabaseObjects
 
-TABLES=['tenants','sites','users','sensitive_places','memberships','membership_changes','invitations','invitation_events','site_config_owners','site_config_versions','site_config_publications','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log','site_export_grants','private_exports','case_links','priority_reviews']
+TABLES=['tenants','sites','users','sensitive_places','memberships','membership_changes','invitations','invitation_events','site_config_owners','site_config_versions','site_config_publications','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log','site_export_grants','private_exports','case_links','priority_reviews','information_requests']
 
 def owner_bootstrap(source,target,auth_id):
     """Allow only the explicitly selected owner's pristine onboarding records."""
@@ -52,8 +52,9 @@ def transfer(source_url,target_url,store,apply=False,media_root=None,preserve_ow
     with psycopg.connect(source_url) as source,psycopg.connect(target_url) as target:
         source.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         target.execute('SELECT pg_advisory_xact_lock(730195)')
-        has_sensitive=source.execute("SELECT to_regclass('public.sensitive_places') IS NOT NULL").fetchone()[0]
-        source_tables=TABLES if has_sensitive else [name for name in TABLES if name!='sensitive_places']
+        # Older sources predate these optional tables; their absence means no rows to copy.
+        absent={name for name in ('sensitive_places','information_requests') if not source.execute('SELECT to_regclass(%s) IS NOT NULL',('public.'+name,)).fetchone()[0]}
+        source_tables=[name for name in TABLES if name not in absent]
         counts={name:(source.execute(sql.SQL('SELECT count(*) FROM public.{}').format(sql.Identifier(name))).fetchone()[0] if name in source_tables else 0) for name in TABLES}
         bound_auth_users=source.execute('SELECT count(*) FROM public.users WHERE auth_user_id IS NOT NULL').fetchone()[0]
         baseline={name:0 for name in TABLES}
