@@ -69,6 +69,12 @@ A later live attempt completed the provider exchange but hit an application-sess
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
 
 
+## Worker trigger replay guard — #2
+
+Apply the reviewed `worker_trigger_replay_guard` migration before deploying its verifier. The existing timestamp/HMAC header stays compatible with `supabase/worker-schedule.sql`; no Vault rotation or cron change is required. A single atomic database watermark accepts only timestamps newer than the last accepted signature. The watermark commits before job execution, so exceptions and rollbacks cannot re-enable a signature. Replays and older out-of-order signatures return 401; the next minute's freshly signed timestamp can run normally. Overlap remains fenced by the existing advisory lock.
+
+The watermark is not a secret. Browser and worker roles have no table privileges; only the API role may read/update it. The existing `net` ACL migration is best-effort under managed ownership, as documented above; replay safety does not depend on hiding queued signatures. Verify runtime roles cannot read Vault and never print queued Authorization headers. After disaster recovery resets scheduler state, rotate the worker trigger secret before re-enabling cron so pre-recovery signatures cannot cross the recovery boundary. Deployment and hosted replay acceptance remain pending until the production source revision is reconciled.
+
 ## Local and hosted configuration boundary — issue #43
 
 `supabase/config.jsonc` is a **local development configuration**, not a hosted settings export. Do not run `supabase config push` against the linked SHIELD project using this file. Hosted releases apply reviewed database migrations and application code; they exclude this file's Auth, SMTP, provider, redirect and network settings. Edit hosted settings individually in Dashboard so local defaults cannot erase working Google/SMTP configuration.
