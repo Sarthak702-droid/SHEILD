@@ -22,25 +22,24 @@ def test_incremental_sync_scopes_cursor_and_includes_changed_receipts():
     assert reporter.get('/api/v1/sync/changes',params={'since':encode(expired)}).status_code==409
 
 
-def test_sync_sequence_blocks_later_commit_until_earlier_transaction_finishes():
-    # A raw allocation id can commit out of order. The tenant counter row stays
-    # locked to transaction end, so the later sequence cannot escape first.
-    with admin() as c:
-        before=c.execute('SELECT COALESCE(max(commit_sequence),0) AS n FROM change_log WHERE tenant_id=%s',(TENANT,)).fetchone()['n']
-    entered=threading.Event();finished=threading.Event();errors=[]
-    def later():
+def test_delayed_transaction_is_seen_after_later_allocated_id_commits_first():
+    # A allocates the smaller id but stays uncommitted. B commits first and gets
+    # the first commit watermark. A must then be visible strictly after it.
+    completed=threading.Event();errors=[];later=[]
+    def fast_commit():
         try:
             with admin() as c:
-                entered.set()
-                c.execute("INSERT INTO change_log(tenant_id,entity_id,kind) VALUES(%s,%s,'synthetic_commit_order')",(TENANT,uuid.uuid4()))
-            finished.set()
+                later.append(c.execute("INSERT INTO change_log(tenant_id,entity_id,kind) VALUES(%s,%s,'synthetic_commit_order') RETURNING id",(TENANT,uuid.uuid4())).fetchone()['id'])
+            completed.set()
         except BaseException as e:errors.append(e)
-    with admin() as c:
-        first=c.execute("INSERT INTO change_log(tenant_id,entity_id,kind) VALUES(%s,%s,'synthetic_commit_order') RETURNING commit_sequence",(TENANT,uuid.uuid4())).fetchone()['commit_sequence']
-        t=threading.Thread(target=later);t.start();assert entered.wait(3)
-        assert not finished.wait(.2)
+    with admin() as slow:
+        first=slow.execute("INSERT INTO change_log(tenant_id,entity_id,kind) VALUES(%s,%s,'synthetic_commit_order') RETURNING id",(TENANT,uuid.uuid4())).fetchone()['id']
+        t=threading.Thread(target=fast_commit);t.start();t.join(5)
+        assert completed.is_set() and not t.is_alive() and not errors
+        assert first<later[0]
         with admin() as reader:
-            assert reader.execute('SELECT COALESCE(max(commit_sequence),0) AS n FROM change_log WHERE tenant_id=%s',(TENANT,)).fetchone()['n']==before
-    t.join(5);assert not t.is_alive() and not errors and finished.is_set()
-    with admin() as c:
-        assert c.execute('SELECT max(commit_sequence) AS n FROM change_log WHERE tenant_id=%s',(TENANT,)).fetchone()['n']==first+1
+            watermark=reader.execute('SELECT sequence FROM sync_heads WHERE tenant_id=%s',(TENANT,)).fetchone()['sequence']
+            assert reader.execute('SELECT id FROM change_log WHERE id=%s',(first,)).fetchone() is None
+    with admin() as reader:
+        changes=reader.execute('SELECT id FROM change_log WHERE tenant_id=%s AND commit_sequence>%s ORDER BY commit_sequence',(TENANT,watermark)).fetchall()
+        assert first in [row['id'] for row in changes] and later[0] not in [row['id'] for row in changes]
