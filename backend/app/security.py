@@ -33,7 +33,7 @@ def actor(request:Request):
             if not u:fail(403,'Access not configured. Ask your SHIELD coordinator to assign your account to a site.')
             u['csrf']=supabase_auth.csrf_for(identity['session_id'],KEY)
             # MFA enroll/challenge/verify in frontend/src/account-security.tsx calls Supabase Auth directly rather than /api/v1/*, so requiring aal2 here does not block an aal1 session from verifying.
-            if identity.get('mfa_enrolled') and identity.get('aal')!='aal2' and ((request.method not in ('GET','HEAD','OPTIONS') and request.url.path!='/api/v1/session/logout') or request.url.path.startswith('/api/v1/exports')):fail(403,'Verify your authenticator in Account security before sending or exporting. Saved work is retained.')
+            if identity.get('mfa_enrolled') and identity.get('aal')!='aal2' and request.url.path not in ('/api/v1/session','/api/v1/session/status','/api/v1/session/logout'):fail(403,'Verify your authenticator in Account security before viewing or sending private records. Saved work is retained.')
             request.state.supabase_token=token
             request.state.supabase_expires=identity['expires']
         else:
