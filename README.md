@@ -209,6 +209,8 @@ python3 scripts/serve_planning.py
 ```
 
 - **Host UID Alignment:** Create `.runtime/media` before `up` so rootful Docker does not create the bind mount as `root`. `migrate`, `api`, and `worker` run as UID `1000` by default; on Linux hosts where `id -u` is not `1000`, pass a local Compose override setting `user: "<uid>:<gid>"` on `migrate`, `api`, and `worker` (matching your host user) so `.runtime`, `.runtime/media`, and the `0600` `.runtime/demo-accounts.json` remain owned by and readable/writable for both your host user and the containers.
+- **Local setup guards:** `scripts/setup.py` only targets loopback databases (Compose names its private `postgres` host with `--allow-host postgres`), refuses `AUTH_MODE=supabase` and production, and seeds the synthetic `*@shield.demo` accounts only with `--seed-demo` (Compose, `run-local.sh` and `check_access.py` pass it). `init_env.py` generates a separate `WORKER_DB_PASSWORD`; rerun it on an older `.runtime/env` to add one, then rerun setup (`run-local.sh` or the Compose `migrate` service) to apply it. Role passwords are sent as SCRAM-SHA-256 verifiers, never cleartext.
+- **Behind a reverse proxy:** the local login rate limit keys on the TCP peer and ignores `X-Forwarded-For` unless `SHIELD_TRUSTED_PROXIES` lists the proxy addresses/CIDRs (for example `SHIELD_TRUSTED_PROXIES=172.18.0.0/16`). Without it, clients behind one proxy share a per-identifier limit.
 - **App URL:** `http://127.0.0.1:4180` · **Planning Board:** `http://127.0.0.1:4173/planning/` · **OpenAPI:** `http://127.0.0.1:4180/openapi.json`
 - **Stop without data loss:** `docker compose -f infra/compose.yaml --profile app stop`
 

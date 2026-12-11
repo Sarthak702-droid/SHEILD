@@ -6,7 +6,7 @@ The release package is built from an explicit tracked source allowlist outside t
 
 Tenant identity rollout has two phases:
 
-Production uses individual Supabase `apply_migration` calls with the reviewed SQL of one named file at a time. Do not use `supabase db push` or another apply-all runner for phase 1: that would also install enforcement too early. `scripts/setup.py` applies every local migration and seeds synthetic accounts; it is for disposable local validation, never hosted rollout. The Vercel build does not apply migrations.
+Production uses individual Supabase `apply_migration` calls with the reviewed SQL of one named file at a time. Do not use `supabase db push` or another apply-all runner for phase 1: that would also install enforcement too early. `scripts/setup.py` applies every local migration and, only with `--seed-demo`, seeds synthetic accounts; it refuses non-loopback hosts and `AUTH_MODE=supabase`, and is for disposable local validation, never hosted rollout. The Vercel build does not apply migrations.
 
 Phase 1 applies only these files, in order (replay protection and export-expiry cleanup must already be installed):
 
