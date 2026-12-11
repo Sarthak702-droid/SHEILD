@@ -24,11 +24,15 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    command: [python, scripts/setup.py]
+    # Local synthetic demo stack: the private Compose host is named explicitly; setup.py refuses any other non-loopback host.
+    command: [python, scripts/setup.py, --seed-demo, --allow-host, postgres]
     user: "1000:1000"
     environment:
       ADMIN_DATABASE_URL: postgresql://shield_owner:${SHIELD_DB_PASSWORD}@postgres:5432/shield
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+      # scripts/init_env.py generates a distinct worker password; files that predate it fall back to the legacy
+      # shared value (and setup.py warns) until init_env.py is rerun.
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-${APP_DB_PASSWORD}}
     volumes:
       - ../.runtime:/app/.runtime
     depends_on:
@@ -76,7 +80,7 @@ services:
       start_period: 60s
       retries: 3
     environment:
-      DATABASE_URL: postgresql://shield_worker:${APP_DB_PASSWORD}@postgres:5432/shield
+      DATABASE_URL: postgresql://shield_worker:${WORKER_DB_PASSWORD:-${APP_DB_PASSWORD}}@postgres:5432/shield
       SHIELD_LOCAL_DEMO: "1"
     volumes:
       - ../.runtime/media:/var/lib/shield/media

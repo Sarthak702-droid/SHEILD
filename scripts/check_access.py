@@ -49,7 +49,7 @@ def check_suite(suite, port, grep=None):
             # different passwords for their independently created databases.
             with (ROOT / '.runtime/access-check-seed.lock').open('a') as seed_lock:
                 fcntl.flock(seed_lock, fcntl.LOCK_EX)
-                subprocess.run([sys.executable, 'scripts/setup.py'], cwd=ROOT, env=environment, check=True)
+                subprocess.run([sys.executable, 'scripts/setup.py', '--seed-demo'], cwd=ROOT, env=environment, check=True)
             if suite == 'backend':
                 subprocess.run([sys.executable, '-m', 'pytest', 'backend/tests', '-q', '--tb=short',
                                 '--junitxml=.runtime/rbac-backend-results.xml'], cwd=ROOT, env=environment, check=True)

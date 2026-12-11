@@ -29,12 +29,12 @@ def main():
         raise SystemExit('Refusing a non-loopback database. Use /console/settings with the site owner for hosted sites.')
     with psycopg.connect(dsn) as c:
         site=c.execute('SELECT tenant_id,name FROM sites WHERE id=%s',(SITE,)).fetchone()
-        if not site:raise SystemExit('Demo corridor A is not seeded. Run scripts/setup.py first.')
+        if not site:raise SystemExit('Demo corridor A is not seeded. Run scripts/setup.py --seed-demo first.')
         tenant=site[0]
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(tenant),))
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('config:'+str(SITE),))
         if not c.execute('SELECT 1 FROM users WHERE id=%s AND tenant_id=%s AND active',(ACTOR,tenant)).fetchone():
-            raise SystemExit('Seeded demo administrator is missing. Run scripts/setup.py first.')
+            raise SystemExit('Seeded demo administrator is missing. Run scripts/setup.py --seed-demo first.')
         current=c.execute('SELECT max(version) FROM site_config_publications WHERE site_id=%s',(SITE,)).fetchone()[0] or 1
         if current==1:config=deepcopy(DEFAULT)
         else:config=c.execute('SELECT configuration FROM site_config_versions WHERE site_id=%s AND version=%s',(SITE,current)).fetchone()[0]
