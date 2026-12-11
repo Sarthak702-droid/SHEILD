@@ -186,7 +186,8 @@ def archive_tables(manifest):
     has_geo=any(name.endswith('_geofencing.sql') for name in manifest.get('schema_hashes',{}))
     has_governance=any(name.endswith('_configuration_governance.sql') for name in manifest.get('schema_hashes',{}))
     has_sync=any(name.endswith('_committed_report_sync.sql') for name in manifest.get('schema_hashes',{}))
-    return [table for table in TABLES if (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    has_corrections=any(name.endswith('_audited_location_corrections.sql') for name in manifest.get('schema_hashes',{}))
+    return [table for table in TABLES if (has_corrections or table!='location_corrections') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):
@@ -316,6 +317,7 @@ def verify_local(admin_dsn, archive, key, work, trusted_keyring=None, allow_unsi
             if any(name.endswith('_worker_trigger_replay_guard.sql') for name in manifest['schema_hashes']):expected_rls+=1
             if 'site_config_decisions' in archive_tables(manifest):expected_rls+=2
             if any(name.endswith('_committed_report_sync.sql') for name in manifest['schema_hashes']):expected_rls+=1
+            if 'location_corrections' in archive_tables(manifest):expected_rls+=1
             if checks != (expected_rls,True):raise ValueError('Restored RLS controls differ.')
         return {'status':'passed','counts':manifest['counts'],'objects_verified':len([x for x in manifest['files'] if x.startswith('objects/')]),'managed_auth_restored':False,'rls_tables':expected_rls}
     finally:

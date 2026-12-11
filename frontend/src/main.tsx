@@ -1,3 +1,4 @@
+import {LocationCorrections} from './location-correction';
 import React, {Component, Suspense, lazy, type ErrorInfo, type ReactNode, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
@@ -1686,6 +1687,7 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
           <Notice>{d.server.disposition}. A reviewed closure is not a statement that air is safe.</Notice>
         )}
         <p>{d.description || 'No additional note.'}</p>
+        {d.server?.location_corrections?.length>0&&<Notice>A reviewer recorded a separate location correction: {d.server.location_corrections[0].reason}. Your original reported position and accuracy are retained.</Notice>}
         {d.server?.timeline?.length > 0 && (
           <section className="receipt-timeline" aria-label="Report history">
             <h3>Report history</h3>
@@ -2858,6 +2860,8 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               concentration measurement.
             </p>
           </section>
+
+          <LocationCorrections key={id} caseId={id} version={c.version} onChanged={load}/>
 
           <section className="panel timeline">
             <div className="panel-title">

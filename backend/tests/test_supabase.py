@@ -63,6 +63,7 @@ def isolated_identity_db(monkeypatch,configured):
 
             connection.execute(next((ROOT/'supabase/migrations').glob('*_committed_report_sync.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text().replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_audited_location_corrections.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -264,7 +265,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
     f=isolated_identity_db
     with psycopg.connect(f['url']) as connection:
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==34 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==35 and all(row[1] and row[2] for row in checks)
 
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         assert connection.execute('SELECT count(*) FROM shield.sites').fetchone()[0]==0

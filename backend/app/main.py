@@ -26,6 +26,8 @@ app.include_router(invitation_router)
 app.include_router(configuration_router)
 from .sync import router as sync_router
 app.include_router(sync_router)
+from .corrections import router as correction_router,history as location_history
+app.include_router(correction_router)
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
 OBJECTS=configured_store(MEDIA)
 ph=PasswordHasher();dummy=ph.hash(secrets.token_hex(16))
@@ -189,7 +191,7 @@ def report_view(c,u,r):
     hidden={'payload_hash','tenant_id','reporter_id'}
     if not is_reviewer:
         hidden.update({'nearest_sensitive_id','nearest_sensitive_m'})
-    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled'}
+    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled','location_corrections':location_history(c,r['id'],10)}
 @app.post('/api/v1/reports',status_code=201)
 def create(body:Report,request:Request,u=Depends(actor)):
     require_capability(u,body.site_id,'report.create')
