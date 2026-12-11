@@ -4,6 +4,7 @@ Load the private local development environment first. Requires the documented Py
 Node, PostgreSQL/PostGIS and Playwright dependencies. Never targets hosted databases.
 """
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import socket
@@ -43,7 +44,12 @@ def check_suite(suite, port):
         with psycopg.connect(source_admin, autocommit=True) as connection:
             connection.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
         try:
-            subprocess.run([sys.executable, 'scripts/setup.py'], cwd=ROOT, env=environment, check=True)
+            # Parallel local suites share only the synthetic credential file.
+            # Serialize seed initialization so fresh runners cannot publish
+            # different passwords for their independently created databases.
+            with (ROOT / '.runtime/access-check-seed.lock').open('a') as seed_lock:
+                fcntl.flock(seed_lock, fcntl.LOCK_EX)
+                subprocess.run([sys.executable, 'scripts/setup.py'], cwd=ROOT, env=environment, check=True)
             if suite == 'backend':
                 subprocess.run([sys.executable, '-m', 'pytest', 'backend/tests', '-q', '--tb=short',
                                 '--junitxml=.runtime/rbac-backend-results.xml'], cwd=ROOT, env=environment, check=True)
