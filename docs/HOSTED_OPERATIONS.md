@@ -68,6 +68,14 @@ A later live attempt completed the provider exchange but hit an application-sess
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
 
+## Local deployment checks — #6
+
+Before building/deploying, run `python scripts/check_deployment.py --supabase-origin https://<project-ref>.supabase.co`. This checks exact SPA-root rewrites, equal deployment/backend dependency pins (ignoring comments/blank lines), and exact agreement between the static CSP connect source and the runtime origin. The Vercel build runs the same check using its server-side `SUPABASE_URL`; a preview pointing to another project fails closed instead of shipping broken sign-in.
+
+For a different project, run the same command with `--write`, review/commit the generated `vercel.json`, then rerun the check without `--write`. Generation is an explicit source change before deployment; changing headers during the remote build is not relied on. No wildcard Supabase domain is allowed by this check. All CI verification for this work runs locally; no GitHub Actions workflow is added.
+
+The remaining #6 owner gates are still open: confirmed Google credential rotation, replacement of the previously disclosed SMTP credential, a verified sender domain, and a recorded decision on leaked-password protection. This code change does not claim those provider operations occurred or deactivate any existing credential.
+
 ## Backup hardening and activation boundary — #48
 
 Recovery keys must exist before capture. Create one deliberately with `python -m scripts.supabase_backup init-key --key-file /private/recovery.key`; a missing or mistyped key path during capture fails without creating a replacement. Retain a protected key copy separate from the archive destination.
