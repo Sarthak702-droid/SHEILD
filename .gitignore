@@ -10,3 +10,6 @@ frontend/dist/
 !.env.example
 supabase/.env
 docs/demo/page@*.webm
+
+# Local agent worktrees (nested checkouts; never track)
+.claude/worktrees/

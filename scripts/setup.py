@@ -20,6 +20,9 @@ def refuse_unsafe_target(dsn,environ,allowed_hosts=()):
     if environ.get('SHIELD_DEPLOYMENT_ENV')=='production':raise ValueError('setup.py never runs against production.')
     endpoint=urlsplit(dsn)
     if endpoint.scheme not in ('postgres','postgresql'):raise ValueError('ADMIN_DATABASE_URL must be a postgresql:// URL.')
+    # libpq accepts comma-separated host lists; urlsplit().hostname only checks the first one.
+    # Commas inside the userinfo (password) are legitimate, so inspect only the host[:port] part.
+    if ',' in endpoint.netloc.rpartition('@')[2]:raise ValueError('Multiple database hosts are not accepted in ADMIN_DATABASE_URL.')
     # Query/libpq overrides could redirect an otherwise loopback-looking URL.
     if {'host','hostaddr','service'}&{key.lower() for key in parse_qs(endpoint.query)}:raise ValueError('Host overrides in ADMIN_DATABASE_URL are not accepted.')
     # libpq also honours inherited routing settings that override the URL host.

@@ -428,7 +428,8 @@ def test_transfer_preserves_explicit_owner_and_rejects_changed_bootstrap(isolate
     f=isolated_identity_db
     source_url=os.environ['ADMIN_DATABASE_URL']
     with psycopg.connect(source_url) as source:
-        tenant=source.execute('SELECT id,name FROM tenants ORDER BY id LIMIT 1').fetchone()
+        # Pick a tenant that owns a site: public signup creates site-less personal tenants.
+        tenant=source.execute('SELECT t.id,t.name FROM tenants t WHERE EXISTS(SELECT 1 FROM sites s WHERE s.tenant_id=t.id) ORDER BY t.id LIMIT 1').fetchone()
         site=source.execute('SELECT id,tenant_id,name,active FROM sites WHERE tenant_id=%s ORDER BY id LIMIT 1',(tenant[0],)).fetchone()
     with psycopg.connect(f['url']) as c:
         c.execute('TRUNCATE shield.tenants CASCADE')

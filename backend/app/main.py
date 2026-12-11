@@ -128,7 +128,7 @@ def login(body:Login,request:Request,response:Response):
     response.set_cookie('shield_session',token,httponly=True,secure=not LOCAL,samesite='strict',max_age=43200,path='/')
     return envelope({'id':u['id'],'display_name':u['display_name'],'csrf_token':csrf},request)
 def signup_limit(request):
-    host=request.client.host if request.client else 'unknown'
+    host=client_address(request)
     key=hashlib.sha256(('signup:'+host).encode()).hexdigest()
     with transaction() as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))

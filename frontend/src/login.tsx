@@ -238,7 +238,15 @@ export function Login({
           const {error: signInError} = await client.auth.signInWithPassword({email: email.trim().toLowerCase(), password});
           if (signInError) throw new Error(signInError.status === 429 ? 'Too many attempts. Try again later.' : 'Could not sign in. Check your email, password and email confirmation.');
           setPassword('');
-          await onLogin(await publicSession());
+          let sessionUser;
+          try{sessionUser=await getSession()}catch(error){
+            // Mirror the code path: a pending team invitation must win over public signup.
+            if(error instanceof ApiError&&error.status===403){let pending=false;try{await api('/invitations/preview');pending=true}catch{}if(pending){if(mounted.current)location.assign('/auth/callback?type=invite');return;}}
+            if(error instanceof ApiError&&error.status===403) sessionUser=await publicSession();
+            else throw error;
+          }
+          if (!mounted.current) {await clearProviderSession().catch(() => {}); return;}
+          await onLogin(sessionUser);
         } catch (e) {setError((e as Error).message); await clearProviderSession().catch(() => {});}
         finally {setBusy(null);}
       } else if (verifying) await verifyCode();
