@@ -45,14 +45,23 @@ if (location.pathname === '/' || location.pathname === '/about') {
 }
 import {evaluateClientGeofence, type GeofenceConfig} from './geofence';
 import {
+  bumpActorStorageEpoch,
   cacheUser,
   cachedUser,
+  clearActorStorage,
   db,
+  freezeActorWrites,
+  releaseActorWrites,
+  renewActorWrites,
+  readWorkGeneration,
+  draftHasContent,
+  taskWorkHasContent,
   makeDraft,
   offlineShellReady,
   pauseForSignIn,
   prepare,
   putMeta,
+  readActorEpoch,
   queueReport,
   queueResult,
   readMeta,
@@ -67,6 +76,7 @@ import {
   toFiles,
   usableLocation,
   validatePhotos,
+  waitForPrepare,
   type Draft,
   type LocalFile,
 } from './offline';
@@ -272,10 +282,13 @@ function App() {
     let active = true;
     const refresh = async () => {
       if (!navigator.onLine || await readMeta('sync-pause:' + user.id).catch(() => true)) return;
+      // Captured before the request: a sign-out in any tab meanwhile must win over this response.
+      const epoch = await readActorEpoch();
       try {
         const fresh = await getSession();
         if (!active || fresh.id !== user.id) return;
-        await cacheUser(fresh);
+        // false: another tab signed out or switched actor after this refresh began.
+        if (!(await cacheUser(fresh, epoch))) return;
         if (active && JSON.stringify(fresh.memberships) !== JSON.stringify(user.memberships)) setUser(fresh);
       } catch (error) {
         if (active && error instanceof ApiError && error.status === 401) {
@@ -284,7 +297,7 @@ function App() {
         }
         if (active && error instanceof ApiError && error.status === 403) {
           const denied = {...user, memberships: []};
-          await cacheUser(denied);
+          if (!(await cacheUser(denied, epoch))) return;
           if (active) {setUser(denied); setSyncNotice(error.message)}
         }
       }
@@ -341,8 +354,8 @@ function App() {
           });
         } else {
           authGen.current += 1;
-          setUser(u);
           await cacheUser(u);
+          setUser(u);
         }
       } catch (error) {
         const cached = await cachedUser();
@@ -416,7 +429,6 @@ function App() {
       removeEventListener('online', reconnect);
     };
   }, [user]);
-
   useEffect(() => {
     if (loading) return;
     if (user && (path === '/' || path === '/about' || path === '/app' || path === '/dashboard')) {
@@ -428,6 +440,8 @@ function App() {
   }, [path, user, loading, publicLanding]);
 
   const signIn = async (u: User) => {
+    // Queued evidence must be sent by its author. Unsent drafts and task work of another actor
+    // are kept by cacheUser() and stay invisible to this one.
     if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
       await post('/session/logout', {});
       throw new Error('This device has unsent evidence. Sign in as its original author before switching accounts.');
@@ -458,8 +472,35 @@ function App() {
       return;
     }
     if (!mayLeavePage()) return;
+    // Freeze local work writes first: anything saved after this count could otherwise be
+    // deleted without appearing in the confirmation below.
     signingOut.current = true;
+    let freezeToken = '';
+    let workGen = 0;
     try {
+      freezeToken = await freezeActorWrites();
+      workGen = await readWorkGeneration();
+      if (user) {
+        const unsentWork = async () => {
+          const drafts = await db.drafts.where('owner').equals(user.id).filter(draftHasContent).count();
+          const taskWork = await db.meta
+            .filter((entry) => entry.key.startsWith('taskwork:' + user.id + ':') && taskWorkHasContent(entry.value))
+            .count();
+          return drafts + taskWork;
+        };
+        const before = await unsentWork();
+        if (
+          before > 0 &&
+          !window.confirm(
+            'You have saved offline draft work on this device that has not been queued or sent. Signing out will discard those local drafts and photos. Sign out anyway?',
+          )
+        ) {
+          return;
+        }
+      }
+      // The freeze lapses after a bounded interval; a confirmation left open longer than that
+      // lets other tabs save. Re-arm the hold; it refuses if any work was committed meanwhile.
+      await renewActorWrites(freezeToken, workGen);
       try {
         await post('/session/logout', {});
       } catch (e) {
@@ -475,7 +516,16 @@ function App() {
       }
       authGen.current += 1;
       activeUserRef.current = null;
-      await db.meta.delete('actor');
+      await bumpActorStorageEpoch();
+      // Logout can outlast the hold: the clear rechecks the confirmed generation atomically with
+      // its deletes. If work was saved meanwhile, keep it and only drop the cached actor.
+      if (!(await clearActorStorage(undefined, false, user?.id, workGen))) {
+        await db.meta.delete('actor');
+        setNotice({
+          text: 'Signed out. Draft work saved during sign-out was kept on this device.',
+          error: false,
+        });
+      }
       commitLeavingPage();
       setUser(null);
       setSyncNotice('');
@@ -484,6 +534,7 @@ function App() {
     } catch (e) {
       setNotice({text: (e as Error).message, error: true});
     } finally {
+      if (freezeToken) await releaseActorWrites(freezeToken).catch(() => {});
       signingOut.current = false;
     }
   };
@@ -496,7 +547,10 @@ function App() {
       setSyncNotice('');
       reload();
     } catch (e) {
-      setNotice({text: (e as Error).message, error: true});
+      // A paused outbox (401/403) is a sign-in state, not a fault: show the same
+      // status notice the automatic pass uses, with its sign-in link.
+      if (e instanceof ApiError && [401, 403].includes(e.status)) setSyncNotice(e.message);
+      else setNotice({text: (e as Error).message, error: true});
     }
   };
 
@@ -598,7 +652,7 @@ function App() {
         }}
       />
     );
-  } else if (!isField && !isReviewer && !isAdmin) {
+  } else if (!isField && !isReviewer && !isAdmin && !canSettings) {
     content = (
       <div className="reading">
         <Heading
@@ -659,7 +713,18 @@ function App() {
 
   return (
     <div className={consoleView ? 'layout console' : fieldShell ? 'layout field-shell' : 'layout'}>
-      <a className="skip-link" href="#main">
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(e) => {
+          // Fragment navigation alone does not reliably move focus to a tabindex=-1 target.
+          const target = document.getElementById('main');
+          if (!target) return;
+          e.preventDefault();
+          target.focus();
+          target.scrollIntoView({block: 'start'});
+        }}
+      >
         Skip to main content
       </a>
       <div className="demo-strip">
@@ -1005,6 +1070,9 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
     let cancelled = false;
     (async () => {
       try {
+        // Capture must open offline: wait briefly for a running prepare, then use local data.
+        await waitForPrepare(3000);
+        if (cancelled) return;
         const id = await readMeta('working:' + user.id);
         const d = id ? await db.drafts.get(id) : null;
         if (cancelled) return;
@@ -2387,17 +2455,19 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const [refreshed, setRefreshed] = useState('');
   const sequence = useRef(0);
   const priorityTime=useRef('');
+  const prioritySnapshot=useRef('');
   const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
 
-  const load = async (cursor?: string) => {
+  const load = async (cursor?: string, initialError = '') => {
     const request = ++sequence.current;
     if (!cursor) {
       priorityTime.current = '';
+      prioritySnapshot.current = '';
       setItems([]);
       setNext(null);
     }
     setBusy(true);
-    setError('');
+    setError(initialError);
     try {
       const p = new URLSearchParams({
         site_id: site,
@@ -2406,10 +2476,12 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(to ? {received_to: to} : {}),
         ...(cursor ? {cursor} : {}),
         ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
+        ...(cursor&&priorityEnabled&&prioritySnapshot.current?{snapshot:prioritySnapshot.current}:{}),
       });
       const r = await api(priorityEnabled ? '/sites/'+site+'/priority-queue?'+p.toString().replace('site_id='+site+'&','').replace('site_id='+site,'') : '/cases?' + p);
       if (request !== sequence.current) return;
       if (r.as_of) priorityTime.current = r.as_of;
+      if (r.snapshot) prioritySnapshot.current = r.snapshot;
       const activeSite = reviewerMemberships.find((m) => m.site_id === site);
       if (activeSite && onSiteChange) onSiteChange(activeSite.site_name);
       setItems((previous) =>
@@ -2417,8 +2489,16 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
       );
       setNext(r.next_cursor);
       setRefreshed(new Date().toISOString());
-    } catch (e) {
-      if (request === sequence.current) setError((e as Error).message);
+     } catch (e) {
+      if (request !== sequence.current) return;
+      if (cursor && e instanceof ApiError && e.status === 409) {
+        priorityTime.current = '';
+        prioritySnapshot.current = '';
+        setNext(null);
+        void load(undefined, 'Queue order changed while paging. Reloaded from page 1.');
+        return;
+      }
+      setError((e as Error).message);
     } finally {
       if (request === sequence.current) setBusy(false);
     }

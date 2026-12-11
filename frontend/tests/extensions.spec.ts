@@ -41,6 +41,7 @@ test('E07/E10/E17 optional tools publish, map links, unknown priority and unavai
   // Restore tools through an approved new revision, retaining audit/history.
   await publishOptionalTools(admin,false,'Restore default-off tools','Restore approved defaults');toolsPublished=false;
   await review.reload();
+  await expect(review.getByRole('complementary',{name:'Review workspace'}).getByRole('link',{name:'Review queue',exact:true})).toBeVisible();
   await expect(review.getByRole('link',{name:'Map',exact:true})).toHaveCount(0);
   await review.goto('/console/review');
   await expect(review.getByText('Needs review first, then received time / ID',{exact:true})).toBeVisible();

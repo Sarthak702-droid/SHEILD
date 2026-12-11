@@ -303,7 +303,7 @@ def test_geofencing_live_id_sync_queue_invalidation_and_zero_coords(owner, monke
         q1 = reviewer.get(f'/api/v1/sites/{SITE}/priority-queue').json()
         q1_same = reviewer.get(
             f'/api/v1/sites/{SITE}/priority-queue',
-            params={'cursor': created['case_id'], 'as_of': q1['as_of']},
+            params={'cursor': created['case_id'], 'as_of': q1['as_of'], 'snapshot': q1['snapshot']},
         )
         assert q1_same.status_code == 200
         post(
@@ -322,7 +322,7 @@ def test_geofencing_live_id_sync_queue_invalidation_and_zero_coords(owner, monke
         )
         q2 = reviewer.get(
             f'/api/v1/sites/{SITE}/priority-queue',
-            params={'cursor': created['case_id'], 'as_of': q1['as_of']},
+            params={'cursor': created['case_id'], 'as_of': q1['as_of'], 'snapshot': q1['snapshot']},
         )
         assert q2.status_code == 409
 

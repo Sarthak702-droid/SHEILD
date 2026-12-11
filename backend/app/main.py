@@ -140,22 +140,25 @@ def report_view(c,u,r):
 @app.post('/api/v1/reports',status_code=201)
 def create(body:Report,request:Request,u=Depends(actor)):
     require_capability(u,body.site_id,'report.create')
+    # Hash the input exactly as the client sent it, so a retry still replays after a new
+    # configuration revision is published. The resolved revision is stored on the row.
     payload=body.model_dump(mode='json')
     if body.config_revision is None:payload.pop('config_revision',None)
     with transaction(u['tenant_id']) as c:
-        validate_choice(c,body.site_id,'categories',body.category,body.config_revision)
         def perform():
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(u['tenant_id'])+str(body.client_report_id),))
             old=one(c,'SELECT * FROM reports WHERE client_report_id=%s',(body.client_report_id,))
             if old:
                 if old['reporter_id']!=u['id'] or old['payload_hash']!=digest(payload):fail(409,'Report ID already used for different source input.')
                 v=report_view(c,u,old);return {'report_id':old['id'],'case_id':v['case_id'],'received_at':old['received_at'],'version':old['version'],'case_status':v['case_status']}
+            # Validate only new reports; a replay keeps the revision it was accepted under.
+            resolved_revision=validate_choice(c,body.site_id,'categories',body.category,body.config_revision)
             if body.device_id:
                 d=resource(c,'devices',body.device_id)
                 if d['user_id']!=u['id'] or d['revoked_at']:fail(403,'Device not authorized.')
             rid,cid=ident(),ident();loc=body.location
             geo=evaluate_report_geofence(c,body.site_id,loc.longitude if loc else None,loc.latitude if loc else None)
-            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision,geofence_status,boundary_distance_m,nearest_sensitive_id,nearest_sensitive_m) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,body.config_revision or 1,geo['geofence_status'],geo['boundary_distance_m'],geo['nearest_sensitive_id'],geo['nearest_sensitive_m']))
+            c.execute('INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,description,landmark_text,location,location_source,accuracy_m,observed_at,schema_version,privacy_notice_version,config_revision,geofence_status,boundary_distance_m,nearest_sensitive_id,nearest_sensitive_m) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s::float IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography END,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(rid,u['tenant_id'],body.site_id,u['id'],body.client_report_id,digest(payload),body.category,body.description,body.landmark_text,loc.longitude if loc else None,loc.longitude if loc else None,loc.latitude if loc else None,loc.source if loc else 'landmark',loc.accuracy_m if loc else None,body.observed_at,body.schema_version,body.privacy_notice_version,resolved_revision,geo['geofence_status'],geo['boundary_distance_m'],geo['nearest_sensitive_id'],geo['nearest_sensitive_m']))
             c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) VALUES(%s,%s,%s,%s)',(cid,u['tenant_id'],body.site_id,rid))
             case=resource(c,'cases',cid);event(c,u,case,'report_received',{'category':body.category,'geofence_status':geo['geofence_status']})
             return {'report_id':rid,'case_id':cid,'received_at':resource(c,'reports',rid)['received_at'],'version':1,'case_status':'received','media_status':'none_registered','geofence_status':geo['geofence_status'],'boundary_distance_m':geo['boundary_distance_m']}
@@ -229,12 +232,18 @@ def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
         event(c,u,x,'review_recorded',body.model_dump());return case_result(x)
     return case_command(case_id,body,request,u,run)
 def new_task(c,u,x,body,kind):
-    if kind=='mitigation':validate_choice(c,x['site_id'],'action_types',body.action_type,configuration(c,x['site_id'])['version'])
+    cfg=configuration(c,x['site_id'])
+    if kind=='mitigation':validate_choice(c,x['site_id'],'action_types',body.action_type,cfg['version'])
     who=one(c,'SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=%s AND m.site_id=%s AND u.active AND m.active AND m.role=ANY(%s)',(body.assignee_id,x['site_id'],list(TASK_ROLES[kind])))
     if not who:fail(422,'Choose an active authorized assignee for this site and task kind.')
-    if not body.due_at.tzinfo:fail(422,'Due time must include its timezone.')
-    tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,body.due_at,body.instructions,getattr(body,'action_type',None)))
-    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending');event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':body.due_at})
+    now=datetime.now(timezone.utc)
+    sla_key='inspection_due_hours' if kind=='inspection' else 'mitigation_due_hours'
+    max_hours=cfg['configuration'].get(sla_key,24 if kind=='inspection' else 48)
+    due_at=body.due_at if body.due_at is not None else now+timedelta(hours=max_hours)
+    if not due_at.tzinfo:fail(422,'Due time must include its timezone.')
+    if due_at>now+timedelta(hours=max_hours):fail(422,f'Due time cannot exceed the configured {max_hours}-hour SLA.')
+    tid=ident();c.execute('INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions,action_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(tid,u['tenant_id'],x['site_id'],x['id'],body.assignee_id,kind,due_at,body.instructions,getattr(body,'action_type',None)))
+    advance(c,x,'assigned' if kind=='inspection' else 'mitigation_pending');event(c,u,x,kind+'_assigned',{'task_id':tid,'assignee_id':body.assignee_id,'due_at':due_at})
     return {**case_result(x),'task_id':tid,'task_version':1,'kind':kind}
 @app.post('/api/v1/cases/{case_id}/assign')
 def assign(case_id:uuid.UUID,body:Assign,request:Request,u=Depends(actor)):
