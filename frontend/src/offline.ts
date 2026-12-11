@@ -420,6 +420,26 @@ export async function queueResult(
   return id;
 }
 
+const MAX_RETRY_ATTEMPTS = 12;
+const MAX_RETRY_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const PERMANENT_API_STATUSES = new Set([400, 403, 404, 409, 413, 415, 422]);
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException || err instanceof Error) &&
+    err.name === 'AbortError'
+  );
+}
+
+function formatUnexpectedError(err: unknown): string {
+  if (err instanceof Error) {
+    return err.name && err.name !== 'Error'
+      ? `${err.name}: ${err.message}`
+      : err.message;
+  }
+  return String(err);
+}
+
 let activeSync: Promise<void> | null = null;
 let activeEdit: Promise<unknown> | null = null;
 
@@ -597,8 +617,14 @@ async function sendQueued(owner: string, manual: boolean) {
       .first();
     if (!claimed) continue;
 
+    const wasBlocked = claimed.state === 'blocked';
     if (claimed.state !== 'sending') {
-      await db.outbox.update(claimed.id, { state: 'sending', error: undefined });
+      await db.outbox.update(claimed.id, {
+        state: 'sending',
+        // Give manually retried blocked ops a fresh attempt window
+        ...(manual && wasBlocked ? { attempts: 0 } : {}),
+        error: undefined,
+      });
       emit();
     }
 
@@ -671,23 +697,68 @@ async function sendQueued(owner: string, manual: boolean) {
         await putMeta('last-sync:' + owner, new Date().toISOString());
       });
     } catch (err) {
-      const e = err as ApiError;
-      if (e.status === 401) {
-        await pauseForSignIn(owner, e.message);
-        throw e;
+      // 1. Page unload / navigation abort: re-queue cleanly without burning attempts
+      if (isAbortError(err)) {
+        await db.outbox
+          .update(op.id, { state: 'queued', next_at: Date.now() + 2000 })
+          .catch(() => {});
+        emit();
+        continue;
       }
-      const permanent = [403, 409, 413, 415, 422].includes(e.status);
+
+      const partialPrefix = op.result
+        ? 'Result recorded; review request pending. '
+        : '';
+
+      // 2. Non-ApiError (QuotaExceededError, TypeError, etc.): surface immediately as blocked
+      if (!(err instanceof ApiError)) {
+        const rawMessage = formatUnexpectedError(err);
+        await db.outbox
+          .update(op.id, {
+            state: 'blocked',
+            last_status: undefined,
+            attempts: op.attempts + 1,
+            next_at: Date.now(),
+            error: `Needs attention: ${partialPrefix}${rawMessage}`,
+          })
+          .catch((dbErr) => {
+            console.error('Failed to persist blocked state to outbox', dbErr);
+          });
+        emit();
+        continue;
+      }
+
+      // 3. Auth failure pauses the entire outbox for this owner
+      if (err.status === 401) {
+        await pauseForSignIn(owner, err.message);
+        throw err;
+      }
+
+      const nextAttempts = (manual && wasBlocked ? 0 : op.attempts) + 1;
+      const createdAtMs = Date.parse(op.created_at);
+      const ageExceeded =
+        Number.isFinite(createdAtMs) && Date.now() - createdAtMs >= MAX_RETRY_AGE_MS;
+      const attemptsExceeded = nextAttempts >= MAX_RETRY_ATTEMPTS;
+      const isPermanentStatus = PERMANENT_API_STATUSES.has(err.status);
+      const shouldBlock = isPermanentStatus || attemptsExceeded || ageExceeded;
+
+      const reasonPrefix =
+        !isPermanentStatus && (attemptsExceeded || ageExceeded)
+          ? 'Needs attention (retry limit reached): '
+          : '';
+
       await db.outbox.update(op.id, {
-        state: permanent ? 'blocked' : 'queued',
-        last_status: e.status,
-        attempts: op.attempts + 1,
-        next_at:
-          Date.now() +
-          Math.min(300000, 2000 * 2 ** Math.min(op.attempts, 8) + Math.random() * 1000),
-        error: (op.result ? 'Result recorded; review request pending. ' : '') + e.message,
+        state: shouldBlock ? 'blocked' : 'queued',
+        last_status: err.status,
+        attempts: nextAttempts,
+        next_at: shouldBlock
+          ? Date.now()
+          : Date.now() +
+            Math.min(300000, 2000 * 2 ** Math.min(nextAttempts - 1, 8) + Math.random() * 1000),
+        error: `${reasonPrefix}${partialPrefix}${err.message}`,
       });
       emit();
-      if (e.status === 403) break;
+      if (err.status === 403) break;
     }
   }
   await refreshOwn(u);

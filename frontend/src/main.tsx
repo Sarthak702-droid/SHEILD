@@ -570,12 +570,20 @@ function App() {
     signingOut.current = true;
     try {
       const preLogoutDrafts = ownerId ? await snapshotLocalDrafts(ownerId) : new Map<string, string>();
+
+      // Best-effort server logout while token is still available; allow offline / 5xx / 401 to proceed to local teardown.
+      let serverLogoutDegraded = false;
       try {
         await post('/session/logout', {});
       } catch (e) {
-        if (!(e instanceof ApiError && e.status === 401)) throw e;
-        await clearProviderSession().catch(() => {});
+        const isOfflineOrServerFault =
+          !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || e.status === 401;
+        if (!isOfflineOrServerFault) throw e;
+        if (!(e instanceof ApiError && e.status === 401)) {
+          serverLogoutDegraded = true;
+        }
       }
+
       if (ownerId && (await db.outbox.where('owner').equals(ownerId).count())) {
         setNotice({
           text: 'Pending evidence remains on this device. Sync it before signing out; it will not be transferred to another actor.',
@@ -583,6 +591,7 @@ function App() {
         });
         return;
       }
+
       if (ownerId) {
         const postLogoutDrafts = await snapshotLocalDrafts(ownerId);
         let changedDraftCount = 0;
@@ -604,6 +613,10 @@ function App() {
           }
         }
       }
+
+      // Always revoke/clear provider session (global when online, local fallback when offline)
+      await clearProviderSession().catch(() => {});
+
       bumpStorageEpoch();
       authGen.current += 1;
       activeUserRef.current = null;
@@ -613,6 +626,14 @@ function App() {
       setUser(null);
       setSyncNotice('');
       setActiveSiteName('');
+      setNotice(
+        serverLogoutDegraded
+          ? {
+              text: 'Signed out on this device. The server session could not be revoked while offline and will expire automatically.',
+              error: false,
+            }
+          : null,
+      );
       go('/login');
     } catch (e) {
       setNotice({text: (e as Error).message, error: true});
@@ -2052,19 +2073,23 @@ function Sync({
                 />
               </label>
             )}
-          {op.kind === 'result' && !op.result && op.state === 'blocked' && [409, 422].includes(op.last_status) && (
-            <button
-              type="button"
-              className="button"
-              onClick={() =>
-                reconcileTaskIntent(user.id, op.id)
-                  .then((id) => go('/app/tasks/' + id))
-                  .catch((err) => setError(err.message))
-              }
-            >
-              Review and revise saved task intent
-            </button>
-          )}
+          {op.kind === 'result' &&
+            !op.result &&
+            op.state === 'blocked' &&
+            typeof op.last_status === 'number' &&
+            [409, 422].includes(op.last_status) && (
+              <button
+                type="button"
+                className="button"
+                onClick={() =>
+                  reconcileTaskIntent(user.id, op.id)
+                    .then((id) => go('/app/tasks/' + id))
+                    .catch((err) => setError(err.message))
+                }
+              >
+                Review and revise saved task intent
+              </button>
+            )}
           {op.state === 'auth_required' && (
             <p>Automatic sending is paused. Sign in as the original author, then use Sync now.</p>
           )}
@@ -2076,6 +2101,23 @@ function Sync({
             >
               Inspect saved work
             </Link>
+            {op.state === 'blocked' && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy || photoBusy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await onSync();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Retry now
+              </button>
+            )}
             {op.state === 'blocked' && (
               <p className="small">
                 Refresh current facts and compare with your local intent. This command is retained; it is not
