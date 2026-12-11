@@ -17,6 +17,7 @@ import {getSession, post, setCsrf, api, ApiError, type User} from './api';
 import {Mark} from './brand';
 import {authClient, authConfig, clearProviderSession, type AuthConfig} from './auth';
 import {db, readMeta} from './offline';
+import {publicSession} from './public-auth';
 
 const OTP_LENGTH = 8;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -56,6 +57,7 @@ export function Login({
   const [sentEmail, setSentEmail] = useState('');
   const [code, setCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [passwordMode, setPasswordMode] = useState(false);
   const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(Date.now());
 
@@ -126,8 +128,8 @@ export function Login({
     const destination = (sentEmail || email).trim().toLowerCase();
     if (!sentEmail && !EMAIL_RE.test(destination)) {
       const msg = destination
-        ? 'Enter a valid invited email address (for example, name@example.org).'
-        : 'Enter your invited email address to receive a sign-in code.';
+        ? 'Enter a valid email address (for example, name@example.org).'
+        : 'Enter your email address to receive a sign-in code.';
       setFieldErrors({email: msg});
       setError(msg);
       emailInput.current?.focus();
@@ -155,7 +157,7 @@ export function Login({
       // Do not disclose whether an address has an invited account.
       setSentEmail(destination);
       setCode('');
-      setStatus('If this email has an invited account, a code will arrive shortly. Check your inbox and spam folder.');
+      setStatus('If this email has an account, a code will arrive shortly. Check your inbox and spam folder.');
       const value = Date.now();
       setNow(value);
       setResendAt(value + 60000);
@@ -201,7 +203,8 @@ export function Login({
       let sessionUser;
       try{sessionUser=await getSession()}catch(error){
         if(error instanceof ApiError&&error.status===403){let pending=false;try{await api('/invitations/preview');pending=true}catch{}if(pending){location.assign('/auth/callback?type=invite');return;}}
-        throw error;
+        if(error instanceof ApiError&&error.status===403) sessionUser=await publicSession();
+        else throw error;
       }
       if (!mounted.current) {
         await clearProviderSession().catch(() => {});
@@ -225,7 +228,20 @@ export function Login({
     event.preventDefault();
     if (busy) return;
     if (config?.mode === 'supabase') {
-      if (verifying) await verifyCode();
+      if (passwordMode) {
+        if (!EMAIL_RE.test(email.trim()) || !password) {setError('Enter your email address and password.'); return;}
+        setBusy('local'); setError('');
+        try {
+          await checkAuthor(email);
+          const client = await authClient();
+          if (!client) throw new Error('Sign-in is unavailable.');
+          const {error: signInError} = await client.auth.signInWithPassword({email: email.trim().toLowerCase(), password});
+          if (signInError) throw new Error(signInError.status === 429 ? 'Too many attempts. Try again later.' : 'Could not sign in. Check your email, password and email confirmation.');
+          setPassword('');
+          await onLogin(await publicSession());
+        } catch (e) {setError((e as Error).message); await clearProviderSession().catch(() => {});}
+        finally {setBusy(null);}
+      } else if (verifying) await verifyCode();
       else await sendCode();
       return;
     }
@@ -236,7 +252,7 @@ export function Login({
     if (!identifier || !EMAIL_RE.test(identifier)) {
       nextErrors.identifier = identifier
         ? 'Enter a valid account email (for example, reporter@shield.demo).'
-        : 'Enter your invited account identifier.';
+        : 'Enter your account email.';
     }
     if (!enteredPassword) {
       nextErrors.password = 'Enter your password to sign in.';
@@ -326,14 +342,14 @@ export function Login({
           </div>
         </div>
         <small className="login-privacy-foot">
-          Private, invited-only access for field and review teams. Role and site scope are assigned by your coordinator.
+          Create your own account. Team roles and site scope are assigned separately.
         </small>
       </div>
 
       <form className="panel login-form" onSubmit={submit} noValidate aria-busy={Boolean(busy)}>
         <span className="login-security">
           <LockKeyhole size={15} aria-hidden="true" />
-          Invited team access
+          Secure account access
         </span>
         <h2>{verifying ? 'Check your email' : 'Sign in to SHIELD'}</h2>
         <p>
@@ -342,7 +358,7 @@ export function Login({
               Enter the {OTP_LENGTH}-digit sign-in code for <strong>{sentEmail}</strong>.
             </>
           ) : (
-            'Sign in with your invited account to open your assigned workspace.'
+            'Sign in to open your personal dashboard and assigned workspaces.'
           )}
         </p>
 
@@ -389,7 +405,15 @@ export function Login({
                 {config.email_enabled ? ' You can use an email code below.' : ''}
               </p>
             )}
-            {config.email_enabled && (
+            {config.email_enabled && !verifying && <button type="button" className="button" disabled={Boolean(busy)} onClick={() => {setPasswordMode(value => !value); setError(''); setPassword('');}}>{passwordMode ? 'Use email code' : 'Use password'}</button>}
+            {config.email_enabled && passwordMode && (
+              <>
+                <label htmlFor="password-email">Email address<input id="password-email" type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} disabled={Boolean(busy)} /></label>
+                <label htmlFor="account-password">Password<input id="account-password" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} disabled={Boolean(busy)} /></label>
+                <button type="submit" className="button primary" disabled={Boolean(busy)}>{busy ? 'Signing in…' : 'Sign in'}</button>
+              </>
+            )}
+            {config.email_enabled && !passwordMode && (
               <>
                 <p className="auth-divider">or continue with email</p>
                 {verifying ? (
@@ -585,14 +609,14 @@ export function Login({
           <summary>New or invited user? How access works</summary>
           <div className="onboarding-body">
             <p className="small">
-              SHIELD uses <strong>invited-only, site-scoped accounts</strong>—there is no public self-registration, keeping community reports and staff assignments private.
+              Anyone can create a SHIELD account and open a personal dashboard. Shared site records require separately assigned team permissions.
             </p>
             <ul className="small">
               <li>
                 <strong>Invited onboarding:</strong> Your site coordinator invites your email or Google account and binds your role (Reporter, Inspector, Contractor, or Reviewer) before first sign-in.
               </li>
               <li>
-                <strong>Unassigned accounts:</strong> Signing in before a site role is assigned shows an <em>Access not configured</em> notice until your coordinator activates your membership.
+                <strong>Personal accounts:</strong> Your dashboard opens immediately. Shared site workspaces appear when your team permissions are assigned.
               </li>
               <li>
                 <strong>Field connectivity:</strong> First sign-in needs connectivity to prepare offline storage; once prepared, drafts stay safe on this device.
@@ -602,7 +626,7 @@ export function Login({
         </details>
 
         <p className="small login-note">
-          Your coordinator assigns your role and site access. First sign-in needs connectivity; saved observations stay on this device.
+          Your dashboard opens after sign-in. First sign-in needs connectivity; saved observations stay on this device.
         </p>
         <div className="form-links">{links}</div>
       </form>

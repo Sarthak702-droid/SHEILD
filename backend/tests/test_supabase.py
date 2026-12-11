@@ -65,6 +65,7 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_committed_report_sync.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_information_requests.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_public_signup.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -762,3 +763,31 @@ def test_concurrent_privileged_grant_rechecks_managed_mfa_in_domain_transaction(
         assert 'authenticator' in result.json()['detail']
         with psycopg.connect(f['url']) as c:assert c.execute('SELECT count(*) FROM shield.site_config_versions WHERE site_id=%s',(f['site'],)).fetchone()[0]==0
     finally:main.app.dependency_overrides.pop(security.actor,None)
+
+
+def test_public_signup_managed_identity_gets_private_dashboard_without_grants(isolated_identity_db):
+    f=isolated_identity_db
+    with psycopg.connect(f['url']) as connection:
+        connection.execute('DELETE FROM shield.memberships WHERE user_id=%s',(f['user'],))
+        connection.execute('DELETE FROM shield.users WHERE id=%s',(f['user'],))
+    with TestClient(main.app,raise_server_exceptions=False) as client:
+        client.headers.update({'Authorization':'Bearer '+f['token'],'Origin':'http://testserver'})
+        result=client.post('/api/v1/session/register',json={'display_name':'Public managed user'})
+        assert result.status_code==200,result.text
+        again=client.post('/api/v1/session/register',json={'display_name':'Changed'})
+        assert again.json()['data']['id']==result.json()['data']['id']
+        session=client.get('/api/v1/session')
+        assert session.status_code==200,session.text
+        data=session.json()['data']
+        assert data['memberships']==[] and data['display_name']=='Public managed user'
+        assert data['default_route']=='/dashboard'
+        with psycopg.connect(f['url']) as connection:
+            assert connection.execute('SELECT password_hash FROM shield.users WHERE id=%s',(data['id'],)).fetchone()[0]=='supabase-managed'
+        assert client.get('/api/v1/cases',params={'site_id':str(f['site'])}).status_code==403
+        with psycopg.connect(f['url']) as connection:
+            connection.execute('UPDATE shield.users SET active=false WHERE id=%s',(data['id'],))
+        assert client.post('/api/v1/session/register',json={}).status_code==409
+    with psycopg.connect(f['url']) as connection:
+        connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute('SELECT shield.register_public_account(%s,%s)',(f['auth'],'Spoofed'))

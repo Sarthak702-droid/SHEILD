@@ -1,0 +1,18 @@
+import {ApiError, getSession, post} from './api';
+import {authClient} from './auth';
+
+// Existing members keep their server-owned grants. New verified identities receive
+// a personal account with no memberships; the server never trusts signup roles.
+export async function publicSession(displayName = '') {
+  try { return await getSession(); }
+  catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 403) throw error;
+    if (!displayName) {
+      const client = await authClient();
+      const profile = client ? (await client.auth.getSession()).data.session?.user.user_metadata?.display_name : undefined;
+      if (typeof profile === 'string') displayName = profile.slice(0, 100);
+    }
+    await post('/session/register', {display_name: displayName});
+    return getSession();
+  }
+}

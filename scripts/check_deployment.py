@@ -43,8 +43,8 @@ def check(root, origin, write=False):
     elif selected[0] != expected:
         raise ValueError('Static CSP differs from the runtime Supabase origin. Regenerate and review vercel.json before deployment.')
     rewrites = {rule['source']: rule['destination'] for rule in config['rewrites']}
-    if any(rewrites.get(route) != '/index.html' for route in ('/app', '/console')):
-        raise ValueError('Exact /app and /console SPA rewrites are required.')
+    if any(rewrites.get(route) != '/index.html' for route in ('/app', '/console', '/login', '/signup', '/dashboard')):
+        raise ValueError('Exact workspace, login, signup and dashboard SPA rewrites are required.')
     def pins(path):
         return sorted(line.strip() for line in path.read_text().splitlines()
                       if line.strip() and not line.lstrip().startswith('#'))

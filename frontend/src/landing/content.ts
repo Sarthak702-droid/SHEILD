@@ -39,11 +39,10 @@ export const hero = {
   headline: ['Dust reported on the haul road.', 'Prove what happened next.'],
   lede:
     'SHIELD is an offline-first reporting and case-accountability platform for suspected mining-dust events around roads and settlements. A report survives lost connectivity, reaches a human reviewer, becomes assigned field work, and closes only after an independent check.',
-  // Most visitors have no account (access is invited), so the hero sends them to the walkthrough
-  // and to the pilot conversation. Sign-in stays in the header for invited users.
+  // Visitors can explore the walkthrough or create an account from the header.
   primary: {label: 'See how a case moves', href: '#how-it-works'},
   secondary: {label: 'Request a pilot conversation', href: '#access'},
-  note: 'Invited access only. Public self-registration is intentionally not offered in this release.',
+  note: 'Create your own account. No coordinator invitation needed.',
   // Three product facts under the actions, and one limit. Each is a shipped behaviour, not a metric.
   proof: ['Works without signal', 'Human-reviewed triage', 'Independent closure'],
   limit: {label: 'Does not measure AQI', href: '#boundaries'},
@@ -385,7 +384,7 @@ export const boundaries = {
   items: [
     'It does not measure AQI or particulate concentration. A photo is an observation, not an instrument reading.',
     'It does not establish legal violations, attribute a pollution source, or certify health outcomes. “Closed” never means the air is safe.',
-    'It does not run public, anonymous intake. Access is invited and site-scoped; a supervised community-intake design is separate work.',
+    'It does not run anonymous intake. Public accounts have personal dashboards; operational records remain site-scoped.',
     'It does not replace instrument monitoring or regulatory reporting. It helps decide where to inspect and proves what was done.',
     'The hosted environment is a demonstration on sample data with no live sponsor response. Field validation, Odia localization review and pilot governance remain open release gates.',
   ],
@@ -395,11 +394,11 @@ export const access = {
   eyebrow: '07 — Access',
   heading: 'Discuss a pilot, or read the code.',
   body:
-    'SHIELD is being prepared for a controlled pilot with a site environmental team and a named response supervisor. There is no public sign-up, pricing or waitlist, and we will not pretend otherwise.',
-  pilot: 'If you operate a corridor like this and want to discuss a pilot, write to the team. Invited users sign in from the header.',
+    'SHIELD is being prepared for a controlled pilot with a site environmental team and a named response supervisor. Public sign-up is open for personal accounts; operational site access is assigned separately.',
+  pilot: 'If you operate a corridor like this and want to discuss a pilot, write to the team. Create an account or sign in from the header.',
   contact: {label: 'Write to the team'},
   repository: {label: 'Open the repository', href: site.repo},
-  signIn: {label: 'Sign in · invited users', href: '/login'},
+  signIn: {label: 'Sign in', href: '/login'},
   tertiary: {label: 'Read the help guide', href: '/help'},
 };
 

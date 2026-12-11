@@ -56,4 +56,4 @@ def default_route(user):
     if 'reporter' in available: return '/app/report'
     if 'tenant_admin' in available: return '/console/access'
     if user.get('config_owner_sites'): return '/console/settings'
-    return '/app'
+    return '/dashboard'

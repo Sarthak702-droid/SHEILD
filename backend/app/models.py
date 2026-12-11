@@ -6,6 +6,25 @@ class Strict(BaseModel):model_config=ConfigDict(extra='forbid')
 class Login(Strict):
     identifier:str=Field(min_length=3,max_length=200)
     password:str=Field(min_length=1,max_length=200)
+class Signup(Strict):
+    identifier:str=Field(min_length=3,max_length=200)
+    display_name:str=Field(min_length=1,max_length=100)
+    password:str=Field(min_length=12,max_length=200)
+    @field_validator('identifier')
+    @classmethod
+    def email(cls,value):
+        import re
+        value=value.strip().lower()
+        if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',value):raise ValueError('Enter a valid email address.')
+        return value
+    @field_validator('display_name')
+    @classmethod
+    def name(cls,value):
+        value=value.strip()
+        if not value:raise ValueError('Enter your name.')
+        return value
+class PublicProfile(Strict):
+    display_name:str=Field(default='',max_length=100)
 class Location(Strict):
     longitude:float=Field(ge=-180,le=180)
     latitude:float=Field(ge=-90,le=90)
