@@ -304,6 +304,7 @@ def verify_local(admin_dsn, archive, key, work, trusted_keyring=None, allow_unsi
             restore_rows(c,directory,manifest)
             checks=c.execute("SELECT count(*),bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='shield' AND relkind='r'").fetchone()
             expected_rls=29 if 'private_exports' in archive_tables(manifest) else 25 if 'site_config_owners' in archive_tables(manifest) else 20 if 'membership_changes' in archive_tables(manifest) else 19
+            if any(name.endswith('_worker_trigger_replay_guard.sql') for name in manifest['schema_hashes']):expected_rls+=1
             if checks != (expected_rls,True):raise ValueError('Restored RLS controls differ.')
         return {'status':'passed','counts':manifest['counts'],'objects_verified':len([x for x in manifest['files'] if x.startswith('objects/')]),'managed_auth_restored':False,'rls_tables':expected_rls}
     finally:

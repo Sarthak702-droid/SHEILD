@@ -39,7 +39,11 @@ export async function authClient():Promise<SupabaseClient|null> {
     if(config.mode==='local')return null;
     if(!config.url||!config.publishable_key?.startsWith('sb_publishable_'))throw new Error('Supabase sign-in is not configured.');
     const {createClient}=await import('@supabase/supabase-js');
-    return createClient(config.url,config.publishable_key,{global:{fetch:providerFetch},auth:{flowType:'pkce',detectSessionInUrl:false,persistSession:true,autoRefreshToken:true}});
+    const storageKey='sb-'+new URL(config.url).hostname.split('.')[0]+'-auth-token';
+    // Retire only this project's old persistent credentials. PKCE and refreshed
+    // sessions now survive same-tab navigation/reload, not browser restarts.
+    for(const suffix of ['', '-code-verifier', '-user'])localStorage.removeItem(storageKey+suffix);
+    return createClient(config.url,config.publishable_key,{global:{fetch:providerFetch},auth:{flowType:'pkce',detectSessionInUrl:false,persistSession:true,autoRefreshToken:true,storage:sessionStorage,storageKey}});
   })().catch(error=>{clientRequest=undefined;throw error});
   return clientRequest;
 }

@@ -6,7 +6,7 @@ const site='b2222222-2222-4222-8222-222222222222';
 const authUser='c3333333-3333-4333-8333-333333333333';
 const session='d4444444-4444-4444-8444-444444444444';
 const encode=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
-const accessToken=()=>encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub:authUser,session_id:session,aud:'authenticated',iss:base+'/_provider/auth/v1',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600})+'.fixture';
+const accessToken=(aal='aal1')=>encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub:authUser,session_id:session,aal,aud:'authenticated',iss:base+'/_provider/auth/v1',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600})+'.fixture';
 async function stubProvider(page:Page,{assigned=true}={}){
  let authenticated=false;const calls:{url:string;body:any;authorization:string|undefined}[]=[];
  await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'supabase',url:base+'/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true,email_enabled:true}}}));
@@ -209,4 +209,101 @@ test('Verified pending recipient explicitly accepts an invitation before role ro
  await page.goto('/login');await requestCode(page);await page.getByLabel('Verification code',{exact:true}).fill('12345678');await page.getByRole('button',{name:'Verify and sign in'}).click();
  await expect(page.getByRole('heading',{name:'Accept site invitation',exact:true})).toBeVisible();expect(accepted).toBe(false);await expect(page.getByText('invited@example.test',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Accept invitation and continue'}).click();await expect(page).toHaveURL('/app/tasks');expect(accepted).toBe(true);await expect(page.getByRole('link',{name:'Report',exact:true})).toHaveCount(0);
+});
+
+async function mfaFixture(page:Page){
+ await stubProvider(page);
+ const factorId='e5555555-5555-4555-8555-555555555555';
+ const state={factor:true,verifications:0,removals:0,sessionFails:false,refreshFails:false,factorReadsFail:false};
+ const user=()=>({id:authUser,aud:'authenticated',email:'invited@example.test',email_confirmed_at:new Date().toISOString(),factors:state.factor?[{id:factorId,status:'verified',factor_type:'totp',friendly_name:'Fixture authenticator'}]:[]});
+ await page.route('**/_provider/auth/v1/user',route=>state.factorReadsFail?route.fulfill({status:500,json:{msg:'Fixture factor read unavailable'}}):route.fulfill({json:user()}));
+ await page.route('**/_provider/auth/v1/factors/**',route=>{
+  if(route.request().method()==='DELETE'){state.factor=false;state.removals++;return route.fulfill({json:{id:factorId}})}
+  if(route.request().url().endsWith('/challenge'))return route.fulfill({json:{id:'fixture-challenge',expires_at:Math.floor(Date.now()/1000)+300}});
+  state.verifications++;
+  return route.fulfill({json:{access_token:accessToken('aal2'),refresh_token:'fixture-refresh-token',expires_in:3600,token_type:'bearer',user:user()}});
+ });
+ await page.route('**/_provider/auth/v1/token?grant_type=refresh_token',route=>state.refreshFails?route.fulfill({status:503,json:{msg:'Fixture refresh unavailable'}}):route.fulfill({json:{access_token:accessToken('aal1'),refresh_token:'fixture-refreshed-token',expires_in:3600,token_type:'bearer',user:user()}}));
+ await page.route('**/api/v1/session',route=>!route.request().headers()['authorization']?.startsWith('Bearer ')?route.fulfill({status:401,json:{detail:'Sign in'}}):state.sessionFails?route.fulfill({status:503,json:{detail:'Fixture application session unavailable'}}):route.fulfill({json:{data:{id:actor,identifier:'invited@example.test',display_name:'Fixture reporter',csrf_token:'fixture-csrf',memberships:[{site_id:site,site_name:'Fixture site',role:'reporter'}]}}}));
+ await page.goto('/login');await requestCode(page);await enterCode(page);await expect(page).toHaveURL('/app/report');
+ await page.getByRole('link',{name:'Account security',exact:true}).click();
+ await expect(page.getByLabel('Authenticator code',{exact:true})).toBeVisible();
+ return state;
+}
+
+test('Committed MFA verification retries session sync without verifying twice',async({page})=>{
+ const state=await mfaFixture(page);state.sessionFails=true;
+ await page.getByLabel('Authenticator code',{exact:true}).fill('123456');
+ await page.getByRole('button',{name:'Verify authenticator',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Retry session update',exact:true})).toBeVisible();
+ expect(state.verifications).toBe(1);
+ state.sessionFails=false;
+ await page.getByRole('button',{name:'Retry session update',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Authenticator verified');
+ expect(state.verifications).toBe(1);
+});
+
+test('Factor loading failure never offers premature authenticator setup',async({page})=>{
+ const state=await mfaFixture(page);state.factorReadsFail=true;
+ await page.getByRole('button',{name:'Retry account details',exact:true}).click();
+ await expect(page.getByRole('alert')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Set up authenticator',exact:true})).toHaveCount(0);
+ state.factorReadsFail=false;
+ await page.getByRole('button',{name:'Retry account details',exact:true}).click();
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Remove verified authenticator',exact:true})).toBeDisabled();
+});
+
+test('Removed MFA factor retains a refresh-only retry after provider outage',async({page})=>{
+ const state=await mfaFixture(page);
+ await page.getByLabel('Authenticator code',{exact:true}).fill('123456');
+ await page.getByRole('button',{name:'Verify authenticator',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Authenticator verified');
+ state.refreshFails=true;
+ await page.getByRole('button',{name:'Remove verified authenticator',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Retry session update',exact:true})).toBeVisible();
+ expect(state.removals).toBe(1);
+ await expect(page.getByRole('button',{name:'Retry session update',exact:true})).toBeEnabled({timeout:45000});
+ await expect(page.getByRole('button',{name:'Set up authenticator',exact:true})).toHaveCount(0);
+ state.refreshFails=false;
+ // The SDK keeps a short refresh-failure cooldown. Advance only browser time.
+ await page.clock.install();await page.clock.fastForward(61000);
+ await page.getByRole('button',{name:'Retry session update',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Authenticator removed');
+ expect(state.removals).toBe(1);
+});
+
+for(const logoutStatus of [200,503])test(`MFA cache write racing ${logoutStatus} logout preserves the correct actor state`,async({page})=>{
+ await mfaFixture(page);
+ await page.evaluate(()=>new Promise<void>((resolve,reject)=>{
+  const windowState=window as any;windowState.__releaseActorWrite=false;windowState.__actorWriteStarted=false;
+  const original=IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put=function(value:any,...args:any[]){if(this.name==='meta'&&value?.key==='actor')windowState.__actorWriteStarted=true;return original.call(this,value,...args as [IDBValidKey])};
+  const open=indexedDB.open('shield-field-v1');open.onerror=()=>reject(open.error);
+  open.onsuccess=()=>{const database=open.result,transaction=database.transaction('meta','readwrite');transaction.oncomplete=()=>database.close();const hold=()=>{const request=transaction.objectStore('meta').get('actor');request.onsuccess=()=>{if(!windowState.__releaseActorWrite)hold()}};hold();resolve()};
+ }));
+ let logoutStarted=false;let releaseLogout!:()=>void;const gate=new Promise<void>(resolve=>releaseLogout=resolve);
+ await page.route('**/api/v1/session/logout',async route=>{logoutStarted=true;await gate;return route.fulfill({status:logoutStatus,json:logoutStatus===200?{data:{signed_out:true}}:{detail:'Fixture logout failed'}})});
+ await page.getByLabel('Authenticator code',{exact:true}).fill('123456');await page.getByRole('button',{name:'Verify authenticator',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).__actorWriteStarted)).toBe(true);
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();await expect.poll(()=>logoutStarted).toBe(true);
+ await page.evaluate(()=>{(window as any).__releaseActorWrite=true});
+ await expect(page.getByRole('status').filter({hasText:'Authenticator verified'})).toBeVisible();
+ releaseLogout();
+ if(logoutStatus===200)await expect(page).toHaveURL('/login');else await expect(page.getByRole('alert').filter({hasText:'Fixture logout failed'})).toBeVisible();
+ const cached=await page.evaluate(()=>new Promise<any>((resolve,reject)=>{const open=indexedDB.open('shield-field-v1');open.onerror=()=>reject(open.error);open.onsuccess=()=>{const database=open.result,transaction=database.transaction('meta','readonly'),request=transaction.objectStore('meta').get('actor');request.onsuccess=()=>resolve(request.result);transaction.oncomplete=()=>database.close()}}));
+ if(logoutStatus===200)expect(cached).toBeUndefined();else expect(cached?.value.id).toBe(actor);
+});
+
+test('Managed tokens use tab storage and remove only the legacy project credentials',async({page})=>{
+ await page.addInitScript(()=>{
+  localStorage.setItem('sb-127-auth-token','legacy-credential');
+  localStorage.setItem('sb-127-auth-token-code-verifier','legacy-verifier');
+  localStorage.setItem('unrelated-preference','keep');
+ });
+ await stubProvider(page);await page.goto('/login');await requestCode(page);await enterCode(page);
+ await expect(page).toHaveURL('/app/report');
+ const storage=await page.evaluate(()=>({persistent:localStorage.getItem('sb-127-auth-token'),verifier:localStorage.getItem('sb-127-auth-token-code-verifier'),preference:localStorage.getItem('unrelated-preference'),tab:sessionStorage.getItem('sb-127-auth-token')}));
+ expect(storage.persistent).toBeNull();expect(storage.verifier).toBeNull();expect(storage.preference).toBe('keep');
+ expect(JSON.parse(storage.tab||'{}').refresh_token).toBe('fixture-refresh-token');
 });
