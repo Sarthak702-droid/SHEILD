@@ -112,10 +112,10 @@ Critical blockers include lost source/proof, false received state, duplicate log
 - [ ] Test access revoked/disabled as appropriate; source/audit history retained.
 - [ ] Two complete runs and any required retests independently reviewed.
 
-Tester name / date: ____________________  
-Independent witness / date: ____________________  
-M01 decision: **NOT SIGNED OFF**  
-Approved build/device/mode/scope and exclusions: ____________________  
+Tester name / date: ____________________
+Independent witness / date: ____________________
+M01 decision: **NOT SIGNED OFF**
+Approved build/device/mode/scope and exclusions: ____________________
 Other manual gates still pending: ____________________
 
 Update the gate checklist only after the decision is signed. Do not mark physical Android, reviewed Odia or pilot readiness complete from an empty template or desktop test result.
