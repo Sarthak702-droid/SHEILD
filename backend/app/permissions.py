@@ -34,7 +34,8 @@ def case_actions(user, case):
         return []
     state = case['status']
     actions = []
-    if state in ('received', 'under_review', 'needs_information'): actions.append('review')
+    # A reviewed case is only re-reviewable while a reporter's answer to a question awaits review.
+    if state in ('received', 'needs_information') or (state == 'under_review' and case.get('reply_awaiting_review')): actions.append('review')
     if state == 'under_review': actions.append('assign')
     if state == 'inspected': actions.append('mitigation-tasks')
     if state == 'closure_review' and str(case.get('proof_actor_id')) != str(user['id']): actions.append('closure-decision')

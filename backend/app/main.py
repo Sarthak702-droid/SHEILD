@@ -288,6 +288,7 @@ def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
         x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id,visit_accuracy_m,visit_distance_m,ST_X(visit_location::geometry) AS visit_longitude,ST_Y(visit_location::geometry) AS visit_latitude FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
         x['assignees']=rows(c,"SELECT u.id,u.display_name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.site_id=%s AND m.active AND u.active AND m.role IN ('inspector','contractor')",(x['site_id'],))
         x['information_requests']=rows(c,'SELECT id,question,asked_at,status,reply,replied_at,closed_at FROM information_requests WHERE case_id=%s ORDER BY asked_at,id',(case_id,))
+        x['reply_awaiting_review']=x['status']=='under_review' and reply_awaiting_review(c,x['id'])
         x['allowed_actions']=case_actions(u,x)
         x['configuration']=configuration(c,x['site_id'])
         x['geofence']=site_geofence_summary(c,x['site_id'])
@@ -301,11 +302,13 @@ def case_command(id,body,request,u,run):
             return run(c,case)
         result=command(c,u,request,body.model_dump(mode='json'),perform)
     return envelope(result,request)
+def reply_awaiting_review(c,case_id):
+    return one(c,"SELECT EXISTS(SELECT 1 FROM information_requests q WHERE q.case_id=%s AND q.status='answered' AND q.replied_at>COALESCE((SELECT max(e.occurred_at) FROM case_events e WHERE e.case_id=%s AND e.event_type='review_recorded'),'-infinity'::timestamptz)) AS waiting",(case_id,case_id))['waiting']
 def case_result(case):return {'case_id':case['id'],'case_version':case['version'],'status':case['status']}
 @app.post('/api/v1/cases/{case_id}/review')
 def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
     def run(c,x):
-        if x['status'] not in ['received','under_review','needs_information']:fail(409,'Case is not awaiting review.')
+        if x['status'] not in ['received','under_review','needs_information'] or (x['status']=='under_review' and not reply_awaiting_review(c,x['id'])):fail(409,'Case is not awaiting review.')
         if body.decision=='needs_information':
             if x['status']=='needs_information':fail(409,'A question is already waiting for the reporter. Record a review decision or wait for the reply.')
             reporter=one(c,'SELECT u.id FROM reports r JOIN users u ON u.id=r.reporter_id JOIN memberships m ON m.user_id=u.id AND m.site_id=r.site_id WHERE r.id=%s AND u.active AND m.active AND m.role=ANY(%s) LIMIT 1',(x['primary_report_id'],list(OPERATIONAL_ROLES)))
