@@ -1,6 +1,6 @@
 # Owner issue rollout
 
-Use local CI only. Draft PRs 69–76 preserve the individual issue commits; merge them sequentially after the combined CodeRabbit review and local regressions complete. Deployment acceptance, rather than a source merge alone, determines which issues close.
+Use local CI only. PRs 69–76 have merged; PR #83 adds audited location corrections and the pilot information-request gate. Review and test each remaining PR before merging. Deployment acceptance, rather than a source merge alone, determines which issues close.
 
 The release package is built from an explicit tracked source allowlist outside the development checkout. Vercel's Node selection is 24.x, matching the locally installed build tooling. Build with `vercel build --prod`, stage with `vercel deploy --prebuilt --prod --skip-domain`, then verify and promote the same artifact. Do not upload `.runtime`, local credentials, backups, tests or browser state.
 
@@ -10,6 +10,7 @@ Production uses individual Supabase `apply_migration` calls with the reviewed SQ
 
 Phase 1 applies only these files, in order (replay protection and export-expiry cleanup must already be installed):
 
+- `20261211090000_schema_hygiene.sql` (constraints and indexes from PR #77)
 - `20261211114511_device_lifecycle.sql`
 - `20261211114922_authorization_scope_lock.sql`
 - `20261211115209_tenant_identity_scope.sql` (lookup preparation only)
