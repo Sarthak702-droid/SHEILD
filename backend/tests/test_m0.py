@@ -157,6 +157,81 @@ def test_e06_full_proof_loop_versions_replay_self_approval_rework_reopen():
  events=rv.get('/api/v1/cases/'+r['case_id']).json()['data']['events'];assert any(x['event_type']=='closure_approve' for x in events);assert len({x['version'] for x in events})==len(events)
  with transaction(TENANT) as d:assert one(d,"SELECT count(*) AS n FROM results WHERE task_id=%s",(m['task_id'],))['n']==1
 
+def test_report_create_with_and_without_location_keeps_replay_and_device_checks():
+ c=login('reporter');now=datetime.now(timezone.utc).isoformat()
+ located={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':now,'location':{'longitude':85.5,'latitude':22.25,'accuracy_m':12,'source':'manual_pin'},'landmark_text':'Synthetic located report'}
+ landmark={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':now,'landmark_text':'Synthetic landmark-only report'}
+ a=post(c,'/reports',located,status=201);b=post(c,'/reports',landmark,status=201)
+ with transaction(TENANT) as d:
+  ra=one(d,'SELECT ST_X(location::geometry) AS lon,ST_Y(location::geometry) AS lat,location_source,accuracy_m,config_revision FROM reports WHERE id=%s',(a['report_id'],))
+  rb=one(d,'SELECT location,location_source,accuracy_m FROM reports WHERE id=%s',(b['report_id'],))
+ assert (ra['lon'],ra['lat'],ra['location_source'],float(ra['accuracy_m']))==(85.5,22.25,'manual_pin',12.0) and ra['config_revision'] is not None
+ assert rb['location'] is None and rb['accuracy_m'] is None
+ # client_report_id replay still returns the first receipt; a changed payload is refused.
+ assert post(c,'/reports',located,status=201)['report_id']==a['report_id']
+ assert c.post('/api/v1/reports',json={**located,'landmark_text':'changed'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==409
+ # Unknown or other-user devices are still refused.
+ assert c.post('/api/v1/reports',json={**landmark,'client_report_id':str(uuid.uuid4()),'device_id':str(uuid.uuid4())},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code in (403,404)
+
+def test_lifecycle_invariants_due_time_review_reopen_and_closure_scope():
+ rep,p,r=report();rv=login('reviewer');ins=login('inspector')
+ v=post(rv,'/cases/'+r['case_id']+'/review',{'expected_version':1,'decision':'accept_for_inspection','visual_relevance':'uncertain','note':'Review uncertainty retained.'})
+ # A reviewed case cannot be re-reviewed into a different disposition.
+ again=rv.post('/api/v1/cases/'+r['case_id']+'/review',json={'expected_version':v['case_version'],'decision':'unsupported','visual_relevance':'uncertain','note':'Flip attempt'},headers={'Idempotency-Key':str(uuid.uuid4())});assert again.status_code==409
+ assert 'review' not in rv.get('/api/v1/cases/'+r['case_id']).json()['data'].get('allowed_actions',[])
+ past=rv.post('/api/v1/cases/'+r['case_id']+'/assign',json={'expected_version':v['case_version'],'assignee_id':USER['inspector']['id'],'due_at':(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat(),'instructions':'Late.','task_kind':'inspection'},headers={'Idempotency-Key':str(uuid.uuid4())});assert past.status_code==422
+ t=post(rv,'/cases/'+r['case_id']+'/assign',{'expected_version':v['case_version'],'assignee_id':USER['inspector']['id'],'due_at':(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat(),'instructions':'Inspect from a safe permitted location.','task_kind':'inspection'})
+ i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Not seen at the recorded time.'},status=201)
+ req=post(ins,'/cases/'+r['case_id']+'/closure-requests',{'expected_version':i['case_version'],'outcome':'not_observed_during_visit','note':'A timed finding, not safe air.','evidence_media_ids':[]})
+ rework=post(rv,'/cases/'+r['case_id']+'/closure-decision',{'expected_version':req['case_version'],'decision':'request_rework','reason':'Revisit at the reported time.'})
+ assert rework['status']=='assigned'
+ # The rework inspection clears the previous cycle's closure outcome and rework reason.
+ i2=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':3,'finding':'visible_dust_observed','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Seen on revisit.'},status=201)
+ with transaction(TENANT) as d:
+  case=one(d,'SELECT status,closure_outcome,disposition FROM cases WHERE id=%s',(r['case_id'],))
+ assert case['status']=='inspected' and case['closure_outcome'] is None and case['disposition'] is None
+ m=post(rv,'/cases/'+r['case_id']+'/mitigation-tasks',{'expected_version':i2['case_version'],'assignee_id':USER['contractor']['id'],'due_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),'instructions':'Record approved action.','action_type':'road_cleaning_recorded'})
+ ct=login('contractor');mid=media(ct,r['report_id'],task=m['task_id'],purpose='action_evidence');assert process_media(mid)=='ready'
+ a=post(ct,'/tasks/'+m['task_id']+'/actions',{'expected_version':1,'action_type':'road_cleaning_recorded','occurred_at':datetime.now(timezone.utc).isoformat(),'note':'Synthetic road cleaning record.','evidence_media_ids':[mid]},status=201)
+ creq=post(ct,'/cases/'+r['case_id']+'/closure-requests',{'expected_version':a['case_version'],'outcome':'action_recorded','note':'Review recorded work.','evidence_media_ids':[mid]})
+ closed=post(rv,'/cases/'+r['case_id']+'/closure-decision',{'expected_version':creq['case_version'],'decision':'approve','reason':'Independent review.'})
+ with transaction(TENANT) as d:
+  st={x['id']:x['status'] for x in rows(d,'SELECT id,status FROM tasks WHERE case_id=%s',(r['case_id'],))}
+ # Only the task whose result was reviewed is accepted.
+ assert st[uuid.UUID(m['task_id'])]=='accepted' and st[uuid.UUID(t['task_id'])]=='submitted'
+ opened=post(rv,'/cases/'+r['case_id']+'/reopen',{'expected_version':closed['case_version'],'reason':'New concern; prior history preserved.'})
+ with transaction(TENANT) as d:
+  st={x['id']:x['status'] for x in rows(d,'SELECT id,status FROM tasks WHERE case_id=%s',(r['case_id'],))}
+  case=one(d,'SELECT closure_outcome FROM cases WHERE id=%s',(r['case_id'],))
+ # Reopen retires the previous cycle's unaccepted tasks; accepted history stays.
+ assert st[uuid.UUID(t['task_id'])]=='blocked' and st[uuid.UUID(m['task_id'])]=='accepted' and case['closure_outcome'] is None
+ assert t['task_id'] not in [x['id'] for x in ins.get('/api/v1/tasks?mine=true').json()['data']]
+ assert opened['status']=='under_review'
+
+def test_closure_decision_refuses_when_reviewed_task_is_not_submitted():
+ rep,rv,r,t=reviewed_assigned();ins=login('inspector')
+ i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Not seen at the recorded time.'},status=201)
+ req=post(ins,'/cases/'+r['case_id']+'/closure-requests',{'expected_version':i['case_version'],'outcome':'not_observed_during_visit','note':'A timed finding, not safe air.','evidence_media_ids':[]})
+ with admin() as d:d.execute("UPDATE tasks SET status='rework' WHERE id=%s",(t['task_id'],))
+ for decision in ['approve','request_rework']:
+  res=rv.post('/api/v1/cases/'+r['case_id']+'/closure-decision',json={'expected_version':req['case_version'],'decision':decision,'reason':'Out-of-step task'},headers={'Idempotency-Key':str(uuid.uuid4())})
+  assert res.status_code==409,res.text
+ with transaction(TENANT) as d:assert one(d,'SELECT status FROM cases WHERE id=%s',(r['case_id'],))['status']=='closure_review'
+
+def test_case_queue_all_states_includes_terminal_cases_and_active_excludes_them():
+ rep,p,r=report();rv=login('reviewer')
+ post(rv,'/cases/'+r['case_id']+'/review',{'expected_version':1,'decision':'unsupported','visual_relevance':'not_relevant','note':'Synthetic unsupported disposition.'})
+ def seen(status):
+  cursor=None
+  for _ in range(100):
+   params={'site_id':str(SITE),'status':status,**({'cursor':cursor} if cursor else {})}
+   body=rv.get('/api/v1/cases',params=params).json()
+   if r['case_id'] in [x['id'] for x in body['data']]:return True
+   cursor=body.get('next_cursor')
+   if not cursor:return False
+  raise AssertionError('Queue pagination did not finish')
+ assert seen('all') and not seen('active')
+
 def test_e06_pending_proof_and_non_mitigation_disposition():
  rep,rv,r,t=reviewed_assigned();ins=login('inspector')
  i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Not seen at the recorded time; earlier evidence retained.'},status=201)

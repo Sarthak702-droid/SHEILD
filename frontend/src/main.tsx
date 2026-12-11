@@ -60,6 +60,10 @@ import {
   offlineShellReady,
   pauseForSignIn,
   prepare,
+  preparedSiteIds,
+  applyDraftConfig,
+  categoryOffered,
+  CATEGORY_RECHOOSE,
   putMeta,
   readActorEpoch,
   queueReport,
@@ -389,10 +393,18 @@ function App() {
       .catch(() => {
         if (active) setNotice({text: t('error.storage'), error: true});
       });
-    Promise.all([readMeta('config:' + user.id), offlineShellReady()])
-      .then(([config, shell]) => {
+    // "Prepared" means every field site has an unexpired cached configuration, not just the first.
+    const fieldSiteIds = preparedSiteIds(user);
+    Promise.all([
+      Promise.all(fieldSiteIds.map((siteId) => readMeta('config:' + user.id + ':' + siteId))),
+      offlineShellReady(),
+    ])
+      .then(([configs, shell]) => {
         if (!active) return;
-        const remaining = config ? new Date(config.expires_at).getTime() - Date.now() : 0;
+        const expiries = fieldSiteIds.map((siteId, i) =>
+          configs[i]?.site_id === siteId ? new Date(configs[i].expires_at).getTime() - Date.now() : 0,
+        );
+        const remaining = expiries.length ? Math.min(...expiries) : 0;
         setReady(shell && remaining > 0);
         if (shell && remaining > 0) expiry = setTimeout(() => setReady(false), Math.min(remaining, 2147483647));
       })
@@ -598,6 +610,8 @@ function App() {
       reload();
     } catch (e) {
       setNotice({text: (e as Error).message, error: true});
+      // A partial preparation still committed some sites and tasks; reload readiness without claiming success.
+      reload();
     }
   };
 
@@ -1122,6 +1136,18 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
   useEffect(() => {
     let cancelled = false;
+    // A slow or captive network must not keep Capture on its loading screen; fall back to cached config.
+    const refreshConfig = async (siteId: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const cfg = (await api('/bootstrap?site_id=' + siteId, {signal: controller.signal})).data;
+        await putMeta('config:' + user.id + ':' + siteId, cfg);
+        return cfg;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     (async () => {
       try {
         // Capture must open offline: wait briefly for a running prepare, then use local data.
@@ -1133,15 +1159,36 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
         if (d && d.owner === user.id && d.state === 'draft') {
           currentDraft.current = d;
           setDraft(d);
-          const cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
-          if (!cancelled && cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
+          let cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && d.site_id) {
+            try {
+              cachedCfg = await refreshConfig(d.site_id);
+            } catch {}
+          }
+          if (cancelled) return;
+          if (cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
+          // Site configuration changed since this draft was started: refresh its category choices on the
+          // latest stored copy. The restored draft is already shown; a failed refresh keeps it as it was.
+          try {
+            const updated = await applyDraftConfig(user.id, d.id, cachedCfg);
+            if (updated && !cancelled && currentDraft.current?.id === d.id) {
+              currentDraft.current = updated;
+              setDraft(updated);
+            }
+          } catch {}
         } else {
-          const fresh=makeDraft(user);
-          let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
-          if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
-          if(cancelled)return;
-          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event';setSiteGeofence(cfg.geofence||null)}
-          currentDraft.current=fresh;setDraft(fresh);
+          const defaultSite = sitesFor(user, 'report.create')[0]?.site_id || '';
+          let cfg = (await readMeta('config:' + user.id + ':' + defaultSite)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && defaultSite) {
+            try {
+              cfg = await refreshConfig(defaultSite);
+            } catch {}
+          }
+          if (cancelled) return;
+          const fresh = makeDraft(user, cfg);
+          if (cfg?.site_id === fresh.site_id) setSiteGeofence(cfg.geofence || null);
+          currentDraft.current = fresh;
+          setDraft(fresh);
         }
         setLoaded(true);
       } catch {
@@ -1250,6 +1297,11 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
     if (!usableLocation(current.location) && !landmarkVal.trim()) {
       nextFieldErrors.landmark = t('error.requiredLocation');
     }
+    if (!categoryOffered(current)) {
+      setError(CATEGORY_RECHOOSE);
+      categoryRef.current?.focus();
+      return;
+    }
     if (nextFieldErrors.observed || nextFieldErrors.landmark) {
       setFieldErrors(nextFieldErrors);
       setError(nextFieldErrors.landmark || nextFieldErrors.observed || t('error.fields'));
@@ -1297,6 +1349,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
             {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
           </select>
         </label>
+        {!draft.category_options && <Notice>Site categories have not been prepared offline for this site. Connect and prepare if your site uses custom categories.</Notice>}
         {!can(user, 'report.create', draft.site_id) && <Notice error>This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact your coordinator.</Notice>}
         {step === 1 ? (
           <>
@@ -1344,6 +1397,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                 value={draft.category}
                 onChange={(e) => change({category: e.target.value})}
               >
+                {!categoryOffered(draft) && <option value={draft.category} disabled>{draft.category} (no longer offered; choose another)</option>}
                 {(draft.category_options||[{code:'dust_event',label:t('report.dust')},{code:'road_condition',label:t('report.road')},{code:'other',label:t('report.other')}]).map(c=><option key={c.code} value={c.code}>{c.label}</option>)}
               </select>
             </label>
@@ -1974,6 +2028,8 @@ function Tasks({user, tick}: {user: User; tick: number}) {
       setError('');
     } catch (e) {
       setError((e as Error).message);
+      // Tasks may have been refreshed before a site failed; show what was committed.
+      setItems(await db.tasks.where('owner').equals(user.id).toArray().catch(() => items));
     } finally {
       setBusy(false);
     }
@@ -2499,7 +2555,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) => void}) {
   const reviewerMemberships = sitesFor(user, 'case.review');
   const [site, setSite] = useState(reviewerMemberships[0].site_id);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState('active');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [items, setItems] = useState<any[]>([]);
@@ -2511,6 +2567,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const priorityTime=useRef('');
   const prioritySnapshot=useRef('');
   const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   const load = async (cursor?: string, initialError = '') => {
     const request = ++sequence.current;
@@ -2528,6 +2585,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(status ? {status} : {}),
         ...(from ? {received_from: from} : {}),
         ...(to ? {received_to: to} : {}),
+        ...(from || to ? {tz} : {}),
         ...(cursor ? {cursor} : {}),
         ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
         ...(cursor&&priorityEnabled&&prioritySnapshot.current?{snapshot:prioritySnapshot.current}:{}),
@@ -2589,7 +2647,8 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         <label>
           Case state
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="">All states</option>
+            <option value="active">Active cases</option>
+            <option value="all">All states</option>
             {[
               'received',
               'under_review',

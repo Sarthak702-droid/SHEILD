@@ -34,7 +34,7 @@ def case_actions(user, case):
         return []
     state = case['status']
     actions = []
-    if state in ('received', 'under_review'): actions.append('review')
+    if state == 'received': actions.append('review')
     if state == 'under_review': actions.append('assign')
     if state == 'inspected': actions.append('mitigation-tasks')
     if state == 'closure_review' and str(case.get('proof_actor_id')) != str(user['id']): actions.append('closure-decision')

@@ -1,9 +1,7 @@
 import {test,expect,type Page} from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
-const root=path.resolve(import.meta.dirname,'../..');
-const creds=JSON.parse(fs.readFileSync(path.join(root,'.runtime/demo-accounts.json'),'utf8'));
-async function login(page:Page){await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill('reporter@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).toHaveURL('/app/report');await expect(page.locator('.field-checklist').getByText('Prepared',{exact:true})).toBeVisible()}
+import {getDemoAccounts} from './fixtures';
+test.beforeAll(()=>{getDemoAccounts()});
+async function login(page:Page){await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill('reporter@shield.demo');await page.getByLabel('Password',{exact:true}).fill(getDemoAccounts().password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).toHaveURL('/app/report');await expect(page.locator('.field-checklist').getByText('Prepared',{exact:true})).toBeVisible()}
 async function store(page:Page,table:string){return page.evaluate(async(table)=>{const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('shield-field-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});return new Promise<any[]>((resolve,reject)=>{const tx=db.transaction(table);const r=tx.objectStore(table).getAll();r.onsuccess=()=>{db.close();resolve(r.result)};r.onerror=()=>reject(r.error)})},table)}
 async function capture(page:Page){await page.getByRole('button',{name:'No photo / unsafe to capture'}).click();await page.getByLabel(/Landmark/).fill('SYNTHETIC E03 '+Date.now());await page.getByLabel(/What did you observe/).fill('Original immutable source note');await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL(/\/app\/reports\//);return page.url()}
 const problem=(status:number)=>({status,contentType:'application/problem+json',body:JSON.stringify({detail:status===401?'Sign in to send. Your local records are preserved.':status===403?'This action is outside your allowed site or role.':'A newer version exists. Reconcile your saved intent.'})});
@@ -30,7 +28,7 @@ for(const stage of ['session','report'])test('E03: 401 during '+stage+' pauses a
  const session=(await (await context.request.get('/api/v1/session')).json()).data;await context.request.post('/api/v1/session/logout',{data:{},headers:{Origin:process.env.SHIELD_TEST_URL||'http://127.0.0.1:4180','X-CSRF-Token':session.csrf_token}});
  // Expiring the offline grant must not remove the single-author boundary for unsent evidence.
  await page.evaluate(async()=>{const db=await new Promise<IDBDatabase>(resolve=>{const r=indexedDB.open('shield-field-v1');r.onsuccess=()=>resolve(r.result)});await new Promise<void>(resolve=>{const tx=db.transaction('meta','readwrite'),s=tx.objectStore('meta'),r=s.get('actor');r.onsuccess=()=>s.put({...r.result,value:{...r.result.value,offline_until:0}});tx.oncomplete=()=>{db.close();resolve()}})});
- await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill('reporter2@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('alert')).toContainText('original author');
+ await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill('reporter2@shield.demo');await page.getByLabel('Password',{exact:true}).fill(getDemoAccounts().password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('alert')).toContainText('original author');
  await login(page);await page.goto(url);await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByRole('heading',{name:'Report received',exact:true})).toBeVisible();await expect.poll(async()=>(await store(page,'outbox')).length).toBe(0);
 });
 
