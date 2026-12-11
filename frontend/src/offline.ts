@@ -81,7 +81,7 @@ export const putMeta = (key: string, value: any) => db.meta.put({ key, value });
 
 let storageEpoch = 0;
 let prepareSeq = 0;
-let inFlightPrepare: { key: string; promise: Promise<void> } | null = null;
+let inFlightPrepare: { seq: number; key: string; promise: Promise<void> } | null = null;
 
 export function currentStorageEpoch(): number {
   return storageEpoch;
@@ -89,6 +89,7 @@ export function currentStorageEpoch(): number {
 
 export function bumpStorageEpoch(): number {
   storageEpoch += 1;
+  prepareSeq += 1;
   inFlightPrepare = null;
   return storageEpoch;
 }
@@ -97,15 +98,13 @@ export async function cacheUser(u: User, expectedEpoch = storageEpoch) {
   if (expectedEpoch !== storageEpoch) return null;
   const { csrf_token, ...safe } = u;
   const record = { ...safe, offline_until: Date.now() + 24 * 3600000 };
+  let wrote = false;
   await db.transaction('rw', db.meta, async () => {
     if (expectedEpoch !== storageEpoch) return;
     await db.meta.put({ key: 'actor', value: record });
+    wrote = true;
   });
-  if (expectedEpoch !== storageEpoch) {
-    await db.meta.delete('actor').catch(() => {});
-    return null;
-  }
-  return safe;
+  return wrote && expectedEpoch === storageEpoch ? safe : null;
 }
 
 export async function cachedUser(): Promise<User | null> {
@@ -113,14 +112,14 @@ export async function cachedUser(): Promise<User | null> {
   return u && u.offline_until > Date.now() ? u : null;
 }
 
-export async function clearActorStorage(owner?: string): Promise<void> {
+export async function clearActorStorage(owner?: string): Promise<boolean> {
   bumpStorageEpoch();
   const hasOutbox = owner
     ? (await db.outbox.where('owner').equals(owner).count()) > 0
     : (await db.outbox.count()) > 0;
 
   await db.transaction('rw', db.meta, db.tasks, db.drafts, async () => {
-    // Always delete the cached actor record so startup never restores a signed-out session
+    // Always clear the cached actor record even if outbox items exist so startup never restores a signed-out session.
     await db.meta.delete('actor');
     if (owner) {
       await db.meta.delete('working:' + owner);
@@ -144,11 +143,14 @@ export async function clearActorStorage(owner?: string): Promise<void> {
       await db.meta.clear();
     }
   });
+  return !hasOutbox;
 }
 
 export async function waitForPrepare(): Promise<void> {
-  if (inFlightPrepare) {
-    await inFlightPrepare.promise.catch(() => {});
+  while (inFlightPrepare) {
+    const current = inFlightPrepare;
+    await current.promise.catch(() => {});
+    if (inFlightPrepare === current) break;
   }
 }
 
@@ -165,41 +167,36 @@ export async function prepare(u: User): Promise<void> {
 
   const seq = ++prepareSeq;
 
-  const run = (async () => {
-    // Verify actor ownership BEFORE pruning or mutating any actor-scoped storage
-    const existingActor = await readMeta('actor');
-    if (epoch !== storageEpoch || seq !== prepareSeq) return;
-    if (existingActor && existingActor.id !== u.id) {
-      await clearActorStorage(existingActor.id);
-      // Restore current epoch context for this user after clearing previous user's session
-      const nextEpoch = storageEpoch;
-      if (seq !== prepareSeq) return;
-      await cacheUser(u, nextEpoch);
-    }
+  const isCurrent = async (txCheck = false): Promise<boolean> => {
+    if (epoch !== storageEpoch || seq !== prepareSeq) return false;
+    const actor = txCheck ? (await db.meta.get('actor'))?.value : await readMeta('actor');
+    if (epoch !== storageEpoch || seq !== prepareSeq) return false;
+    if (actor && actor.id !== u.id) return false;
+    return true;
+  };
 
-    const activeEpoch = storageEpoch;
+  const run = (async () => {
+    // Verify actor ownership before touching any cached configuration or tasks
+    if (!(await isCurrent(false))) return;
+
     await ensureOfflineShell();
-    if (activeEpoch !== storageEpoch || seq !== prepareSeq) return;
+    if (!(await isCurrent(false))) return;
 
     const config = (await api('/bootstrap?site_id=' + site)).data;
-    if (activeEpoch !== storageEpoch || seq !== prepareSeq) return;
+    if (!(await isCurrent(false))) return;
 
     await db.transaction('rw', db.meta, async () => {
-      if (activeEpoch !== storageEpoch || seq !== prepareSeq) return;
-      const actorNow = await db.meta.get('actor');
-      if (actorNow?.value && actorNow.value.id !== u.id) return;
+      if (!(await isCurrent(true))) return;
       await db.meta.put({ key: 'config:' + u.id, value: config });
       await db.meta.put({ key: 'config:' + u.id + ':' + site, value: config });
     });
 
     if (can(u, 'task.assigned')) {
       const ts = (await api('/tasks?mine=true')).data;
-      if (activeEpoch !== storageEpoch || seq !== prepareSeq) return;
+      if (!(await isCurrent(false))) return;
 
       await db.transaction('rw', db.tasks, db.meta, async () => {
-        if (activeEpoch !== storageEpoch || seq !== prepareSeq) return;
-        const actorNow = await db.meta.get('actor');
-        if (actorNow?.value && actorNow.value.id !== u.id) return;
+        if (!(await isCurrent(true))) return;
         await db.tasks.where('owner').equals(u.id).delete();
         await db.tasks.bulkPut(
           ts.map((t: any) => ({
@@ -212,16 +209,16 @@ export async function prepare(u: User): Promise<void> {
       });
     }
 
-    if (navigator.storage?.persist) {
+    if (navigator.storage?.persist && (await isCurrent(false))) {
       await navigator.storage.persist().catch(() => false);
     }
   })().finally(() => {
-    if (inFlightPrepare?.key === dedupeKey && inFlightPrepare.promise === run) {
+    if (inFlightPrepare?.seq === seq) {
       inFlightPrepare = null;
     }
   });
 
-  inFlightPrepare = { key: dedupeKey, promise: run };
+  inFlightPrepare = { seq, key: dedupeKey, promise: run };
   return run;
 }
 
@@ -571,7 +568,7 @@ async function sendQueued(owner: string, manual: boolean) {
   }
 
   // Only cache the user if storageEpoch hasn't bumped (e.g., sign-out occurred during getSession)
-  if (epoch === storageEpoch && (await readMeta('actor'))) {
+  if (epoch === storageEpoch && (await readMeta('actor'))?.id === u.id) {
     await cacheUser(u, epoch);
   }
   await resumeSync(owner);

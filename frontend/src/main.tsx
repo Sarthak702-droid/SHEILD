@@ -526,9 +526,34 @@ function App() {
   };
 
   const signingOut = useRef(false);
-  const countTaskWorkDrafts = async (ownerId: string) => {
-    const keys = await db.meta.where('key').startsWith('taskwork:' + ownerId + ':').primaryKeys();
-    return keys.length;
+  const snapshotLocalDrafts = async (ownerId: string) => {
+    const [taskWorkEntries, reportDrafts] = await Promise.all([
+      db.meta.where('key').startsWith('taskwork:' + ownerId + ':').toArray(),
+      db.drafts
+        .where('owner')
+        .equals(ownerId)
+        .filter((d) => d.state === 'draft')
+        .toArray(),
+    ]);
+    const entries = new Map<string, string>();
+    for (const entry of taskWorkEntries) {
+      entries.set(entry.key, JSON.stringify(entry.value ?? null));
+    }
+    for (const d of reportDrafts) {
+      entries.set(
+        'draft:' + d.id,
+        JSON.stringify({
+          site_id: d.site_id,
+          category: d.category,
+          observed_at: d.observed_at,
+          landmark_text: d.landmark_text,
+          description: d.description,
+          location: d.location,
+          fileIds: d.files.map((f) => f.id),
+        }),
+      );
+    }
+    return entries;
   };
 
   const signOut = async () => {
@@ -542,9 +567,9 @@ function App() {
     }
     if (!mayLeavePage()) return;
     const ownerId = user?.id;
-    const preLogoutDraftCount = ownerId ? await countTaskWorkDrafts(ownerId) : 0;
     signingOut.current = true;
     try {
+      const preLogoutDrafts = ownerId ? await snapshotLocalDrafts(ownerId) : new Map<string, string>();
       try {
         await post('/session/logout', {});
       } catch (e) {
@@ -559,27 +584,31 @@ function App() {
         return;
       }
       if (ownerId) {
-        const postLogoutDraftCount = await countTaskWorkDrafts(ownerId);
-        if (postLogoutDraftCount > preLogoutDraftCount) {
+        const postLogoutDrafts = await snapshotLocalDrafts(ownerId);
+        let changedDraftCount = 0;
+        for (const [key, serialized] of postLogoutDrafts) {
+          if (preLogoutDrafts.get(key) !== serialized) {
+            changedDraftCount += 1;
+          }
+        }
+        if (changedDraftCount > 0) {
           const discard = window.confirm(
-            `New local task drafts (${postLogoutDraftCount}) were saved while signing out. Discard them and complete sign-out?`,
+            `New or updated local drafts (${changedDraftCount}) were saved while signing out. Discard them and complete sign-out?`,
           );
           if (!discard) {
-            await clearActorStorage(ownerId);
-            authGen.current += 1;
-            activeUserRef.current = null;
-            commitLeavingPage();
-            setUser(null);
-            setSyncNotice('');
-            setActiveSiteName('');
-            go('/login');
+            setNotice({
+              text: 'Sign-out canceled so your local draft was not discarded. Reauthenticate if your server session already ended.',
+              error: false,
+            });
             return;
           }
         }
       }
+      bumpStorageEpoch();
       authGen.current += 1;
       activeUserRef.current = null;
       await clearActorStorage(ownerId);
+      await db.meta.delete('actor').catch(() => {});
       commitLeavingPage();
       setUser(null);
       setSyncNotice('');
@@ -720,7 +749,7 @@ function App() {
       />
     );
   } else if (path === '/app/report' && canReport) {
-    content = <Capture key={user.id} user={user} onSaved={reload} />;
+    content = <Capture key={user.id} user={user} onSaved={reload} signingOutRef={signingOut} />;
   } else if (path === '/app/reports' && isField) {
     content = <OwnList user={user} tick={tick} />;
   } else if (reportId && isField) {
@@ -1190,7 +1219,15 @@ function InfoPage({privacy}: {privacy: boolean}) {
   );
 }
 
-function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
+function Capture({
+  user,
+  onSaved,
+  signingOutRef,
+}: {
+  user: User;
+  onSaved: () => void;
+  signingOutRef: React.MutableRefObject<boolean>;
+}) {
   const [draft, setDraft] = useState<Draft>(() => makeDraft(user));
   const [loaded, setLoaded] = useState(false);
   const [step, setStep] = useState(1);
@@ -1218,6 +1255,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   }, []);
 
   const persist = async (next: Draft) => {
+    if (signingOutRef.current) return;
     try {
       await saveDraft(next);
       if (currentDraft.current === next && !committed.current) {
@@ -1269,7 +1307,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   }, [user.id]);
 
   const change = (x: Partial<Draft>) => {
-    if (committed.current) return;
+    if (committed.current || signingOutRef.current) return;
     unsaved.current = true;
     setSaved('');
     const next = {...currentDraft.current, ...x};
