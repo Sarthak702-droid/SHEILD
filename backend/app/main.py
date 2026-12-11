@@ -32,7 +32,7 @@ def envelope(x,request=None):return {'data':safe(x),'request_id':request.state.r
 async def security(request,call_next):
     request.state.request_id=ident()
     response=await call_next(request)
-    response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'})
+    response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Permissions-Policy':'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()'})
     if PRODUCTION:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
     if getattr(request.state,'supabase_token',None) and response.status_code<400 and request.url.path!='/api/v1/session/logout':
