@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   AlertCircle,
@@ -24,16 +24,44 @@ import {Login} from './login';
 import {AccountSecurity} from './account-security';
 import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
 import {AccessWorkspace} from './access';
-import {Exports,ObservationMap,ReviewExtensions,PublicExplanation} from './extensions';
+import {Exports,ObservationMap,ReviewExtensions} from './extensions';
+import {Mark} from './brand';
+import heroImage from './landing/media/review-desktop.webp';
+import heroImageSmall from './landing/media/review-desktop-720.webp';
+
+const Landing = lazy(() => import('./landing/Landing'));
+
+// Visitors on the public landing route: start the landing chunk and its hero image
+// immediately so they load alongside the cached-session check instead of after it.
+if (location.pathname === '/' || location.pathname === '/about') {
+  void import('./landing/Landing');
+  const link = document.createElement('link');
+  link.rel = 'preload';
+  link.as = 'image';
+  link.href = heroImage;
+  link.setAttribute('imagesrcset', `${heroImageSmall} 720w, ${heroImage} 1440w`);
+  link.setAttribute('imagesizes', '(min-width: 1024px) 640px, calc(100vw - 32px)');
+  document.head.append(link);
+}
+import {evaluateClientGeofence, type GeofenceConfig} from './geofence';
 import {
+  bumpActorStorageEpoch,
   cacheUser,
   cachedUser,
+  clearActorStorage,
   db,
+  freezeActorWrites,
+  releaseActorWrites,
+  renewActorWrites,
+  readWorkGeneration,
+  draftHasContent,
+  taskWorkHasContent,
   makeDraft,
   offlineShellReady,
   pauseForSignIn,
   prepare,
   putMeta,
+  readActorEpoch,
   queueReport,
   queueResult,
   readMeta,
@@ -48,6 +76,7 @@ import {
   toFiles,
   usableLocation,
   validatePhotos,
+  waitForPrepare,
   type Draft,
   type LocalFile,
 } from './offline';
@@ -106,6 +135,11 @@ const labels: Record<string, string> = {
   suppression_activity_recorded: 'Suppression activity recorded',
   monitoring_requested: 'Monitoring requested',
   referral_recorded: 'Referral recorded',
+  inside_site: 'Inside site corridor',
+  buffer_zone: 'Buffer zone',
+  outside_site: 'Outside site boundary',
+  landmark_only: 'Landmark only',
+  unconfigured: 'No boundary configured',
 };
 
 const text = (v: string) => {
@@ -217,7 +251,7 @@ function focusInvalid(el: HTMLElement | null) {
 
 function App() {
   const [publicLanding,setPublicLanding]=useState<boolean|null>(null);
-  useEffect(()=>{const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(Boolean(r.data?.public_landing))).catch(()=>setPublicLanding(false));return()=>controller.abort()},[]);
+  useEffect(()=>{const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(r.data?.public_landing!==false)).catch(()=>setPublicLanding(true));return()=>controller.abort()},[]);
   const path = usePath();
   const [user, setUser] = useState<User | null>(null);
   const authGen = useRef(0);
@@ -248,10 +282,13 @@ function App() {
     let active = true;
     const refresh = async () => {
       if (!navigator.onLine || await readMeta('sync-pause:' + user.id).catch(() => true)) return;
+      // Captured before the request: a sign-out in any tab meanwhile must win over this response.
+      const epoch = await readActorEpoch();
       try {
         const fresh = await getSession();
         if (!active || fresh.id !== user.id) return;
-        await cacheUser(fresh);
+        // false: another tab signed out or switched actor after this refresh began.
+        if (!(await cacheUser(fresh, epoch))) return;
         if (active && JSON.stringify(fresh.memberships) !== JSON.stringify(user.memberships)) setUser(fresh);
       } catch (error) {
         if (active && error instanceof ApiError && error.status === 401) {
@@ -260,7 +297,7 @@ function App() {
         }
         if (active && error instanceof ApiError && error.status === 403) {
           const denied = {...user, memberships: []};
-          await cacheUser(denied);
+          if (!(await cacheUser(denied, epoch))) return;
           if (active) {setUser(denied); setSyncNotice(error.message)}
         }
       }
@@ -298,6 +335,7 @@ function App() {
 
   useEffect(() => {
     (async () => {
+      let epoch: number | undefined;
       try {
         const cfg = await authConfig();
         const bearer = cfg.mode === 'supabase' ? await authorization().catch(() => undefined) : undefined;
@@ -306,6 +344,8 @@ function App() {
           setUser(await cachedUser());
           return;
         }
+        // Captured before the request: a sign-out in another tab meanwhile must win.
+        epoch = await readActorEpoch();
         const u = await getSession();
         const cached = await cachedUser();
         if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
@@ -317,15 +357,14 @@ function App() {
           });
         } else {
           authGen.current += 1;
-          setUser(u);
-          await cacheUser(u);
+          // false: another tab signed out or switched actor; follow the device's actor instead.
+          setUser((await cacheUser(u, epoch)) ? u : await cachedUser());
         }
       } catch (error) {
         const cached = await cachedUser();
         if (error instanceof ApiError && error.status === 403) {
           const denied = cached ? {...cached, memberships: []} : null;
-          if (denied) await cacheUser(denied);
-          setUser(denied);
+          setUser(denied && (await cacheUser(denied, epoch)) ? denied : await cachedUser());
           setNotice({text: error.message, error: true});
         } else setUser(cached);
       } finally {
@@ -392,22 +431,30 @@ function App() {
       removeEventListener('online', reconnect);
     };
   }, [user]);
-
   useEffect(() => {
-    if (loading || (path==='/' && publicLanding===null)) return;
-    if (path === '/' || path === '/app' || path === '/dashboard') {
-      go(user ? defaultRoute(user) : path==='/'&&publicLanding ? '/about' : '/login');
+    if (loading) return;
+    if (user && (path === '/' || path === '/about' || path === '/app' || path === '/dashboard')) {
+      go(defaultRoute(user));
+      return;
     }
-  }, [path, user, loading,publicLanding]);
+    if (!user && (path === '/app' || path === '/dashboard')) go('/login');
+    if (!user && (path === '/' || path === '/about') && publicLanding === false) go('/login');
+  }, [path, user, loading, publicLanding]);
 
   const signIn = async (u: User) => {
+    // Queued evidence must be sent by its author. Unsent drafts and task work of another actor
+    // are kept by cacheUser() and stay invisible to this one.
     if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
       await post('/session/logout', {});
       throw new Error('This device has unsent evidence. Sign in as its original author before switching accounts.');
     }
     authGen.current += 1;
+    if (!(await cacheUser(u))) {
+      // Another tab signed out or switched actor meanwhile: do not leave this session behind.
+      await post('/session/logout', {}).catch(() => {});
+      throw new Error('Another tab changed who is signed in on this device. Sign in again.');
+    }
     activeUserRef.current = u;
-    await cacheUser(u);
     await resumeSync(u.id);
     setUser(u);
     setNotice(null);
@@ -432,8 +479,35 @@ function App() {
       return;
     }
     if (!mayLeavePage()) return;
+    // Freeze local work writes first: anything saved after this count could otherwise be
+    // deleted without appearing in the confirmation below.
     signingOut.current = true;
+    let freezeToken = '';
+    let workGen = 0;
     try {
+      freezeToken = await freezeActorWrites();
+      workGen = await readWorkGeneration();
+      if (user) {
+        const unsentWork = async () => {
+          const drafts = await db.drafts.where('owner').equals(user.id).filter(draftHasContent).count();
+          const taskWork = await db.meta
+            .filter((entry) => entry.key.startsWith('taskwork:' + user.id + ':') && taskWorkHasContent(entry.value))
+            .count();
+          return drafts + taskWork;
+        };
+        const before = await unsentWork();
+        if (
+          before > 0 &&
+          !window.confirm(
+            'You have saved offline draft work on this device that has not been queued or sent. Signing out will discard those local drafts and photos. Sign out anyway?',
+          )
+        ) {
+          return;
+        }
+      }
+      // The freeze lapses after a bounded interval; a confirmation left open longer than that
+      // lets other tabs save. Re-arm the hold; it refuses if any work was committed meanwhile.
+      await renewActorWrites(freezeToken, workGen);
       try {
         await post('/session/logout', {});
       } catch (e) {
@@ -450,7 +524,16 @@ function App() {
       authGen.current += 1;
       activeUserRef.current = null;
       await securityCacheWrite.current?.catch(()=>{});
-      await db.meta.delete('actor');
+      await bumpActorStorageEpoch();
+      // Logout can outlast the hold: the clear rechecks the confirmed generation atomically with
+      // its deletes. If work was saved meanwhile, keep it and only drop the cached actor.
+      if (!(await clearActorStorage(undefined, false, user?.id, workGen))) {
+        await db.meta.delete('actor');
+        setNotice({
+          text: 'Signed out. Draft work saved during sign-out was kept on this device.',
+          error: false,
+        });
+      }
       commitLeavingPage();
       setUser(null);
       setSyncNotice('');
@@ -459,6 +542,7 @@ function App() {
     } catch (e) {
       setNotice({text: (e as Error).message, error: true});
     } finally {
+      if (freezeToken) await releaseActorWrites(freezeToken).catch(() => {});
       signingOut.current = false;
     }
   };
@@ -471,7 +555,10 @@ function App() {
       setSyncNotice('');
       reload();
     } catch (e) {
-      setNotice({text: (e as Error).message, error: true});
+      // A paused outbox (401/403) is a sign-in state, not a fault: show the same
+      // status notice the automatic pass uses, with its sign-in link.
+      if (e instanceof ApiError && [401, 403].includes(e.status)) setSyncNotice(e.message);
+      else setNotice({text: (e as Error).message, error: true});
     }
   };
 
@@ -499,13 +586,32 @@ function App() {
   if (loading) {
     return (
       <div className="boot">
-        <Shield size={40} aria-hidden="true" />
+        <Mark size={40} />
         <p>Opening SHIELD…</p>
       </div>
     );
   }
 
-  const publicPage = path === '/help' || path === '/privacy' || (path === '/about' && publicLanding===true);
+  // Fail-open by design: the landing page is static public content, so it renders while
+  // the public config is still loading or unreachable. Only an explicit public_landing:false
+  // redirects to sign-in once the config resolves.
+  const landingPage = !user && (path === '/' || path === '/about') && publicLanding !== false;
+  if (landingPage) {
+    return (
+      <Suspense
+        fallback={
+          <div className="boot">
+            <Mark size={40} />
+            <p>Opening SHIELD…</p>
+          </div>
+        }
+      >
+        <Landing navigate={go} />
+      </Suspense>
+    );
+  }
+
+  const publicPage = path === '/help' || path === '/privacy';
   const tail = (prefix: string) => {
     if (!path.startsWith(prefix)) return '';
     const id = path.slice(prefix.length);
@@ -524,7 +630,7 @@ function App() {
 
   let content: React.ReactNode;
   if (publicPage) {
-    content = path === '/about' ? <PublicExplanation/> : <InfoPage privacy={path === '/privacy'} />;
+    content = <InfoPage privacy={path === '/privacy'} />;
   } else if (path === '/auth/callback') {
     content = <AuthCallback onLogin={signIn} />;
   } else if (path === '/login' || !user) {
@@ -544,9 +650,12 @@ function App() {
         key={user.id}
         onSession={async (u) => {
           if (authGen.current !== gen || signingOut.current || u.id !== expectedUserId) return;
+          // false: another tab signed out or switched actor; nothing was written.
           const pending=cacheUser(u);
           securityCacheWrite.current=pending;
-          try{await pending}finally{if(securityCacheWrite.current===pending)securityCacheWrite.current=null}
+          let cached=false;
+          try{cached=await pending}finally{if(securityCacheWrite.current===pending)securityCacheWrite.current=null}
+          if (!cached) return;
           if (authGen.current !== gen || signingOut.current) {
             if (!signingOut.current && activeUserRef.current) await cacheUser(activeUserRef.current);
             // Only completed sign-out owns actor deletion. A failed in-flight
@@ -557,7 +666,7 @@ function App() {
         }}
       />
     );
-  } else if (!isField && !isReviewer && !isAdmin) {
+  } else if (!isField && !isReviewer && !isAdmin && !canSettings) {
     content = (
       <div className="reading">
         <Heading
@@ -586,7 +695,7 @@ function App() {
   } else if (path === '/app/tasks' && hasTasks) {
     content = <Tasks user={user} tick={tick} />;
   } else if (taskId && hasTasks) {
-    content = <TaskDetail key={path} user={user} id={taskId} onSaved={reload} />;
+    content = <TaskDetail key={user.id + ':' + taskId} user={user} id={taskId} onSaved={reload} />;
   } else if (path === '/console/exports' && user && can(user,'export.create')) {
     content = <Exports user={user}/>;
   } else if (path === '/console/map' && user && sitesFor(user,'case.review').some(m=>m.features?.observation_map)) {
@@ -618,15 +727,26 @@ function App() {
 
   return (
     <div className={consoleView ? 'layout console' : fieldShell ? 'layout field-shell' : 'layout'}>
-      <a className="skip-link" href="#main">
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(e) => {
+          // Fragment navigation alone does not reliably move focus to a tabindex=-1 target.
+          const target = document.getElementById('main');
+          if (!target) return;
+          e.preventDefault();
+          target.focus();
+          target.scrollIntoView({block: 'start'});
+        }}
+      >
         Skip to main content
       </a>
       <div className="demo-strip">
         Synthetic demonstration · no live sponsor response · photos are not AQI measurements
       </div>
       <header className="app-header">
-        <Link to={user ? defaultRoute(user) : '/login'} className="logo">
-          <Shield size={28} aria-hidden="true" />
+        <Link to={user ? defaultRoute(user) : '/'} className="logo">
+          <Mark size={30} />
           <span>
             SHIELD<small>Field evidence. Accountable response.</small>
           </span>
@@ -931,6 +1051,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   const [fieldErrors, setFieldErrors] = useState<{landmark?: string; observed?: string}>({});
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
+  const [siteGeofence, setSiteGeofence] = useState<GeofenceConfig | null>(null);
 
   const categoryRef = useRef<HTMLSelectElement>(null);
   const landmarkRef = useRef<HTMLInputElement>(null);
@@ -942,6 +1063,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   const committed = useRef(false);
   const unsaved = useRef(false);
   const gpsGen = useRef(0);
+  const siteChangeGen = useRef(0);
   useUnsavedWork(unsaved);
 
   const persist = async (next: Draft) => {
@@ -962,18 +1084,23 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
     let cancelled = false;
     (async () => {
       try {
+        // Capture must open offline: wait briefly for a running prepare, then use local data.
+        await waitForPrepare(3000);
+        if (cancelled) return;
         const id = await readMeta('working:' + user.id);
         const d = id ? await db.drafts.get(id) : null;
         if (cancelled) return;
         if (d && d.owner === user.id && d.state === 'draft') {
           currentDraft.current = d;
           setDraft(d);
+          const cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
+          if (!cancelled && cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
         } else {
           const fresh=makeDraft(user);
           let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
           if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
           if(cancelled)return;
-          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event'}
+          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event';setSiteGeofence(cfg.geofence||null)}
           currentDraft.current=fresh;setDraft(fresh);
         }
         setLoaded(true);
@@ -1126,7 +1253,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
       {error && <Notice error>{error}</Notice>}
       <form onSubmit={submit} noValidate className="panel capture-form">
         <label>Reporting site
-          <select value={draft.site_id} onChange={async e => {const site=e.target.value;try{let cfg=await readMeta('config:'+user.id+':'+site);if(navigator.onLine)cfg=(await api('/bootstrap?site_id='+site)).data;if(!cfg)throw new Error('Connect and prepare this site before switching.');await putMeta('config:'+user.id+':'+site,cfg);change({site_id:site,config_revision:cfg.config_revision||1,category_options:cfg.configuration?.categories,category:cfg.configuration?.categories?.[0]?.code||'dust_event'})}catch(error){setError((error as Error).message)}}} disabled={busy}>
+          <select value={draft.site_id} onChange={async e => {const site=e.target.value;const gen=++siteChangeGen.current;try{let cfg=await readMeta('config:'+user.id+':'+site);if(navigator.onLine){try{cfg=(await api('/bootstrap?site_id='+site)).data}catch(err){if(!cfg)throw err}}if(gen!==siteChangeGen.current)return;if(!cfg)throw new Error('Connect and prepare this site before switching.');await putMeta('config:'+user.id+':'+site,cfg);if(gen!==siteChangeGen.current)return;setSiteGeofence(cfg.geofence||null);change({site_id:site,config_revision:cfg.config_revision||1,category_options:cfg.configuration?.categories,category:cfg.configuration?.categories?.[0]?.code||'dust_event'})}catch(error){if(gen===siteChangeGen.current)setError((error as Error).message)}}} disabled={busy}>
             {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
           </select>
         </label>
@@ -1217,20 +1344,34 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                 {t('action.gps')}
               </button>
             </div>
-            {draft.location && (
-              <Notice>
-                Approximate device location ±{Math.round(draft.location.accuracy_m)} m. Source: GPS.{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    gpsGen.current++;
-                    change({location: undefined});
-                  }}
-                >
-                  {t('action.removeLocation')}
-                </button>
-              </Notice>
-            )}
+            {draft.location && (() => {
+              const clientGeo = evaluateClientGeofence(draft.location.longitude, draft.location.latitude, siteGeofence);
+              return (
+                <>
+                  <Notice>
+                    Approximate device location ±{Math.round(draft.location.accuracy_m)} m. Source: GPS.{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        gpsGen.current++;
+                        change({location: undefined});
+                      }}
+                    >
+                      {t('action.removeLocation')}
+                    </button>
+                  </Notice>
+                  {clientGeo.status !== 'unconfigured' && (
+                    <Notice>
+                      {clientGeo.status === 'inside_site'
+                        ? 'Inside site corridor boundary.'
+                        : clientGeo.status === 'buffer_zone'
+                          ? `Within site buffer zone (~${clientGeo.distance_m} m from corridor).`
+                          : `Outside configured site boundary (~${clientGeo.distance_m} m away) — report will still be accepted and flagged for review.`}
+                    </Notice>
+                  )}
+                </>
+              );
+            })()}
 
             <label htmlFor="capture-landmark">
               {t('report.landmark')}{' '}
@@ -1876,6 +2017,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     exception: '',
   });
   const [files, setFiles] = useState<LocalFile[]>([]);
+  const [visitLocation, setVisitLocation] = useState<{longitude: number; latitude: number; accuracy_m: number; source: string} | null>(null);
   const [error, setError] = useState('');
   const [versionPrompt, setVersionPrompt] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{at?: string; note?: string; exception?: string}>({});
@@ -1888,6 +2030,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   const exceptionRef = useRef<HTMLTextAreaElement>(null);
   const draftBaseVersion = useRef<number | null>(null);
   const draftLoaded = useRef(false);
+  const visitGpsGen = useRef(0);
   const unsaved = useRef(false);
   useUnsavedWork(unsaved);
 
@@ -1943,12 +2086,15 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   };
 
   useEffect(() => {
+    visitGpsGen.current += 1;
+    setVisitLocation(null);
     void load();
     readMeta('taskwork:' + user.id + ':' + id)
       .then((d) => {
         if (d) {
           setForm(d.form);
           setFiles(d.files);
+          setVisitLocation(d.visitLocation ?? null);
           if (typeof d.base_version === 'number') {
             draftBaseVersion.current = d.base_version;
           }
@@ -1966,6 +2112,9 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         draftLoaded.current = true;
         setLoaded(true);
       });
+    return () => {
+      visitGpsGen.current += 1;
+    };
   }, [id, user.id]);
 
   useEffect(() => {
@@ -1989,6 +2138,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         putMeta('taskwork:' + user.id + ':' + id, {
           form,
           files,
+          visitLocation,
           ...(draftBaseVersion.current !== null ? {base_version: draftBaseVersion.current} : {}),
         })
           .then(() => {
@@ -2003,7 +2153,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
       active = false;
       clearTimeout(timer);
     };
-  }, [form, files, loaded, user.id, id]);
+  }, [form, files, visitLocation, loaded, user.id, id]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -2037,6 +2187,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
       const payload = {
         expected_version: task.version,
         note: form.note,
+        ...(visitLocation ? {location: visitLocation} : {}),
         ...(task.kind === 'inspection'
           ? {finding: form.finding, visited_at: toIso(form.at)}
           : {action_type: task.action_type, occurred_at: toIso(form.at)}),
@@ -2237,6 +2388,58 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
           </div>
         )}
 
+        <div className="location-block">
+          <div>
+            <h3>Visit GPS <span className="optional">(optional)</span></h3>
+            <p>Record field proximity relative to the reported site without blocking offline submission.</p>
+          </div>
+          <button
+            type="button"
+            className="button secondary"
+            onClick={() => {
+              if (!navigator.geolocation) {
+                setError(t('error.location'));
+                return;
+              }
+              const gen = ++visitGpsGen.current;
+              navigator.geolocation.getCurrentPosition(
+                (p) => {
+                  if (gen !== visitGpsGen.current) return;
+                  const loc = {
+                    longitude: p.coords.longitude,
+                    latitude: p.coords.latitude,
+                    accuracy_m: p.coords.accuracy,
+                    source: 'device_gps',
+                  };
+                  if (usableLocation(loc)) setVisitLocation(loc);
+                  else setError(t('error.location'));
+                },
+                () => {
+                  if (gen === visitGpsGen.current) setError(t('error.location'));
+                },
+                {timeout: 8000, enableHighAccuracy: false},
+              );
+            }}
+          >
+            <MapPin size={17} aria-hidden="true" />
+            Capture visit GPS
+          </button>
+        </div>
+        {visitLocation && (
+          <Notice>
+            Visit location ±{Math.round(visitLocation.accuracy_m)} m recorded.{' '}
+            <button
+              type="button"
+              onClick={() => {
+                visitGpsGen.current += 1;
+                setVisitLocation(null);
+              }}
+            >
+              Remove visit GPS
+            </button>
+          </Notice>
+        )}
+
         <Notice>
           Saving here creates pending local intent. Only accepted server results are submitted; a
           separate reviewer decides closure.
@@ -2266,17 +2469,19 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const [refreshed, setRefreshed] = useState('');
   const sequence = useRef(0);
   const priorityTime=useRef('');
+  const prioritySnapshot=useRef('');
   const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
 
-  const load = async (cursor?: string) => {
+  const load = async (cursor?: string, initialError = '') => {
     const request = ++sequence.current;
     if (!cursor) {
       priorityTime.current = '';
+      prioritySnapshot.current = '';
       setItems([]);
       setNext(null);
     }
     setBusy(true);
-    setError('');
+    setError(initialError);
     try {
       const p = new URLSearchParams({
         site_id: site,
@@ -2285,10 +2490,12 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(to ? {received_to: to} : {}),
         ...(cursor ? {cursor} : {}),
         ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
+        ...(cursor&&priorityEnabled&&prioritySnapshot.current?{snapshot:prioritySnapshot.current}:{}),
       });
       const r = await api(priorityEnabled ? '/sites/'+site+'/priority-queue?'+p.toString().replace('site_id='+site+'&','').replace('site_id='+site,'') : '/cases?' + p);
       if (request !== sequence.current) return;
       if (r.as_of) priorityTime.current = r.as_of;
+      if (r.snapshot) prioritySnapshot.current = r.snapshot;
       const activeSite = reviewerMemberships.find((m) => m.site_id === site);
       if (activeSite && onSiteChange) onSiteChange(activeSite.site_name);
       setItems((previous) =>
@@ -2296,8 +2503,16 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
       );
       setNext(r.next_cursor);
       setRefreshed(new Date().toISOString());
-    } catch (e) {
-      if (request === sequence.current) setError((e as Error).message);
+     } catch (e) {
+      if (request !== sequence.current) return;
+      if (cursor && e instanceof ApiError && e.status === 409) {
+        priorityTime.current = '';
+        prioritySnapshot.current = '';
+        setNext(null);
+        void load(undefined, 'Queue order changed while paging. Reloaded from page 1.');
+        return;
+      }
+      setError((e as Error).message);
     } finally {
       if (request === sequence.current) setBusy(false);
     }
@@ -2581,6 +2796,21 @@ function CaseDetail({user, id}: {user: User; id: string}) {
                 }
               />
               <Fact label="Accuracy" value={r.accuracy_m ? `±${Math.round(r.accuracy_m)} m` : 'Unknown / landmark'} />
+              <Fact
+                label="Geofence"
+                value={
+                  text(r.geofence_status || 'unconfigured') +
+                  (r.boundary_distance_m != null && r.geofence_status !== 'inside_site'
+                    ? ` (${Math.round(r.boundary_distance_m)} m from corridor)`
+                    : '')
+                }
+              />
+              {r.nearest_sensitive && (
+                <Fact
+                  label="Nearest sensitive place"
+                  value={`${r.nearest_sensitive.name} (${r.nearest_sensitive.kind}) · ${Math.round(r.nearest_sensitive.distance_m)} m · ${r.nearest_sensitive.verified ? 'Verified' : 'Unverified'}`}
+                />
+              )}
             </div>
             <p className="source-note">{r.description || 'No additional note.'}</p>
             <p className="small">
@@ -2685,7 +2915,10 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               <div key={v.id}>
                 <h3>{text(v.payload.finding || v.payload.action_type)}</h3>
                 <p>{v.payload.note}</p>
-                <small>{time(v.payload.visited_at || v.payload.occurred_at)}</small>
+                <small>
+                  {time(v.payload.visited_at || v.payload.occurred_at)}
+                  {v.visit_distance_m != null ? ` · visit proximity ${Math.round(v.visit_distance_m)} m from report` : ''}
+                </small>
                 {v.payload.evidence_media_ids.map((mid: string) => (
                   <RemoteImage key={mid} id={mid} />
                 ))}

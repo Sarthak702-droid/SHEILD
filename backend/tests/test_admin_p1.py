@@ -36,15 +36,25 @@ def test_configuration_proposal_owner_approval_immutable_history_and_old_revisio
         data={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':'2026-12-05T00:00:00Z','landmark_text':'SYNTHETIC P1 offline policy','category':category}
         if revision:data['config_revision']=revision
         return reporter.post('/api/v1/reports',json=data,headers={'Idempotency-Key':str(uuid.uuid4())})
-    assert report('dust_event').status_code==201 # Original clients remain valid.
+    # Current choices resolve latest; canonical pre-revision offline clients retain v1.
+    legacy=report('dust_event');assert legacy.status_code==201
+    with admin() as c:assert c.execute('SELECT config_revision FROM reports WHERE id=%s',(legacy.json()['data']['report_id'],)).fetchone()['config_revision']==1
+    unversioned=report('p1_custom');assert unversioned.status_code==201,unversioned.text
+    with admin() as c:assert c.execute('SELECT config_revision FROM reports WHERE id=%s',(unversioned.json()['data']['report_id'],)).fetchone()['config_revision']==published['version']
     assert report('p1_custom',published['version']).status_code==201
-    assert report('p1_custom').status_code==422
+    retry={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':'2026-12-05T00:00:00Z','landmark_text':'SYNTHETIC P1 retry','category':'p1_custom'};retry_key=str(uuid.uuid4())
+    first=reporter.post('/api/v1/reports',json=retry,headers={'Idempotency-Key':retry_key});assert first.status_code==201
     assert report('forged_category',published['version']).status_code==422
     assert owner.post('/api/v1'+route+'/proposals',json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==409
     # Restore defaults via another genuine revision, retaining both old snapshots.
     current=published['version'];restore=post(owner,route+'/proposals',{'expected_version':current,'configuration':DEFAULT,'reason':'Restore synthetic test defaults'})
     post(owner,route+'/'+str(restore['version'])+'/publish',{'expected_version':current,'reason':'Owner approved restored defaults'})
     assert report('p1_custom',published['version']).status_code==201
+    assert report('p1_custom').status_code==422
+    # Retrying an accepted report after a later publication replays its receipt (#31).
+    for key in (retry_key,str(uuid.uuid4())):
+        again=reporter.post('/api/v1/reports',json=retry,headers={'Idempotency-Key':key})
+        assert again.status_code==201,again.text;assert again.json()['data']['report_id']==first.json()['data']['report_id']
 
 
 def test_admin_without_explicit_owner_cannot_publish_and_wrong_site_is_denied(sandbox):

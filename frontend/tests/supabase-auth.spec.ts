@@ -277,8 +277,10 @@ for(const logoutStatus of [200,503])test(`MFA cache write racing ${logoutStatus}
  await mfaFixture(page);
  await page.evaluate(()=>new Promise<void>((resolve,reject)=>{
   const windowState=window as any;windowState.__releaseActorWrite=false;windowState.__actorWriteStarted=false;
-  const original=IDBObjectStore.prototype.put;
+  const original=IDBObjectStore.prototype.put,originalGet=IDBObjectStore.prototype.get;
   IDBObjectStore.prototype.put=function(value:any,...args:any[]){if(this.name==='meta'&&value?.key==='actor')windowState.__actorWriteStarted=true;return original.call(this,value,...args as [IDBValidKey])};
+  // cacheUser first reads the actor epoch, so that blocked read already marks the cache write as in flight.
+  IDBObjectStore.prototype.get=function(query:any){if(this.name==='meta'&&query==='actor-epoch')windowState.__actorWriteStarted=true;return originalGet.call(this,query)};
   const open=indexedDB.open('shield-field-v1');open.onerror=()=>reject(open.error);
   open.onsuccess=()=>{const database=open.result,transaction=database.transaction('meta','readwrite');transaction.oncomplete=()=>database.close();const hold=()=>{const request=transaction.objectStore('meta').get('actor');request.onsuccess=()=>{if(!windowState.__releaseActorWrite)hold()}};hold();resolve()};
  }));
@@ -286,8 +288,11 @@ for(const logoutStatus of [200,503])test(`MFA cache write racing ${logoutStatus}
  await page.route('**/api/v1/session/logout',async route=>{logoutStarted=true;await gate;return route.fulfill({status:logoutStatus,json:logoutStatus===200?{data:{signed_out:true}}:{detail:'Fixture logout failed'}})});
  await page.getByLabel('Authenticator code',{exact:true}).fill('123456');await page.getByRole('button',{name:'Verify authenticator',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).__actorWriteStarted)).toBe(true);
- await page.getByRole('button',{name:'Sign out',exact:true}).click();await expect.poll(()=>logoutStarted).toBe(true);
+ // Sign-out first records its barrier in the held meta store, so the logout request can only
+ // start once the blocked cache write is released; the request itself stays gated below.
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();
  await page.evaluate(()=>{(window as any).__releaseActorWrite=true});
+ await expect.poll(()=>logoutStarted).toBe(true);
  await expect(page.getByRole('status').filter({hasText:'Authenticator verified'})).toBeVisible();
  releaseLogout();
  if(logoutStatus===200)await expect(page).toHaveURL('/login');else await expect(page.getByRole('alert').filter({hasText:'Fixture logout failed'})).toBeVisible();

@@ -37,10 +37,12 @@ test('E07/E10/E17 optional tools publish, map links, unknown priority and unavai
  let toolsPublished=false;
  try{
   await login(admin,'admin');await admin.getByRole('link',{name:'Settings',exact:true}).click();toolsPublished=true;await publishOptionalTools(admin,true,'Synthetic optional tools','Synthetic owner approves optional tools');
+  await review.route('**/api/v1/cases/*/priority',async route=>{if(route.request().method()!=='GET')return route.continue();const response=await route.fetch();const data=await response.json();data.data.suggested_sensitive={name:'SYNTHETIC long sensitive-place name for small-screen recovery',kind:'school',distance_m:198,verified:true,source:'Synthetic provenance with a long source identifier '+('reference_'.repeat(12))};await route.fulfill({response,json:data})});
   await login(review,'reviewer');await expect(review.getByText(/Inspection rule band/)).toBeVisible();await review.getByRole('link',{name:'Map',exact:true}).click();await expect(review.getByRole('heading',{name:'Observation map',exact:true})).toBeVisible();await expect(review.getByText('Reported observations; not a measured pollution surface',{exact:true})).toBeVisible();await review.getByRole('link',{name:'Review queue',exact:true}).click();await review.locator('.queue-list a').first().click();await expect(review.getByRole('heading',{name:'Inspection priority',exact:true})).toBeVisible();await expect(review.getByText(/needs_review/).first()).toBeVisible();await review.getByText('Visual-cue assistance',{exact:true}).click();await expect(review.getByText(/No evaluated, licensed local model/)).toBeVisible();await review.setViewportSize({width:360,height:800});expect(await review.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   // Restore tools through an approved new revision, retaining audit/history.
   await publishOptionalTools(admin,false,'Restore default-off tools','Restore approved defaults');toolsPublished=false;
   await review.reload();
+  await expect(review.getByRole('complementary',{name:'Review workspace'}).getByRole('link',{name:'Review queue',exact:true})).toBeVisible();
   await expect(review.getByRole('link',{name:'Map',exact:true})).toHaveCount(0);
   await review.goto('/console/review');
   await expect(review.getByText('Needs review first, then received time / ID',{exact:true})).toBeVisible();
@@ -61,21 +63,20 @@ test('E12 local account security is honest and does not enroll a real factor',as
  await expect(page.getByRole('heading',{name:'Account security',exact:true})).toBeVisible();
  await expect(page.getByText(/Local synthetic demo accounts do not enroll/)).toBeVisible();
 });
-test('E16 default-off redirects to sign-in and opt-in explanation routes to implemented sign-in, help and privacy',async({page})=>{
+test('E16 public landing is served at / by default, and explicit opt-out routes to implemented sign-in',async({page})=>{
  await page.goto('/');
- await expect(page).toHaveURL('/login');
- await page.goto('/about');
- await expect(page.getByRole('heading',{name:'Sign in to SHIELD',exact:true})).toBeVisible();
- await expect(page.getByRole('heading',{name:'Who uses it',exact:true})).toHaveCount(0);
- await page.route('**/api/v1/public/config',r=>r.fulfill({json:{data:{public_landing:true}}}));
- await page.goto('/');
- await expect(page).toHaveURL('/about');
- await expect(page.getByRole('heading',{name:'Who uses it',exact:true})).toBeVisible();
- await page.locator('main').getByRole('link',{name:'Help',exact:true}).click();
+ await expect(page).toHaveURL('/');
+ await expect(page.getByRole('heading',{level:1})).toContainText('Prove what happened next.');
+ await page.locator('main').getByRole('link',{name:'Read the help guide',exact:true}).click();
  await expect(page).toHaveURL('/help');
  await page.goto('/about');
  await expect(page).toHaveURL('/about');
- await expect(page.getByRole('heading',{name:'Who uses it',exact:true})).toBeVisible();
- await page.getByRole('link',{name:'Sign in',exact:true}).click();
+ await page.getByRole('navigation',{name:'Site'}).getByRole('link',{name:'Sign in',exact:true}).click();
+ await expect(page).toHaveURL('/login');
+ await expect(page.getByRole('heading',{name:'Sign in to SHIELD',exact:true})).toBeVisible();
+ await page.route('**/api/v1/public/config',r=>r.fulfill({json:{data:{public_landing:false}}}));
+ await page.goto('/');
+ await expect(page).toHaveURL('/login');
+ await page.goto('/about');
  await expect(page).toHaveURL('/login');
 });

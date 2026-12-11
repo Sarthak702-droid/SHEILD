@@ -14,7 +14,7 @@ services:
     ports:
       - "127.0.0.1:4180:4180"
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:4180/api/v1/health/ready')"]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:4180/api/v1/health/ready')\""]
       interval: 10s
       timeout: 3s
       retries: 10

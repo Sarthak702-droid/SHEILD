@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,post,type User} from './api';
 import {can,roleLabels} from './permissions';
+import {isValidBoundaryGeoJson} from './geofence';
 
 type Invite={id:string;email:string;display_name:string;role:string;status:string;version:number;reason:string;last_error?:string;expires_at:string;last_sent_at?:string};
 export function InvitationPanel({site,user}:{site:string;user:User}){
@@ -44,11 +45,114 @@ export function ConfigurationEditor({site,user}:{site:string;user:User}){
  useEffect(()=>{const controller=new AbortController();setData(null);setError('');void api('/sites/'+site+'/configuration',{signal:controller.signal}).then(r=>{if(controller.signal.aborted)return;setData(r.data);setCategory(lines(r.data.configuration.categories));setActions(lines(r.data.configuration.action_types));setInspection(r.data.configuration.inspection_due_hours);setMitigation(r.data.configuration.mitigation_due_hours);setContact(r.data.configuration.response_contact);setFeatures(r.data.configuration.features||{})}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[site,tick]);
  async function submit(event:FormEvent){event.preventDefault();if(!data||busy)return;setError('');setBusy(true);try{const body={expected_version:data.version,reason:reason.trim(),configuration:{features,categories:choices(category),action_types:choices(actions),inspection_due_hours:inspection,mitigation_due_hours:mitigation,response_contact:contact.trim()}},serialized=JSON.stringify(body);if(op.current?.body!==serialized)op.current={body:serialized,key:crypto.randomUUID()};await post('/sites/'+site+'/configuration/proposals',body,op.current.key);setMessage('Proposal saved. The site owner must review and publish it before it changes field forms.');setReason('');op.current=undefined;setTick(x=>x+1)}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
  async function publish(proposal:Proposal){if(!data||busy||!approval.trim())return;setBusy(true);setError('');try{await post('/sites/'+site+'/configuration/'+proposal.version+'/publish',{expected_version:data.version,reason:approval.trim()});setMessage('Configuration revision '+proposal.version+' published. Earlier saved revisions remain valid for offline drafts.');setApproval('');setTick(x=>x+1)}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
- return <section className="panel"><h2>Approved configuration</h2>{error&&<p role="alert" className="notice error">{error} <button className="button secondary" onClick={()=>setTick(x=>x+1)}>Refresh configuration</button></p>}{message&&<p className="notice" role="status">{message}</p>}{!data&&!error&&<p role="status">Loading site configuration…</p>}{data&&<>
+ return <><section className="panel"><h2>Approved configuration</h2>{error&&<p role="alert" className="notice error">{error} <button className="button secondary" onClick={()=>setTick(x=>x+1)}>Refresh configuration</button></p>}{message&&<p className="notice" role="status">{message}</p>}{!data&&!error&&<p role="status">Loading site configuration…</p>}{data&&<>
  <p>Published revision {data.version}. Configuration ownership is separate from review/closure authority. Published revisions and proposals are retained in the audit history.</p>
  {can(user,'settings.write',site)?<form className="access-form" onSubmit={submit}><label>Report categories<textarea required value={category} onChange={e=>setCategory(e.target.value)} disabled={busy}/></label><p className="small">One code = label per line. Example: dust_event = Suspected dust event. Codes stay attached to existing evidence; removed choices remain valid in earlier saved revisions.</p><label>Approved action types<textarea required value={actions} onChange={e=>setActions(e.target.value)} disabled={busy}/></label><label>Default inspection due hours<input type="number" min={1} max={720} required value={inspection} onChange={e=>setInspection(Number(e.target.value))} disabled={busy}/></label><label>Default mitigation due hours<input type="number" min={1} max={720} required value={mitigation} onChange={e=>setMitigation(Number(e.target.value))} disabled={busy}/></label><label>Response contact or instructions<input maxLength={300} value={contact} onChange={e=>setContact(e.target.value)} disabled={busy}/></label><fieldset><legend>Optional review tools (default off)</legend>{optionalFeatures.map(([key,label])=><label key={key}><input type="checkbox" checked={features[key]||false} disabled={busy} onChange={e=>setFeatures(x=>({...x,[key]:e.target.checked}))}/>{label}</label>)}</fieldset><label>Configuration change reason<textarea required maxLength={2000} value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label><button className="button" disabled={busy||!reason.trim()||!navigator.onLine}>Submit configuration proposal</button></form>:<p>{lines(data.configuration.categories)} · {lines(data.configuration.action_types)}</p>}
  <h3>Configuration proposals</h3>{can(user,'settings.approve',site)?<label>Publication approval reason<input maxLength={2000} value={approval} onChange={e=>setApproval(e.target.value)} disabled={busy}/></label>:<p>A designated site owner must approve publication.</p>}
  {!data.proposals.length&&<p>No proposals yet.</p>}{data.proposals.map(proposal=><article className="panel" key={proposal.version}><h3>Configuration revision {proposal.version}</h3><p>Based on revision {proposal.base_version} · {proposal.reason}</p><dl><dt>Categories</dt><dd>{lines(proposal.configuration.categories)}</dd><dt>Action types</dt><dd>{lines(proposal.configuration.action_types)}</dd><dt>Inspection / mitigation due</dt><dd>{proposal.configuration.inspection_due_hours} / {proposal.configuration.mitigation_due_hours} hours</dd><dt>Response contact</dt><dd>{proposal.configuration.response_contact||'None recorded'}</dd><dt>Optional review tools</dt><dd>{optionalFeatures.map(([key,label])=>`${label}: ${proposal.configuration.features?.[key]?'On':'Off'}`).join('\n')}</dd></dl>{data.publications.some(p=>p.version===proposal.version)?<p>Published</p>:can(user,'settings.approve',site)&&<button className="button" disabled={busy||!approval.trim()||proposal.base_version!==data.version||!navigator.onLine} onClick={()=>void publish(proposal)}>Publish revision {proposal.version}</button>}</article>)}
  <h3>Publication history</h3>{data.publications.map(p=><p key={p.version}>Revision {p.version} · {p.reason} · {new Date(p.published_at).toLocaleString('en-IN')}</p>)}
  </>}</section>
+ <GeofenceEditor site={site} user={user}/></>
+}
+
+type SensitivePlace={id:string;name:string;kind:string;longitude:number;latitude:number;source:string;verified:boolean;verified_at?:string|null};
+export function GeofenceEditor({site,user}:{site:string;user:User}){
+ const [geojson,setGeojson]=useState(''),[bufferM,setBufferM]=useState(500),[source,setSource]=useState(''),[reason,setReason]=useState(''),[places,setPlaces]=useState<SensitivePlace[]>([]),[hasBoundary,setHasBoundary]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[tick,setTick]=useState(0),[loading,setLoading]=useState(true),[loadedSite,setLoadedSite]=useState<string|null>(null);
+ const [pName,setPName]=useState(''),[pKind,setPKind]=useState('school'),[pLat,setPLat]=useState('22.1014'),[pLon,setPLon]=useState('85.3812'),[pSource,setPSource]=useState(''),[pVerified,setPVerified]=useState(false),[pReason,setPReason]=useState('');
+ const boundaryDirty=useRef(false);
+ const prevSite=useRef(site);
+ const ready=!loading&&loadedSite===site;
+ useEffect(()=>{
+  const controller=new AbortController();
+  const siteChanged=prevSite.current!==site;
+  if(siteChanged){
+   prevSite.current=site;
+   boundaryDirty.current=false;
+   setLoadedSite(null);setHasBoundary(false);setGeojson('');setBufferM(500);setSource('');setPlaces([]);
+  }
+  setLoading(true);setError('');
+  void api('/sites/'+site+'/geofence',{signal:controller.signal}).then(r=>{
+   if(controller.signal.aborted)return;
+   const d=r.data;
+   if(siteChanged||!boundaryDirty.current){
+    setGeojson(d.boundary_geojson?JSON.stringify(d.boundary_geojson,null,2):'');
+    setBufferM(d.buffer_m??500);
+    setSource(d.boundary_source||'');
+   }
+   setHasBoundary(Boolean(d.has_boundary||d.boundary_geojson));
+   setPlaces(d.sensitive_places||[]);
+   setLoadedSite(site);
+  }).catch(e=>{
+   if(!controller.signal.aborted){
+    if(siteChanged)setLoadedSite(null);
+    setError(e.message);
+   }
+  }).finally(()=>{if(!controller.signal.aborted)setLoading(false)});
+  return()=>controller.abort();
+ },[site,tick]);
+ async function saveBoundary(e:FormEvent){
+  e.preventDefault();if(!ready||busy)return;setBusy(true);setError('');setMessage('');
+  try{
+   const parsed=geojson.trim()?JSON.parse(geojson):null;
+   if(parsed!==null&&!isValidBoundaryGeoJson(parsed)){
+    throw new Error('Boundary must be a valid GeoJSON Polygon, MultiPolygon, or Feature.');
+   }
+   await api('/sites/'+site+'/geofence/boundary',{method:'PUT',body:JSON.stringify({boundary_geojson:parsed,buffer_m:bufferM,boundary_source:source.trim(),reason:reason.trim()})},crypto.randomUUID());
+   boundaryDirty.current=false;
+   setMessage(parsed?'Site geofence boundary saved.':'Site geofence boundary cleared.');setReason('');setTick(x=>x+1);
+  }catch(err){setError((err as Error).message)}finally{setBusy(false)}
+ }
+ async function seedDemo(){
+  if(!ready||busy)return;setBusy(true);setError('');setMessage('');
+  try{
+   await post('/sites/'+site+'/geofence/seed-demo',{reason:'Load labelled synthetic Joda-Barbil demo corridor'});
+   boundaryDirty.current=false;
+   setMessage('Synthetic Joda-Barbil demo corridor and sensitive places loaded.');setTick(x=>x+1);
+  }catch(err){setError((err as Error).message)}finally{setBusy(false)}
+ }
+ async function importOsm(){
+  if(!ready||busy)return;setBusy(true);setError('');setMessage('');
+  try{
+   const r=await post('/sites/'+site+'/sensitive-places/import-osm',{reason:'Import nearby schools/clinics from OpenStreetMap Overpass'});
+   setMessage(`Imported ${r.data.imported} places from OpenStreetMap (marked unverified until reviewed).`);setTick(x=>x+1);
+  }catch(err){setError((err as Error).message)}finally{setBusy(false)}
+ }
+ async function addPlace(e:FormEvent){
+  e.preventDefault();if(!ready||busy)return;setBusy(true);setError('');setMessage('');
+  try{
+   await post('/sites/'+site+'/sensitive-places',{name:pName.trim(),kind:pKind,latitude:Number(pLat),longitude:Number(pLon),source:pSource.trim(),verified:pVerified,reason:pReason.trim()});
+   setPName('');setPSource('');setPReason('');setPVerified(false);setMessage('Sensitive place added.');setTick(x=>x+1);
+  }catch(err){setError((err as Error).message)}finally{setBusy(false)}
+ }
+ async function removePlace(id:string){
+  if(!ready||busy)return;setBusy(true);setError('');setMessage('');
+  try{await api('/sites/'+site+'/sensitive-places/'+id,{method:'DELETE'});setMessage('Sensitive place removed.');setTick(x=>x+1)}
+  catch(err){setError((err as Error).message)}finally{setBusy(false)}
+ }
+ const canWrite=can(user,'settings.write',site);
+ return <section className="panel"><h2>Site geofence &amp; sensitive places</h2><p>Boundary polygons enable soft geofence flagging (never rejects citizen reports). Sensitive places supply verifiable proximity context for inspection priority.</p>{loading&&<p role="status">Loading site geofence…</p>}{error&&<p className="notice error" role="alert">{error} <button type="button" className="button secondary" onClick={()=>{boundaryDirty.current=false;setTick(x=>x+1)}}>Refresh geofence</button></p>}{message&&<p className="notice" role="status">{message}</p>}{canWrite&&<>
+  <div className="form-actions"><button type="button" className="button secondary" disabled={!ready||busy||!navigator.onLine||hasBoundary} onClick={()=>void seedDemo()}>Load Joda–Barbil demo corridor</button><button type="button" className="button secondary" disabled={!ready||busy||!navigator.onLine||!hasBoundary} onClick={()=>void importOsm()}>Import nearby from OpenStreetMap</button></div>
+  <form className="access-form" onSubmit={saveBoundary}>
+   <label>Site boundary GeoJSON<textarea rows={5} value={geojson} disabled={!ready||busy} placeholder='{"type":"MultiPolygon","coordinates":[[[[85.365,22.09],[85.395,22.09],[85.395,22.11],[85.365,22.11],[85.365,22.09]]]]}' onChange={e=>{boundaryDirty.current=true;setGeojson(e.target.value)}}/></label>
+   <label>Buffer zone radius (meters)<input type="number" min={0} max={50000} required value={bufferM} disabled={!ready||busy} onChange={e=>{boundaryDirty.current=true;setBufferM(Number(e.target.value))}}/></label>
+   <label>Boundary source provenance<input maxLength={500} value={source} disabled={!ready||busy} required={Boolean(geojson.trim())} onChange={e=>{boundaryDirty.current=true;setSource(e.target.value)}}/></label>
+   <label>Boundary update reason<input maxLength={2000} required value={reason} disabled={!ready||busy} onChange={e=>setReason(e.target.value)}/></label>
+   <button className="button" disabled={!ready||busy||!reason.trim()||!navigator.onLine}>Save site boundary</button>
+  </form>
+  <h3>Add sensitive place</h3>
+  <form className="access-form" onSubmit={addPlace}>
+   <label>Place name<input required maxLength={200} value={pName} disabled={!ready||busy} onChange={e=>setPName(e.target.value)}/></label>
+   <label>Place kind<select value={pKind} disabled={!ready||busy} onChange={e=>setPKind(e.target.value)}><option value="school">School</option><option value="clinic">Clinic</option><option value="hospital">Hospital</option><option value="anganwadi">Anganwadi</option><option value="settlement">Settlement</option><option value="water_source">Water source</option><option value="other">Other</option></select></label>
+   <label>Place latitude<input type="number" step="any" min={-90} max={90} required value={pLat} disabled={!ready||busy} onChange={e=>setPLat(e.target.value)}/></label>
+   <label>Place longitude<input type="number" step="any" min={-180} max={180} required value={pLon} disabled={!ready||busy} onChange={e=>setPLon(e.target.value)}/></label>
+   <label>Place source<input required maxLength={500} value={pSource} disabled={!ready||busy} onChange={e=>setPSource(e.target.value)}/></label>
+   <label><input type="checkbox" checked={pVerified} disabled={!ready||busy} onChange={e=>setPVerified(e.target.checked)}/>Verified coordinate</label>
+   <label>Sensitive-place reason<input required maxLength={2000} value={pReason} disabled={!ready||busy} onChange={e=>setPReason(e.target.value)}/></label>
+   <button className="button secondary" disabled={!ready||busy||!pName.trim()||!pSource.trim()||!pReason.trim()||!navigator.onLine}>Add sensitive place</button>
+  </form>
+ </>}
+  <h3>Registered sensitive places ({places.length})</h3>
+  {ready&&!places.length&&<p>No sensitive places configured for this site.</p>}
+  <div className="access-accounts">{places.map(sp=><article className="panel" key={sp.id}><h4>{sp.name}</h4><p>{sp.kind} · {sp.latitude.toFixed(5)}, {sp.longitude.toFixed(5)} · {sp.verified?'Verified':'Unverified'}</p><p className="small">{sp.source}</p>{canWrite&&<button type="button" className="button secondary" disabled={!ready||busy||!navigator.onLine} onClick={()=>void removePlace(sp.id)}>Remove</button>}</article>)}</div>
+ </section>;
 }

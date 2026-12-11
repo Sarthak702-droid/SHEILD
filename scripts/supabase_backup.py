@@ -183,7 +183,8 @@ def archive_tables(manifest):
     p1={'invitations','invitation_events','site_config_owners','site_config_versions','site_config_publications'}
     extra={'site_export_grants','private_exports','case_links','priority_reviews'}
     has_extra=any(name.endswith('_remaining_product.sql') for name in manifest.get('schema_hashes',{}))
-    return [table for table in TABLES if (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    has_geo=any(name.endswith('_geofencing.sql') for name in manifest.get('schema_hashes',{}))
+    return [table for table in TABLES if (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):
@@ -263,13 +264,19 @@ def restore_rows(connection, directory, manifest):
     if connection.execute('SELECT EXISTS(SELECT 1 FROM shield.tenants)').fetchone()[0]:
         raise ValueError('Restore destination is not empty.')
     connection.execute('SET LOCAL search_path=shield,extensions,public')
+    has_geo=any(name.endswith('_geofencing.sql') for name in manifest.get('schema_hashes',{}))
     for table in archive_tables(manifest):
         count = 0
         query = sql.SQL('INSERT INTO shield.{} SELECT * FROM jsonb_populate_record(NULL::shield.{},%s)').format(sql.Identifier(table),sql.Identifier(table))
         with (directory / 'tables' / (table + '.jsonl')).open() as stream:
             batch = []
             for line in stream:
-                batch.append((Jsonb(json.loads(line)),)); count += 1
+                row=json.loads(line)
+                if not has_geo and table=='sites':
+                    row.setdefault('buffer_m',500);row.setdefault('boundary_source','')
+                elif not has_geo and table=='reports':
+                    row.setdefault('geofence_status','unconfigured')
+                batch.append((Jsonb(row),)); count += 1
                 if len(batch) == 100:
                     connection.cursor().executemany(query, batch); batch.clear()
             if batch:connection.cursor().executemany(query,batch)
@@ -303,7 +310,7 @@ def verify_local(admin_dsn, archive, key, work, trusted_keyring=None, allow_unsi
                         c.execute('INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,%s,now())',(row['auth_user_id'],row['identifier']))
             restore_rows(c,directory,manifest)
             checks=c.execute("SELECT count(*),bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='shield' AND relkind='r'").fetchone()
-            expected_rls=29 if 'private_exports' in archive_tables(manifest) else 25 if 'site_config_owners' in archive_tables(manifest) else 20 if 'membership_changes' in archive_tables(manifest) else 19
+            expected_rls=30 if 'sensitive_places' in archive_tables(manifest) else 29 if 'private_exports' in archive_tables(manifest) else 25 if 'site_config_owners' in archive_tables(manifest) else 20 if 'membership_changes' in archive_tables(manifest) else 19
             if any(name.endswith('_worker_trigger_replay_guard.sql') for name in manifest['schema_hashes']):expected_rls+=1
             if checks != (expected_rls,True):raise ValueError('Restored RLS controls differ.')
         return {'status':'passed','counts':manifest['counts'],'objects_verified':len([x for x in manifest['files'] if x.startswith('objects/')]),'managed_auth_restored':False,'rls_tables':expected_rls}
