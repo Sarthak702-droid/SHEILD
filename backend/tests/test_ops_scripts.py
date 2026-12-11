@@ -21,6 +21,9 @@ ADMIN=os.environ['ADMIN_DATABASE_URL']
     ('mysql://u:p@127.0.0.1/shield',{}),
     ('postgresql://u:p@127.0.0.1:5432/shield',{'AUTH_MODE':'supabase'}),
     ('postgresql://u:p@127.0.0.1:5432/shield',{'SHIELD_DEPLOYMENT_ENV':'production'}),
+    ('postgresql://u:p@127.0.0.1:5432/shield',{'PGHOSTADDR':'203.0.113.5'}),
+    ('postgresql://u:p@127.0.0.1:5432/shield',{'PGSERVICE':'hosted'}),
+    ('postgresql://u:p@127.0.0.1:5432/shield',{'PGSERVICEFILE':'/tmp/pg_service.conf'}),
 ])
 def test_setup_refuses_hosted_remote_and_non_local_targets(dsn,environ):
     with pytest.raises(ValueError):setup.refuse_unsafe_target(dsn,environ)
@@ -75,6 +78,9 @@ def test_setup_without_seed_flag_migrates_but_creates_no_demo_accounts():
 def test_setup_worker_password_is_distinct_when_configured_and_legacy_falls_back():
     assert setup.role_passwords({'APP_DB_PASSWORD':'a','WORKER_DB_PASSWORD':'w'})=={'shield_app':'a','shield_worker':'w'}
     assert setup.role_passwords({'APP_DB_PASSWORD':'a'})=={'shield_app':'a','shield_worker':'a'}
+    # A customised env file may carry the worker password only in the URL the worker actually uses.
+    assert setup.role_passwords({'APP_DB_PASSWORD':'a','WORKER_DATABASE_URL':'postgresql://shield_worker:w%40x@127.0.0.1:55439/shield'})=={'shield_app':'a','shield_worker':'w@x'}
+    assert setup.role_passwords({'APP_DB_PASSWORD':'a','WORKER_DATABASE_URL':'postgresql://other:w@127.0.0.1/shield'})['shield_worker']=='a'
 
 def values(path):
     return dict(line.split('=',1) for line in path.read_text().splitlines() if line)
@@ -120,6 +126,23 @@ def test_run_local_builds_frontend_without_private_settings():
     assert npm_calls and all(line.startswith('npm_without_secrets ') for line in npm_calls)
     assert all(script.index(line)<source for line in npm_calls)
     assert 'scripts/setup.py --seed-demo' in script
+
+def test_run_local_strips_final_env_assignment_without_trailing_newline(tmp_path):
+    script=(ROOT/'scripts/run-local.sh').read_text()
+    start=script.index('npm_without_secrets() {');end=script.index('\n}\n',start)+3
+    (tmp_path/'.runtime').mkdir();(tmp_path/'.runtime/env').write_text('APP_DB_PASSWORD=a\nMEDIA_SIGNING_KEY=k')
+    bin_dir=tmp_path/'bin';bin_dir.mkdir();fake=bin_dir/'npm';fake.write_text('#!/bin/sh\nenv\n');fake.chmod(0o755)
+    result=subprocess.run(['bash','-c',script[start:end]+'npm_without_secrets run build'],cwd=tmp_path,capture_output=True,text=True,
+                          env={'PATH':f"{bin_dir}:{os.environ['PATH']}",'APP_DB_PASSWORD':'leak','MEDIA_SIGNING_KEY':'leak','KEEP':'1'},timeout=30)
+    assert result.returncode==0 and 'KEEP=1' in result.stdout and 'leak' not in result.stdout
+
+def test_every_uvicorn_launch_leaves_proxy_trust_to_the_application():
+    # Uvicorn otherwise rewrites request.client from X-Forwarded-For for loopback peers before client_address() runs.
+    launches={'infra/Dockerfile':'"--no-proxy-headers"','scripts/check_access.py':"'--no-proxy-headers'",'scripts/run-local.sh':'--no-proxy-headers'}
+    for path,flag in launches.items():
+        text=(ROOT/path).read_text()
+        assert 'uvicorn' in text and flag in text,path
+    assert 'SHIELD_TRUSTED_PROXIES: ${SHIELD_TRUSTED_PROXIES:-}' in (ROOT/'infra/compose.yaml').read_text()
 
 def test_compose_uses_separate_worker_credential_and_explicit_setup_flags():
     compose=(ROOT/'infra/compose.yaml').read_text()

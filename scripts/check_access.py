@@ -63,7 +63,9 @@ def check_suite(suite, port, grep=None):
             with (ROOT / '.runtime/rbac-browser-server.log').open('w') as log:
                 try:
                     api = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'backend.app.main:app',
-                                            '--host', '127.0.0.1', '--port', str(port), '--no-access-log'],
+                                            '--host', '127.0.0.1', '--port', str(port), '--no-access-log',
+                                            # client_address() owns proxy trust; uvicorn must not rewrite the peer first.
+                                            '--no-proxy-headers'],
                                            cwd=ROOT, env=environment, stdout=log, stderr=log)
                     processes.append(api)
                     for _ in range(100):

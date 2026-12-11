@@ -51,6 +51,7 @@ services:
       DATABASE_URL: postgresql://shield_app:${APP_DB_PASSWORD}@postgres:5432/shield
       MEDIA_SIGNING_KEY: ${MEDIA_SIGNING_KEY:?Set MEDIA_SIGNING_KEY}
       SHIELD_LOCAL_DEMO: "1"
+      SHIELD_TRUSTED_PROXIES: ${SHIELD_TRUSTED_PROXIES:-}
     ports:
       - "127.0.0.1:4180:4180"
     volumes:

@@ -13,7 +13,8 @@ fi
 npm_without_secrets() {
   local -a unset_args=()
   local name _value
-  while IFS='=' read -r name _value; do
+  # '|| [[ -n $name ]]' keeps a final assignment that has no trailing newline.
+  while IFS='=' read -r name _value || [[ -n "$name" ]]; do
     [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && unset_args+=(-u "$name")
   done < .runtime/env
   env "${unset_args[@]}" npm "$@"
@@ -54,4 +55,4 @@ fi
 DATABASE_URL="$WORKER_DATABASE_URL" .venv/bin/python -m backend.app.worker &
 shield_worker_pid=$!
 trap 'kill "$shield_worker_pid" 2>/dev/null || true' EXIT
-.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 4180 --no-access-log
+.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 4180 --no-access-log --no-proxy-headers

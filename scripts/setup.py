@@ -5,7 +5,7 @@ Compose service name is named with --allow-host), AUTH_MODE other than local, an
 """
 import argparse,json,os,secrets,sys,uuid
 from pathlib import Path
-from urllib.parse import parse_qs,urlsplit
+from urllib.parse import parse_qs,unquote,urlsplit
 import psycopg
 from psycopg import sql
 R=Path(__file__).resolve().parents[1]
@@ -21,6 +21,9 @@ def refuse_unsafe_target(dsn,environ,allowed_hosts=()):
     if endpoint.scheme not in ('postgres','postgresql'):raise ValueError('ADMIN_DATABASE_URL must be a postgresql:// URL.')
     # Query/libpq overrides could redirect an otherwise loopback-looking URL.
     if {'host','hostaddr','service'}&{key.lower() for key in parse_qs(endpoint.query)}:raise ValueError('Host overrides in ADMIN_DATABASE_URL are not accepted.')
+    # libpq also honours inherited routing settings that override the URL host.
+    inherited=[name for name in ('PGHOSTADDR','PGSERVICE','PGSERVICEFILE') if environ.get(name)]
+    if inherited:raise ValueError('Unset '+', '.join(inherited)+' before running setup.py; they can redirect the connection away from the checked host.')
     if endpoint.hostname not in LOOPBACK|set(allowed_hosts):raise ValueError('Refusing a non-loopback database host. Use a local database, or name a private Compose host with --allow-host.')
 
 def role_password(connection,role,password):
@@ -32,9 +35,12 @@ def role_passwords(environ):
     app=environ['APP_DB_PASSWORD']
     worker=environ.get('WORKER_DB_PASSWORD')
     if not worker:
-        # Legacy .runtime/env files predate a separate worker credential; rerun init_env.py to split them.
-        print('WORKER_DB_PASSWORD is not set; shield_worker keeps the shared legacy password. Run scripts/init_env.py to generate a distinct one.',file=sys.stderr)
-        worker=app
+        # The worker connects with WORKER_DATABASE_URL, so a password set only there must win over the shared one.
+        endpoint=urlsplit(environ.get('WORKER_DATABASE_URL',''))
+        worker=unquote(endpoint.password) if endpoint.username=='shield_worker' and endpoint.password else app
+        if worker==app:
+            # Legacy .runtime/env files predate a separate worker credential; rerun init_env.py to split them.
+            print('WORKER_DB_PASSWORD is not set; shield_worker keeps the shared legacy password. Run scripts/init_env.py to generate a distinct one.',file=sys.stderr)
     return {'shield_app':app,'shield_worker':worker}
 
 def parse_args(argv=None):
