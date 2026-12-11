@@ -67,3 +67,9 @@ A later live attempt completed the provider exchange but hit an application-sess
 ## Role-access schema revision — 6 December 2026 (deployed)
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
+
+## Media upload recovery — #11
+
+Chunk assembly reports missing parts as a retryable 422 client error. Identical concurrent final chunks select one checksum-matching object; temporary parts remain available to concurrent assemblers and are removed in bounded batches after terminal media states are at least 24 hours old. The upload SHA-256 records received bytes for retry comparison; worker format/claimed-checksum validation still controls ready/rejected state.
+
+The scheduled sweeper deletes expired/rejected raw objects through tenant-scoped media rows, then clears the matching pointer only after Storage deletion succeeds. Failed deletes retain the pointer for retry. No remote bucket enumeration is used. Existing ready originals remain referenced. Completion retries with a fresh operation key return the asset's actual quarantined/ready/rejected state.

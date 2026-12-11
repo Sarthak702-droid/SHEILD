@@ -77,7 +77,7 @@ def sweep(tenant,deadline=None):
     repair(tenant)
     deadline=deadline if deadline is not None else time.monotonic()+8
     with transaction(tenant) as c:
-        expired=rows(c,"SELECT id,size_bytes FROM media_assets WHERE state='expired' AND upload_parts_cleaned_at IS NULL ORDER BY created_at,id LIMIT 24")
+        expired=rows(c,"SELECT id,size_bytes FROM media_assets WHERE (state='expired' OR (state IN ('ready','rejected') AND created_at<now()-interval '24 hours')) AND upload_parts_cleaned_at IS NULL ORDER BY created_at,id LIMIT 24")
     for asset in expired:
         complete=True
         for offset in range(0,asset['size_bytes'],3145728):
@@ -86,7 +86,17 @@ def sweep(tenant,deadline=None):
             except OSError:complete=False;break
         if complete:
             with transaction(tenant) as c:
-                c.execute("UPDATE media_assets SET upload_parts_cleaned_at=now() WHERE id=%s AND state='expired'",(asset['id'],))
+                c.execute("UPDATE media_assets SET upload_parts_cleaned_at=now() WHERE id=%s AND state IN ('expired','ready','rejected')",(asset['id'],))
+    # Terminal raw objects are selected through tenant-scoped rows; never list
+    # or sweep the remote bucket across tenants. NULL pointers record progress.
+    with transaction(tenant) as c:
+        raw=rows(c,"SELECT id,object_key FROM media_assets WHERE state IN ('expired','rejected') AND object_key IS NOT NULL AND created_at<now()-interval '24 hours' ORDER BY created_at,id LIMIT 24")
+    for asset in raw:
+        if time.monotonic()>=deadline:return
+        try:OBJECTS.delete(asset['object_key'])
+        except OSError:continue
+        with transaction(tenant) as c:
+            c.execute("UPDATE media_assets SET object_key=NULL WHERE id=%s AND state IN ('expired','rejected') AND object_key=%s",(asset['id'],asset['object_key']))
     if time.monotonic()>=deadline:return
     # Hosted objects use attempt-specific keys. No cross-tenant remote bucket sweep.
     if not isinstance(OBJECTS,LocalObjects):return
