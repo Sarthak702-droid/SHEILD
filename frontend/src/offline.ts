@@ -396,6 +396,8 @@ async function refreshIncremental(u:User,epoch:number){
    if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
    await db.drafts.put(old?{...old,server,state:'received',refreshed_at:new Date().toISOString(),receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,refreshed_at:new Date().toISOString(),server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
   }
+   // A completed incremental sync confirms every unchanged received report is current as of now.
+   if(!data.has_more){const checked=new Date().toISOString();await db.drafts.filter(d=>d.owner===u.id&&d.state==='received').modify({refreshed_at:checked})}
    await db.meta.put({key,value:data.cursor});
   });
   cursor=data.cursor;
