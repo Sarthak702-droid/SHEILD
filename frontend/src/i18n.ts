@@ -158,6 +158,7 @@ export const english = {
   'sync.paused': 'Automatic sending is paused. Sign in as the original author, then use Sync now.',
   'sync.resultReceived': 'Result received. Its separate review request may still be pending.',
   'sync.inspect': 'Inspect saved work',
+  'sync.retryLimit': 'Automatic retries stopped after repeated server errors. Use Sync now to try again.',
   'sync.blocked':
     'Refresh current facts and compare with your local intent. This command is retained; it is not automatically overwritten or reassigned.',
   'sync.empty': 'No queued operations',

@@ -1901,7 +1901,7 @@ function Sync({
                 />
               </label>
             )}
-          {op.kind === 'result' && !op.result && op.state === 'blocked' && [409, 422].includes(op.last_status) && (
+          {op.kind === 'result' && !op.result && op.state === 'blocked' && typeof op.last_status === 'number' && [409, 422].includes(op.last_status) && (
             <button
               type="button"
               className="button"

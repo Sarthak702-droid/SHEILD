@@ -4,7 +4,7 @@ import {t} from './i18n';
 import {can, sitesFor, mayRecordTask} from './permissions';
 export type LocalFile={id:string;blob:Blob;name:string;mime:string;state?:string;media_id?:string;error?:string};
 export type Draft={id:string;owner:string;site_id:string;category:string;config_revision?:number;category_options?:{code:string;label:string}[];observed_at:string;landmark_text:string;description:string;location?:{longitude:number;latitude:number;accuracy_m:number;source:string};files:LocalFile[];state:string;created_at:string;refreshed_at?:string;receipt?:any;server?:any};
-export type Op={id:string;owner:string;kind:'report'|'result';aggregate:string;payload:any;files:LocalFile[];state:string;attempts:number;next_at:number;created_at:string;error?:string;last_status?:number;report_id?:string;task_id?:string;result?:any;closure?:any;closure_id?:string};
+export type Op={id:string;owner:string;kind:'report'|'result';aggregate:string;payload:any;files:LocalFile[];state:string;attempts:number;server_failures?:number;next_at:number;created_at:string;error?:string;last_status?:number;report_id?:string;task_id?:string;result?:any;closure?:any;closure_id?:string};
 class FieldDB extends Dexie{
  meta!:Table<{key:string;value:any},string>;drafts!:Table<Draft,string>;outbox!:Table<Op,string>;tasks!:Table<{id:string;owner:string;data:any;refreshed_at:string},string>;
  constructor(){super('shield-field-v1');this.version(1).stores({meta:'key',drafts:'id,owner,state',outbox:'id,owner,aggregate,state',tasks:'id,owner'})}
@@ -305,6 +305,8 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
  }
  return files.map(f=>f.media_id!);
 }
+const MAX_SERVER_ATTEMPTS=12;
+const PERMANENT_STATUSES=new Set([400,403,404,409,413,415,422]);
 async function sendQueued(owner:string,manual:boolean){
  const startEpoch=await readActorEpoch();
  if(!manual&&await readMeta('sync-pause:'+owner))return;
@@ -344,10 +346,22 @@ async function sendQueued(owner:string,manual:boolean){
    }
    await db.transaction('rw',db.outbox,db.meta,async()=>{await db.outbox.delete(op.id);await putMeta('last-sync:'+owner,new Date().toISOString())});
   }catch(err){
-   const e=err as ApiError;
+   const partial=op.result?'Result recorded; review request pending. ':'';
+   // A local fault (storage quota, corrupt record) will not clear by itself: surface it instead of retrying forever.
+   if(!(err instanceof ApiError)){
+    await db.outbox.update(op.id,{state:'blocked',last_status:undefined,attempts:op.attempts+1,next_at:Date.now(),error:partial+((err as Error)?.message||String(err))});emit();
+    continue;
+   }
+   const e=err;
    if(e.status===401){await pauseForSignIn(owner,e.message);throw e}
-   const permanent=[403,409,413,415,422].includes(e.status);
-   await db.outbox.update(op.id,{state:permanent?'blocked':'queued',last_status:e.status,attempts:op.attempts+1,next_at:Date.now()+Math.min(300000,2000*2**Math.min(op.attempts,8)+Math.random()*1000),error:(op.result?'Result recorded; review request pending. ':'')+e.message});emit();
+   // A manual pass is the user's explicit retry, so it starts a fresh server-fault budget.
+   const attempts=op.attempts+1;
+   // Offline (status 0) never spends the server-fault budget: field devices may stay offline for days.
+   const serverFailures=(manual&&op.state==='blocked'?0:op.server_failures||0)+(e.status===0?0:1);
+   const permanent=PERMANENT_STATUSES.has(e.status);
+   const exhausted=serverFailures>=MAX_SERVER_ATTEMPTS;
+   const blocked=permanent||exhausted;
+   await db.outbox.update(op.id,{state:blocked?'blocked':'queued',last_status:e.status,attempts,server_failures:serverFailures,next_at:blocked?Date.now():Date.now()+Math.min(300000,2000*2**Math.min(attempts-1,8)+Math.random()*1000),error:(exhausted&&!permanent?t('sync.retryLimit')+' ':'')+partial+e.message});emit();
    if(e.status===403)break;
   }
  }
