@@ -3,10 +3,13 @@ import hashlib,json,os,shutil,subprocess,time,uuid
 from pathlib import Path
 import psycopg
 from psycopg import sql
-R=Path(__file__).resolve().parents[1];start=time.monotonic();backup=R/'.runtime/backups'/time.strftime('%Y%m%d-%H%M%S');backup.mkdir(parents=True)
+os.umask(0o077)
+R=Path(__file__).resolve().parents[1];start=time.monotonic();backup=R/'.runtime/backups'/time.strftime('%Y%m%d-%H%M%S');backup.mkdir(mode=0o700,parents=True);backup.chmod(0o700);backup.parent.chmod(0o700)
 container='shield-m0-postgres-1';dump=backup/'shield.dump'
 with dump.open('wb') as out:subprocess.run(['docker','exec',container,'pg_dump','-U','shield_owner','-d','shield','-Fc'],stdout=out,check=True)
-if (R/'.runtime/media').exists():shutil.copytree(R/'.runtime/media',backup/'media')
+if (R/'.runtime/media').exists():
+ shutil.copytree(R/'.runtime/media',backup/'media')
+ for path in (backup/'media').rglob('*'):path.chmod(0o700 if path.is_dir() else 0o600)
 restore='shield_restore_'+uuid.uuid4().hex[:12]
 url=os.environ['ADMIN_DATABASE_URL'];target=url.rsplit('/',1)[0]+'/'+restore
 with psycopg.connect(url,autocommit=True) as c:c.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(restore)))

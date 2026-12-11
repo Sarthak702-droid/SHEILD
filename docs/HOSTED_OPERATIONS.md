@@ -27,8 +27,8 @@ Inspect `cron.job_run_details` and `net._http_response` for scheduler/HTTP statu
 Required operator environment: `DATABASE_URL` with a host-readable CA path, `SUPABASE_URL`, `SUPABASE_SECRET_KEY` for capture; an explicitly loopback `ADMIN_DATABASE_URL` for the local drill. Supply these privately, not as command-line credentials. Example arguments once the private environment is loaded:
 
 ```bash
-python -m scripts.supabase_backup capture --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key
-python -m scripts.supabase_backup verify-local --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key
+python -m scripts.supabase_backup capture --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key --signing-key <FULL_SIGNING_KEY_FINGERPRINT>
+python -m scripts.supabase_backup verify-local --archive /private/offsite-staging/snapshot.gpg --key-file /private/separate-key/recovery.key --trusted-keyring /private/trusted-signers.gpg
 ```
 
 The verified initial hosted snapshot contains **2,223 reports/cases, 3,508 case events and 915 objects**. Its archive is `.runtime/backups/hosted-20261205.gpg`; the later verified `.runtime/backups/hosted-20261205-public.gpg` snapshot includes 2,224 reports/cases, 3,510 events and 917 objects, including public HTTPS acceptance data. These are application recovery snapshots: **managed Auth passwords/sessions/provider configuration and Vault/runtime secrets are intentionally excluded**. Drill Auth rows are local stand-ins, not a restored Supabase identity service. Full managed-project/Auth recovery, a recurring off-machine backup destination, retention and a measured recovery objective remain operational launch gates. This drill does not establish PITR or a full-project restore.
@@ -67,3 +67,79 @@ A later live attempt completed the provider exchange but hit an application-sess
 ## Role-access schema revision — 6 December 2026 (deployed)
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
+
+## Local deployment checks — #6
+
+Before building/deploying, run `python scripts/check_deployment.py --supabase-origin https://<project-ref>.supabase.co`. This checks exact SPA-root rewrites, equal deployment/backend dependency pins (ignoring comments/blank lines), and exact agreement between the static CSP connect source and the runtime origin. The Vercel build runs the same check using its server-side `SUPABASE_URL`; a preview pointing to another project fails closed instead of shipping broken sign-in.
+
+For a different project, run the same command with `--write`, review/commit the generated `vercel.json`, then rerun the check without `--write`. Generation is an explicit source change before deployment; changing headers during the remote build is not relied on. No wildcard Supabase domain is allowed by this check. All CI verification for this work runs locally; no GitHub Actions workflow is added.
+
+The remaining #6 owner gates are still open: confirmed Google credential rotation, replacement of the previously disclosed SMTP credential, a verified sender domain, and a recorded decision on leaked-password protection. This code change does not claim those provider operations occurred or deactivate any existing credential.
+
+## Backup hardening and activation boundary — #48
+
+Recovery keys must exist before capture. Create one deliberately with `python -m scripts.supabase_backup init-key --key-file /private/recovery.key`; a missing or mistyped key path during capture fails without creating a replacement. Retain a protected key copy separate from the archive destination.
+
+New capture requires `--signing-key <full GPG fingerprint>` in addition to encryption. Configure that signing identity outside the repository, preferably on protected hardware/offline storage. Export only its public verification key into a trusted keyring. Restore with `--trusted-keyring /private/trusted-signers.gpg`; the detached manifest signature is checked before trusting the manifest's file hashes or extracting table data. An archive forged by someone possessing only the encryption passphrase fails signature verification. Older unsigned archives require an explicit `--allow-unsigned` recovery exception and a separately authenticated provenance record. Never use that exception for a newly produced archive.
+
+Archives **contain personal data**, including actor identifiers, invitation email/error fields and evidence location/media. They exclude Auth credentials but are not anonymized. Use private encrypted storage, restrict operators, and handle archive copies under the same access/retention rules as the source data. Local Compose restore snapshots are plaintext owner-only scratch: directories 0700, files 0600, and owner-only umask. Remove them after the documented drill/recovery need ends.
+
+`infra/systemd/shield-backup.{service,timer}` is a reviewable weekly local capture/restore template; it is **not installed or enabled by this change**. Adapt `/opt/shield` and the service user, provision an owner-only `/etc/shield/backup.env` with existing runtime variables plus `SHIELD_BACKUP_DIRECTORY`, `SHIELD_BACKUP_KEY_FILE` (outside that directory), `SHIELD_BACKUP_SIGNING_KEY` and `SHIELD_BACKUP_TRUSTED_KEYRING`. The signing key/agent must be available to that service identity. Run the service manually and inspect `journalctl -u shield-backup` before enabling the timer. Every successful cycle restores into a disposable loopback database and only then keeps the newest 12 job-named local archives. Configure and verify private off-machine copy/retention independently before treating this as disaster recovery.
+
+The proposed local capture interval is weekly (a seven-day target, not a measured recovery guarantee). Off-machine RPO/RTO remain uncommitted until remote transfer, separate-key recovery, managed Auth recovery and a timed restore are verified. Failure of signing, capture or restore makes the local service fail; no successful-backup claim is emitted.
+
+Compose API/database/worker services have memory/process limits; standalone workers publish a heartbeat only after successful queue cycles, and container healthchecks reject stale heartbeats. Evidence publishing now explicitly labels the acceptance mappings and prose as hand-written editorial claims gated by aggregate counts, rather than claims inferred automatically from every test ID.
+
+Cron observability remains an owner gate: inspect `cron.job_run_details` and HTTP response status (never queued Authorization headers), investigate consecutive failures, and configure/verify managed retention and an alert destination. A checked-in local timer does not establish hosted cron alerting or a recurring off-machine archive.
+
+## Committed MFA changes and sign-out cache coordination — #24
+
+Factor verification/removal is a provider commit. Subsequent factor-list, assurance and app-session reads run independently; a failure offers a session-update retry without repeating the provider mutation. A failed assurance lookup remains unknown, and authenticator setup is offered only after a successful factor list confirms no verified factor.
+
+After removal, failed refresh retains an explicit refresh-only recovery path even though the factor has disappeared. While recovery is pending, new factor mutations are disabled. The SDK's short refresh-failure cooldown can require waiting before a provider retry succeeds.
+
+Completed sign-out waits for any in-flight account-security actor-cache write before deleting the actor. A sign-out that is merely in flight cannot delete the cached actor; failed logout preserves offline recovery metadata. Browser regressions hold an actual IndexedDB transaction while successful/failed logout races the MFA session update.
+
+## MFA read protection and temporary credentials — #23
+
+For MFA-enrolled managed identities, all private API routes now require AAL2 except session bootstrap/status and sign-out, so the account-security page can perform provider verification. Sensitive GET/HEAD requests no longer bypass MFA. Existing role/site/media checks still apply after verification.
+
+Provider access/refresh credentials and the PKCE verifier use sessionStorage, retaining same-tab redirect/reload recovery while ending persistence when that tab session ends. The exact project's legacy localStorage credential/verifier/user entries are removed before creating the SDK client; unrelated local preferences remain. SessionStorage is still JavaScript-accessible within the active tab, so this reduces persistent/shared-device exposure without claiming XSS immunity. The existing HttpOnly cookie continues to back API requests while its access token remains valid.
+
+Apply the reviewed `private_export_expiry_cleanup` migration before rolling out the sweeper. The API-triggered and standalone worker roles can delete expired exports within the current tenant; each sweep removes at most 100 snapshots and leaves unexpired/other-tenant snapshots intact. This change does not claim a retention policy for unrelated audit or sync history.
+
+## Media upload recovery — #11
+
+Chunk assembly reports missing parts as a retryable 422 client error. Identical concurrent final chunks select one checksum-matching object; temporary parts remain available to concurrent assemblers and are removed in bounded batches after terminal media states are at least 24 hours old. The upload SHA-256 records received bytes for retry comparison; worker format/claimed-checksum validation still controls ready/rejected state.
+
+The scheduled sweeper deletes expired/rejected raw objects through tenant-scoped media rows, then clears the matching pointer only after Storage deletion succeeds. Failed deletes retain the pointer for retry. No remote bucket enumeration is used. Existing ready originals remain referenced. Completion retries with a fresh operation key return the asset's actual quarantined/ready/rejected state.
+
+
+## Worker trigger replay guard — #2
+
+Apply the reviewed `worker_trigger_replay_guard` migration before deploying its verifier. The existing timestamp/HMAC header stays compatible with `supabase/worker-schedule.sql`; no Vault rotation or cron change is required. A single atomic database watermark accepts only timestamps newer than the last accepted signature. The watermark commits before job execution, so exceptions and rollbacks cannot re-enable a signature. Replays and older out-of-order signatures return 401; the next minute's freshly signed timestamp can run normally. Overlap remains fenced by the existing advisory lock.
+
+The watermark is not a secret. Browser and worker roles have no table privileges; only the API role may read/update it. The existing `net` ACL migration is best-effort under managed ownership, as documented above; replay safety does not depend on hiding queued signatures. Verify runtime roles cannot read Vault and never print queued Authorization headers. After disaster recovery resets scheduler state, rotate the worker trigger secret before re-enabling cron so pre-recovery signatures cannot cross the recovery boundary. Deployment and hosted replay acceptance remain pending until the production source revision is reconciled.
+
+## Local and hosted configuration boundary — issue #43
+
+`supabase/config.jsonc` is a **local development configuration**, not a hosted settings export. Do not run `supabase config push` against the linked SHIELD project using this file. Hosted releases apply reviewed database migrations and application code; they exclude this file's Auth, SMTP, provider, redirect and network settings. Edit hosted settings individually in Dashboard so local defaults cannot erase working Google/SMTP configuration.
+
+The local file enables TOTP enrollment/verification and requires passwords of at least 12 characters with letters and digits. Its 30-emails/hour setting is for the local test mailbox. It does not configure a production mail provider.
+
+For hosted Dashboard review, require:
+
+| Setting | Required value / evidence |
+| --- | --- |
+| TOTP enrollment and verification | Both enabled; verify the account-security flow before rollout |
+| Minimum password length / requirements | 12 / letters and digits, including any directly created managed accounts |
+| Email delivery | Custom SMTP; the last recorded provider is Brevo on port 587 with sender name SHIELD (5 December verification above) |
+| Email send limit | At least 30/hour with custom SMTP, adjusted to provider capacity; the built-in sender remains limited to 2/hour regardless of local config |
+| OTP | Eight digits, 600-second expiry, 60-second resend interval, reviewed code-only template |
+| Signup / redirects | Invited accounts only; exact public origin and callback |
+
+These are required settings and historical delivery evidence, **not a fresh hosted settings attestation**. Never record SMTP passwords or provider secrets in this table.
+
+Database IP restrictions remain a documented deployment constraint: this project uses Vercel serverless egress without a configured fixed outbound address. An allowlist based on a laptop IP would block production pooler connections. Keep verify-full TLS and restricted database logins; enable restrictions only after fixed egress and recovery/operator IPv4/IPv6 ranges are established and tested. This records the present limitation; it does not claim an IP allowlist is enabled. The local `0.0.0.0/0` and `::/0` entries do not configure hosted enforcement.
+
+References: [Supabase SMTP and rate limits](https://supabase.com/docs/guides/auth/auth-smtp), [database network restrictions](https://supabase.com/docs/guides/platform/network-restrictions). Network restrictions cover Postgres/pooler connections, not Auth or Storage HTTPS APIs.
