@@ -54,7 +54,14 @@ test('E06/E14: stale task intent is retained and deliberately reconciled after r
  }finally{await f.close()}
 });
 
-test('E05: an older queue request cannot overwrite a newer case-state filter',async({page,context})=>{
+test('E05: an older queue request cannot overwrite a newer case-state filter',async({page,context,browser})=>{
+ // Create the closed case this test filters for, so it does not depend on earlier tests.
+ const f=await fixture(browser);
+ try{
+  const inspected=await send(f.inspector,'/tasks/'+f.task.task_id+'/inspections',{expected_version:1,finding:'not_observed_during_visit',visited_at:new Date().toISOString(),note:'Synthetic visit; not observed at the recorded time.'});
+  const requested=await send(f.inspector,'/cases/'+f.report.case_id+'/closure-requests',{expected_version:inspected.case_version,outcome:'not_observed_during_visit',note:'Synthetic timed finding, not safe air.',evidence_media_ids:[]});
+  await send(f.reviewer,'/cases/'+f.report.case_id+'/closure-decision',{expected_version:requested.case_version,decision:'approve',reason:'Synthetic independent closure for the queue filter test.'});
+ }finally{await f.close()}
  // The queue's first load uses the default Active cases filter.
  let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);let held=false;let complete!:()=>void;const completed=new Promise<void>(resolve=>complete=resolve);
  await context.route('**/api/v1/cases?*',async route=>{const url=new URL(route.request().url());if(url.searchParams.get('status')==='active'&&!held){held=true;const result=await route.fetch();await gate;await route.fulfill({response:result});complete();return}return route.continue()});
