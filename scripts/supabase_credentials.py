@@ -5,6 +5,7 @@ Verifies access, saves an ignored mode-0600 file, and never switches services.
 """
 import getpass
 import os
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -25,6 +26,24 @@ def pooler_query():
         raise ValueError('Supabase database CA certificate is required for sslmode=verify-full (expected at supabase/prod-ca-2021.crt or SUPABASE_DB_SSLROOTCERT).')
     return f'sslmode=verify-full&sslrootcert={quote(str(cert.resolve()),safe="")}'
 POOLER='aws-0-ap-south-1.pooler.supabase.com:5432/postgres'
+
+
+def expected_table_counts() -> set[int]:
+    counts = {19, 20, 25, 29, 30}
+    migrations_dir = ROOT / 'supabase/migrations'
+    if migrations_dir.is_dir():
+        total = 0
+        for migration in sorted(migrations_dir.glob('*.sql')):
+            total += len(
+                re.findall(
+                    r'\bCREATE\s+TABLE\b',
+                    migration.read_text(encoding='utf-8'),
+                    flags=re.IGNORECASE,
+                )
+            )
+            if total:
+                counts.add(total)
+    return counts
 
 
 def capture():
@@ -49,7 +68,7 @@ def capture():
     try:
         with psycopg.connect(admin, connect_timeout=10) as connection:
             count = connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='shield'").fetchone()[0]
-            if count not in (19,20,25,29):
+            if count not in expected_table_counts():
                 raise ValueError('The selected database does not have the expected SHIELD schema.')
         with httpx.Client(timeout=10, follow_redirects=False) as client:
             response = client.get(ORIGIN + '/storage/v1/bucket/shield-evidence', headers={'apikey': secret})
@@ -77,3 +96,4 @@ if __name__ == '__main__':
         raise SystemExit(str(error)) from None
     except (KeyboardInterrupt, EOFError):
         raise SystemExit('Cancelled. No services were switched.') from None
+    

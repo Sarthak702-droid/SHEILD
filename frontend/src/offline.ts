@@ -205,7 +205,7 @@ export async function offlineShellReady():Promise<boolean>{
 }
 async function ensureOfflineShell(){
  if(!('serviceWorker' in navigator))throw new Error(t('error.shell'));
- await navigator.serviceWorker.register('/sw.js');
+ await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});
  // Installation and control can complete after sign-in. Bound the wait so a failed cache is visible.
  for(let attempt=0;attempt<30;attempt++){
   if(await offlineShellReady())return;

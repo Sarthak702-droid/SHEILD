@@ -7,7 +7,7 @@ from argon2 import PasswordHasher
 R=Path(__file__).resolve().parents[1]
 def uid(s):return str(uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/'+s))
 password_file=R/'.runtime/demo-accounts.json'
-password=json.loads(password_file.read_text())['password'] if password_file.exists() else secrets.token_urlsafe(16)
+password=json.loads(password_file.read_text(encoding='utf-8'))['password'] if password_file.exists() else secrets.token_urlsafe(16)
 ph=PasswordHasher()
 with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
     c.execute("SELECT pg_advisory_xact_lock(730194)")
@@ -15,8 +15,9 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
     for migration in sorted((R/'migrations').glob('*.sql')):
         version=migration.name.split('_',1)[0]
         if not c.execute('SELECT 1 FROM schema_migrations WHERE version=%s',(version,)).fetchone():
-            c.execute(migration.read_text())
+            c.execute(migration.read_text(encoding='utf-8'))
             c.execute('INSERT INTO schema_migrations(version) VALUES(%s)',(version,))
+    c.execute('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC')
     for role in ['shield_app','shield_worker']:
         if not c.execute('SELECT 1 FROM pg_roles WHERE rolname=%s',(role,)).fetchone():
             c.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(role),sql.Literal(os.environ['APP_DB_PASSWORD'])))
@@ -28,8 +29,9 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
             c.execute('GRANT SELECT, UPDATE ON media_assets,jobs TO shield_worker')
             c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
         else:
+            c.execute('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO shield_app')
+            c.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO shield_app')
             c.execute('GRANT DELETE ON private_exports TO shield_app')
-
             c.execute('GRANT SELECT,UPDATE ON worker_trigger_state TO shield_app')
             c.execute('GRANT SELECT ON users,memberships,tenants,sites TO shield_app')
             c.execute('GRANT UPDATE (boundary,buffer_m,boundary_source,boundary_updated_at) ON sites TO shield_app')
@@ -49,7 +51,16 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
         c.execute(sql.SQL('ALTER TABLE {} ENABLE ROW LEVEL SECURITY').format(sql.Identifier(table)))
         c.execute(sql.SQL('ALTER TABLE {} FORCE ROW LEVEL SECURITY').format(sql.Identifier(table)))
         c.execute(sql.SQL('DROP POLICY IF EXISTS scoped ON {}').format(sql.Identifier(table)))
-        c.execute(sql.SQL("CREATE POLICY scoped ON {} USING (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid)").format(sql.Identifier(table)))
+        c.execute(sql.SQL("CREATE POLICY scoped ON {} TO shield_app,shield_worker USING (tenant_id=nullif((select current_setting('app.tenant_id',true)),'')::uuid) WITH CHECK (tenant_id=nullif((select current_setting('app.tenant_id',true)),'')::uuid)").format(sql.Identifier(table)))
+    for table in ['tenants','sessions','login_attempts','schema_migrations']:
+        c.execute(sql.SQL('ALTER TABLE {} ENABLE ROW LEVEL SECURITY').format(sql.Identifier(table)))
+        c.execute(sql.SQL('ALTER TABLE {} FORCE ROW LEVEL SECURITY').format(sql.Identifier(table)))
+    c.execute('DROP POLICY IF EXISTS server_tenant_read ON tenants')
+    c.execute('CREATE POLICY server_tenant_read ON tenants FOR SELECT TO shield_app,shield_worker USING (true)')
+    c.execute('DROP POLICY IF EXISTS local_session_access ON sessions')
+    c.execute('CREATE POLICY local_session_access ON sessions FOR ALL TO shield_app USING (true) WITH CHECK (true)')
+    c.execute('DROP POLICY IF EXISTS local_login_attempt_access ON login_attempts')
+    c.execute('CREATE POLICY local_login_attempt_access ON login_attempts FOR ALL TO shield_app USING (true) WITH CHECK (true)')
     # FK integrity is enforced even for a superuser creating the isolated fixtures.
     for tenant in ['sammarth','other']:
         c.execute('INSERT INTO tenants VALUES(%s,%s) ON CONFLICT DO NOTHING',(uid(tenant),tenant+' · synthetic demo'))
@@ -61,6 +72,6 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
         if role:c.execute('INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING',(uid(tenant),uid(name),uid(site),role))
         accounts.append({'identifier':name+'@shield.demo','role':role,'site':site,'id':uid(name)})
 R.joinpath('.runtime').mkdir(exist_ok=True)
-password_file.write_text(json.dumps({'notice':'Local synthetic demo credentials only; do not deploy these accounts publicly.','password':password,'accounts':accounts},indent=2))
+password_file.write_text(json.dumps({'notice':'Local synthetic demo credentials only; do not deploy these accounts publicly.','password':password,'accounts':accounts},indent=2),encoding='utf-8')
 password_file.chmod(0o600)
 print('Migrations, least-privilege roles/RLS and ten isolated role/scope test accounts ready. Credentials: .runtime/demo-accounts.json')

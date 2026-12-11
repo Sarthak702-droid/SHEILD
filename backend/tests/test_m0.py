@@ -577,3 +577,22 @@ def test_e05_information_request_needs_a_reachable_reporter():
  try:refuse(rv,'/cases/'+r['case_id']+'/review',{'expected_version':1,**review_body('needs_information',question_for_reporter='Anyone there?')},422)
  finally:
   with admin() as d:d.execute("UPDATE memberships SET active=true WHERE user_id=%s AND role='reporter'",(USER['reporter']['id'],))
+
+def test_status_validates_sessions_and_stale_logout_clears_matching_cookies():
+ c=login('reporter')
+ assert c.get('/api/v1/session/status').json()['data']['authenticated'] is True
+ with admin() as connection:
+  connection.execute("UPDATE sessions SET expires_at=now()-interval '1 minute' WHERE token_hash=%s",(hashlib.sha256(c.cookies.get('shield_session').encode()).hexdigest(),))
+ status=c.get('/api/v1/session/status')
+ assert status.json()['data']['authenticated'] is False
+ assert c.cookies.get('shield_session') is None
+ c.cookies.set('shield_session','not-an-active-session',domain='testserver.local',path='/')
+ result=c.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'})
+ assert result.status_code==200 and result.json()['data']['signed_out']
+ assert c.cookies.get('shield_session') is None
+ for cookie in result.headers.get_list('set-cookie'):
+  assert 'HttpOnly' in cookie and 'SameSite=strict' in cookie and 'Path=/' in cookie
+ fresh=login('reporter');fresh.headers.pop('X-CSRF-Token')
+ assert fresh.post('/api/v1/session/logout',json={}).status_code==403
+ assert fresh.cookies.get('shield_session')
+ assert fresh.post('/api/v1/session/logout',json={},headers={'Origin':'https://untrusted.example'}).status_code==403
