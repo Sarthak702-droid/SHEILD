@@ -210,3 +210,17 @@ test('Verified pending recipient explicitly accepts an invitation before role ro
  await expect(page.getByRole('heading',{name:'Accept site invitation',exact:true})).toBeVisible();expect(accepted).toBe(false);await expect(page.getByText('invited@example.test',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Accept invitation and continue'}).click();await expect(page).toHaveURL('/app/tasks');expect(accepted).toBe(true);await expect(page.getByRole('link',{name:'Report',exact:true})).toHaveCount(0);
 });
+
+
+test('Managed tokens use tab storage and remove only the legacy project credentials',async({page})=>{
+ await page.addInitScript(()=>{
+  localStorage.setItem('sb-127-auth-token','legacy-credential');
+  localStorage.setItem('sb-127-auth-token-code-verifier','legacy-verifier');
+  localStorage.setItem('unrelated-preference','keep');
+ });
+ await stubProvider(page);await page.goto('/login');await requestCode(page);await enterCode(page);
+ await expect(page).toHaveURL('/app/report');
+ const storage=await page.evaluate(()=>({persistent:localStorage.getItem('sb-127-auth-token'),verifier:localStorage.getItem('sb-127-auth-token-code-verifier'),preference:localStorage.getItem('unrelated-preference'),tab:sessionStorage.getItem('sb-127-auth-token')}));
+ expect(storage.persistent).toBeNull();expect(storage.verifier).toBeNull();expect(storage.preference).toBe('keep');
+ expect(JSON.parse(storage.tab||'{}').refresh_token).toBe('fixture-refresh-token');
+});
