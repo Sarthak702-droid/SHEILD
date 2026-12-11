@@ -61,8 +61,8 @@ export async function releaseActorWrites(token:string){
  */
 async function assertActorWritable(owner?:string){
  const now=Date.now();
- if(Object.values(await barrierHolders()).some(at=>now-at<SIGN_OUT_BARRIER_MS))throw new Error('Signing out. This change was not saved on this device.');
- if(owner&&(await db.meta.get('actor'))?.value?.id!==owner)throw new Error('You are signed out on this device. This change was not saved.');
+ if(Object.values(await barrierHolders()).some(at=>now-at<SIGN_OUT_BARRIER_MS))throw new Error(t('error.signingOut'));
+ if(owner&&(await db.meta.get('actor'))?.value?.id!==owner)throw new Error(t('error.signedOutChange'));
  await db.meta.put({key:WORK_GEN,value:(await readWorkGeneration())+1});
 }
 export const putMeta=async(key:string,value:any)=>{
@@ -176,7 +176,7 @@ async function prepareOnce(u:User){
  // The persisted epoch also catches a sign-out and re-sign-in of the same actor in another tab.
  const startStoredEpoch=await readActorEpoch();
  // Skipping silently would let callers report a preparation that never happened.
- if(!await clearActorStorage(u.id,true)||startEpoch!==actorStorageEpoch)throw new Error('You are signed out on this device. Sign in again to prepare field data.');
+ if(!await clearActorStorage(u.id,true)||startEpoch!==actorStorageEpoch)throw new Error(t('error.signedOutPrepare'));
  const isStale=async()=>{
   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch)return true;
   const actor=await readMeta('actor');
@@ -253,12 +253,12 @@ export async function queueReport(draft:Draft){
  });
 }
 export async function queueResult(u:User,task:any,payload:any,files:LocalFile[],closure:any){
- if(!mayRecordTask(u,task))throw new ApiError(403,'This task kind is not assigned to your current site role.');
+ if(!mayRecordTask(u,task))throw new ApiError(403,t('error.taskRole'));
  const aggregate=task.id+':'+task.version;
  let id='';
  await db.transaction('rw',db.outbox,db.meta,async()=>{
   await assertActorWritable(u.id);
-  const old=await db.outbox.where('aggregate').equals(aggregate).first();if(old)throw new Error('This task version already has saved intent. Open Sync to inspect it before creating another command.');
+  const old=await db.outbox.where('aggregate').equals(aggregate).first();if(old)throw new Error(t('error.taskIntentExists'));
   id=crypto.randomUUID();await db.outbox.put({id,owner:u.id,aggregate,kind:'result',payload,files,state:'queued',attempts:0,next_at:0,created_at:new Date().toISOString(),task_id:task.id,report_id:task.primary_report_id,closure,closure_id:crypto.randomUUID()});await db.meta.delete('taskwork:'+u.id+':'+task.id);
  });return id;
 }
@@ -285,7 +285,7 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
   if(f.state==='ready')continue;
   const r=(await post('/reports/'+rid+'/media',{client_media_id:f.id,mime:f.mime,size_bytes:f.blob.size,purpose,...(task?{task_id:task}:{})},f.id)).data;
   f.media_id=r.media_id;f.state=r.state;await persist?.(files);
-  if(['rejected','expired'].includes(r.state)){f.error=r.state==='expired'?'Photo upload expired. Replace it; the saved report or task intent is retained.':'Photo rejected. Replace it; the report or task intent is retained.';await persist?.(files);throw new ApiError(422,f.error)}
+  if(['rejected','expired'].includes(r.state)){f.error=r.state==='expired'?t('error.photoExpired'):t('error.photoRejectedTask');await persist?.(files);throw new ApiError(422,f.error)}
   if(['reserved','uploading'].includes(r.state)){
    const chunkBytes=r.upload_chunk_bytes;
    if(Number.isInteger(chunkBytes)&&chunkBytes>0&&chunkBytes<=3*1024*1024&&f.blob.size>chunkBytes){
@@ -298,10 +298,10 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
   const path=task?'/tasks/'+task:'/reports/'+rid;
   for(let n=0;n<10;n++){
    const view=(await api(path)).data;const m=view.media.find((m:any)=>m.id===f.media_id);f.state=m?.state||'quarantined';await persist?.(files);
-   if(f.state==='ready')break;if(f.state==='rejected'){f.error='Photo rejected. Replace it; the report is retained.';await persist?.(files);throw new ApiError(422,f.error)}
+   if(f.state==='ready')break;if(f.state==='rejected'){f.error=t('error.photoRejected');await persist?.(files);throw new ApiError(422,f.error)}
    await new Promise(r=>setTimeout(r,200));
   }
-  if(f.state!=='ready')throw new ApiError(503,'Report received; photo validation is still pending. Retry shortly.');
+  if(f.state!=='ready')throw new ApiError(503,t('error.photoPending'));
  }
  return files.map(f=>f.media_id!);
 }
@@ -311,9 +311,9 @@ async function sendQueued(owner:string,manual:boolean){
  const ops=(await db.outbox.where('owner').equals(owner).toArray()).filter(op=>manual||(op.state!=='blocked'&&op.state!=='auth_required'&&op.next_at<=Date.now())).sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id)).slice(0,50);
  if(!ops.length&&!manual)return;
  let u:User;
- try{u=await getSession();if(u.id!==owner)throw new ApiError(403,'Sign in as the original author to send these records.')}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
+ try{u=await getSession();if(u.id!==owner)throw new ApiError(403,t('error.originalAuthor'))}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
  // Another tab signed out after this pass began: send nothing and write nothing back as u.
- if(!await cacheUser(u,startEpoch))throw new ApiError(401,'You are signed out on this device. Sign in again to send these records.');
+ if(!await cacheUser(u,startEpoch))throw new ApiError(401,t('error.signedOutSend'));
  await resumeSync(owner);
  for(const snapshot of ops){
   const op=await db.outbox.get(snapshot.id);
@@ -324,7 +324,7 @@ async function sendQueued(owner:string,manual:boolean){
   try{
    if(op.kind==='report'){
     const draft=await db.drafts.get(op.aggregate);
-    if(!draft||draft.owner!==owner)throw new ApiError(409,'Saved source is unavailable for this author. Keep this operation and reconcile it.');
+    if(!draft||draft.owner!==owner)throw new ApiError(409,t('error.sourceUnavailable'));
     if(!draft.receipt){
      // Upgrade legacy outbox entries once, before any network write. New entries snapshot at save.
      if(!op.payload?.client_report_id){op.payload=reportPayload(draft);await db.outbox.update(op.id,{payload:op.payload})}
@@ -417,10 +417,10 @@ async function refreshOwnLegacy(u:User,epoch:number){
  for(let page=0;page<5;page++){
   const data:any=await api('/reports?mine=true'+(cursor?'&cursor='+cursor:''));
   await db.transaction('rw',db.drafts,db.meta,async()=>{
-   if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,'You are signed out on this device. Sign in again to refresh your reports.');
+   if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,t('error.signedOutRefresh'));
    for(const server of data.data){
    const old=await db.drafts.get(server.client_report_id);
-   if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
+   if(old&&old.owner!==u.id)throw new ApiError(409,t('error.receiptOwner'));
    await db.drafts.put(old?{...old,server,state:'received',refreshed_at:new Date().toISOString(),receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,refreshed_at:new Date().toISOString(),server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
   }})
   cursor=data.next_cursor;if(!cursor)break;
@@ -451,21 +451,21 @@ export async function replacePhotos(draft:Draft,files:LocalFile[]){
 export async function replaceResultPhotos(owner:string,id:string,files:LocalFile[]){
  await editMediaWhenIdle(owner,()=>db.transaction('rw',db.outbox,async()=>{
   const op=await db.outbox.get(id);
-  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||!op.files.some(f=>['rejected','expired'].includes(f.state||'')))throw new Error('Only rejected or expired proof awaiting its first accepted result can be replaced.');
+  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||!op.files.some(f=>['rejected','expired'].includes(f.state||'')))throw new Error(t('error.replaceProof'));
   const photos=[...op.files.filter(f=>!['rejected','expired'].includes(f.state||'')),...files];validatePhotos(photos);
-  if(!photos.length&&!op.closure?.exception_reason?.trim())throw new Error('Provide replacement proof or retain the saved exception reason.');
+  if(!photos.length&&!op.closure?.exception_reason?.trim())throw new Error(t('error.replaceProofReason'));
   await db.outbox.update(id,{files:photos,state:'queued',next_at:0,error:undefined});
  }));emit();
 }
 export async function reconcileTaskIntent(owner:string,id:string){
  return editMediaWhenIdle(owner,async()=>{
  const saved=await db.outbox.get(id);
- if(!saved?.task_id||saved.owner!==owner)throw new Error('Open your own saved task intent.');
+ if(!saved?.task_id||saved.owner!==owner)throw new Error(t('error.ownTaskIntent'));
  const current=(await api('/tasks/'+saved.task_id)).data;
- if(!['assigned','rework','in_progress'].includes(current.status))throw new Error('The server may already have this result. Keep the saved command and ask the reviewer to resolve the current task before creating another result.');
+ if(!['assigned','rework','in_progress'].includes(current.status))throw new Error(t('error.taskMayExist'));
  await db.transaction('rw',db.outbox,db.meta,async()=>{
   const op=await db.outbox.get(id);
-  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||![409,422].includes(op.last_status||0))throw new Error('Only unaccepted, blocked task intent can be deliberately reconciled.');
+  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||![409,422].includes(op.last_status||0))throw new Error(t('error.reconcileOnly'));
   const at=new Date(op.payload.visited_at||op.payload.occurred_at);
   const form={finding:op.payload.finding||'visible_dust_observed',note:op.payload.note,at:new Date(at.getTime()-at.getTimezoneOffset()*60000).toISOString().slice(0,16),exception:op.closure?.exception_reason||''};
   await putMeta('retired-op:'+owner+':'+op.id,{...op,retired_at:new Date().toISOString()});

@@ -47,7 +47,7 @@ Contrast: `--ore` on `--paper` is 6.6:1; all text pairs used on the landing page
 | Token | Face | Role |
 | :--- | :--- | :--- |
 | `--font-display` | Archivo (variable weight, latin subset, self-hosted) | Headlines, buttons, numerals |
-| `--font-body` | Noto Sans (variable weight, latin subset, self-hosted) | Body text in the app and landing page; brand doc choice, now bundled instead of relying on the OS |
+| `--font-body` | Noto Sans (variable weight, latin subset, self-hosted), then Noto Sans Oriya (Odia subset, 400/700, self-hosted) | Body text in the app and landing page; brand doc choice, now bundled instead of relying on the OS. The Odia face only loads for Odia glyphs (draft Odia, FEAT-19) |
 | `--font-mono` | IBM Plex Mono 500 | Timestamps, routes, section numbers, ledger rows |
 
 Fonts live in `frontend/public/fonts/` with their OFL licences, are preloaded from `index.html`, and are precached by the service worker. The CSP forbids remote fonts, so nothing is fetched from Google Fonts.
