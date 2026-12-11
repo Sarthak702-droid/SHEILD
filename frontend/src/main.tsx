@@ -1092,6 +1092,18 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
   useEffect(() => {
     let cancelled = false;
+    // A slow or captive network must not keep Capture on its loading screen; fall back to cached config.
+    const refreshConfig = async (siteId: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const cfg = (await api('/bootstrap?site_id=' + siteId, {signal: controller.signal})).data;
+        await putMeta('config:' + user.id + ':' + siteId, cfg);
+        return cfg;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     (async () => {
       try {
         // Capture must open offline: wait briefly for a running prepare, then use local data.
@@ -1106,8 +1118,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
           let cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
           if (navigator.onLine && d.site_id) {
             try {
-              cachedCfg = (await api('/bootstrap?site_id=' + d.site_id)).data;
-              await putMeta('config:' + user.id + ':' + d.site_id, cachedCfg);
+              cachedCfg = await refreshConfig(d.site_id);
             } catch {}
           }
           if (cancelled) return;
@@ -1116,18 +1127,20 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
           const latest = currentDraft.current?.id === d.id ? currentDraft.current : null;
           const updated = latest && draftWithConfig(latest, cachedCfg);
           if (updated) {
-            await saveDraft(updated);
-            if (cancelled) return;
-            currentDraft.current = updated;
-            setDraft(updated);
+            // The restored draft is already shown; a failed category refresh keeps it as it was.
+            try {
+              await saveDraft(updated);
+              if (cancelled) return;
+              currentDraft.current = updated;
+              setDraft(updated);
+            } catch {}
           }
         } else {
           const defaultSite = sitesFor(user, 'report.create')[0]?.site_id || '';
           let cfg = (await readMeta('config:' + user.id + ':' + defaultSite)) || (await readMeta('config:' + user.id));
           if (navigator.onLine && defaultSite) {
             try {
-              cfg = (await api('/bootstrap?site_id=' + defaultSite)).data;
-              await putMeta('config:' + user.id + ':' + defaultSite, cfg);
+              cfg = await refreshConfig(defaultSite);
             } catch {}
           }
           if (cancelled) return;
