@@ -294,3 +294,16 @@ for(const logoutStatus of [200,503])test(`MFA cache write racing ${logoutStatus}
  const cached=await page.evaluate(()=>new Promise<any>((resolve,reject)=>{const open=indexedDB.open('shield-field-v1');open.onerror=()=>reject(open.error);open.onsuccess=()=>{const database=open.result,transaction=database.transaction('meta','readonly'),request=transaction.objectStore('meta').get('actor');request.onsuccess=()=>resolve(request.result);transaction.oncomplete=()=>database.close()}}));
  if(logoutStatus===200)expect(cached).toBeUndefined();else expect(cached?.value.id).toBe(actor);
 });
+
+test('Managed tokens use tab storage and remove only the legacy project credentials',async({page})=>{
+ await page.addInitScript(()=>{
+  localStorage.setItem('sb-127-auth-token','legacy-credential');
+  localStorage.setItem('sb-127-auth-token-code-verifier','legacy-verifier');
+  localStorage.setItem('unrelated-preference','keep');
+ });
+ await stubProvider(page);await page.goto('/login');await requestCode(page);await enterCode(page);
+ await expect(page).toHaveURL('/app/report');
+ const storage=await page.evaluate(()=>({persistent:localStorage.getItem('sb-127-auth-token'),verifier:localStorage.getItem('sb-127-auth-token-code-verifier'),preference:localStorage.getItem('unrelated-preference'),tab:sessionStorage.getItem('sb-127-auth-token')}));
+ expect(storage.persistent).toBeNull();expect(storage.verifier).toBeNull();expect(storage.preference).toBe('keep');
+ expect(JSON.parse(storage.tab||'{}').refresh_token).toBe('fixture-refresh-token');
+});

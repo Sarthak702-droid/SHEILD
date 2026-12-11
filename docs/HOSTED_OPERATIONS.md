@@ -75,3 +75,47 @@ Factor verification/removal is a provider commit. Subsequent factor-list, assura
 After removal, failed refresh retains an explicit refresh-only recovery path even though the factor has disappeared. While recovery is pending, new factor mutations are disabled. The SDK's short refresh-failure cooldown can require waiting before a provider retry succeeds.
 
 Completed sign-out waits for any in-flight account-security actor-cache write before deleting the actor. A sign-out that is merely in flight cannot delete the cached actor; failed logout preserves offline recovery metadata. Browser regressions hold an actual IndexedDB transaction while successful/failed logout races the MFA session update.
+
+## MFA read protection and temporary credentials — #23
+
+For MFA-enrolled managed identities, all private API routes now require AAL2 except session bootstrap/status and sign-out, so the account-security page can perform provider verification. Sensitive GET/HEAD requests no longer bypass MFA. Existing role/site/media checks still apply after verification.
+
+Provider access/refresh credentials and the PKCE verifier use sessionStorage, retaining same-tab redirect/reload recovery while ending persistence when that tab session ends. The exact project's legacy localStorage credential/verifier/user entries are removed before creating the SDK client; unrelated local preferences remain. SessionStorage is still JavaScript-accessible within the active tab, so this reduces persistent/shared-device exposure without claiming XSS immunity. The existing HttpOnly cookie continues to back API requests while its access token remains valid.
+
+Apply the reviewed `private_export_expiry_cleanup` migration before rolling out the sweeper. The API-triggered and standalone worker roles can delete expired exports within the current tenant; each sweep removes at most 100 snapshots and leaves unexpired/other-tenant snapshots intact. This change does not claim a retention policy for unrelated audit or sync history.
+
+## Media upload recovery — #11
+
+Chunk assembly reports missing parts as a retryable 422 client error. Identical concurrent final chunks select one checksum-matching object; temporary parts remain available to concurrent assemblers and are removed in bounded batches after terminal media states are at least 24 hours old. The upload SHA-256 records received bytes for retry comparison; worker format/claimed-checksum validation still controls ready/rejected state.
+
+The scheduled sweeper deletes expired/rejected raw objects through tenant-scoped media rows, then clears the matching pointer only after Storage deletion succeeds. Failed deletes retain the pointer for retry. No remote bucket enumeration is used. Existing ready originals remain referenced. Completion retries with a fresh operation key return the asset's actual quarantined/ready/rejected state.
+
+
+## Worker trigger replay guard — #2
+
+Apply the reviewed `worker_trigger_replay_guard` migration before deploying its verifier. The existing timestamp/HMAC header stays compatible with `supabase/worker-schedule.sql`; no Vault rotation or cron change is required. A single atomic database watermark accepts only timestamps newer than the last accepted signature. The watermark commits before job execution, so exceptions and rollbacks cannot re-enable a signature. Replays and older out-of-order signatures return 401; the next minute's freshly signed timestamp can run normally. Overlap remains fenced by the existing advisory lock.
+
+The watermark is not a secret. Browser and worker roles have no table privileges; only the API role may read/update it. The existing `net` ACL migration is best-effort under managed ownership, as documented above; replay safety does not depend on hiding queued signatures. Verify runtime roles cannot read Vault and never print queued Authorization headers. After disaster recovery resets scheduler state, rotate the worker trigger secret before re-enabling cron so pre-recovery signatures cannot cross the recovery boundary. Deployment and hosted replay acceptance remain pending until the production source revision is reconciled.
+
+## Local and hosted configuration boundary — issue #43
+
+`supabase/config.jsonc` is a **local development configuration**, not a hosted settings export. Do not run `supabase config push` against the linked SHIELD project using this file. Hosted releases apply reviewed database migrations and application code; they exclude this file's Auth, SMTP, provider, redirect and network settings. Edit hosted settings individually in Dashboard so local defaults cannot erase working Google/SMTP configuration.
+
+The local file enables TOTP enrollment/verification and requires passwords of at least 12 characters with letters and digits. Its 30-emails/hour setting is for the local test mailbox. It does not configure a production mail provider.
+
+For hosted Dashboard review, require:
+
+| Setting | Required value / evidence |
+| --- | --- |
+| TOTP enrollment and verification | Both enabled; verify the account-security flow before rollout |
+| Minimum password length / requirements | 12 / letters and digits, including any directly created managed accounts |
+| Email delivery | Custom SMTP; the last recorded provider is Brevo on port 587 with sender name SHIELD (5 December verification above) |
+| Email send limit | At least 30/hour with custom SMTP, adjusted to provider capacity; the built-in sender remains limited to 2/hour regardless of local config |
+| OTP | Eight digits, 600-second expiry, 60-second resend interval, reviewed code-only template |
+| Signup / redirects | Invited accounts only; exact public origin and callback |
+
+These are required settings and historical delivery evidence, **not a fresh hosted settings attestation**. Never record SMTP passwords or provider secrets in this table.
+
+Database IP restrictions remain a documented deployment constraint: this project uses Vercel serverless egress without a configured fixed outbound address. An allowlist based on a laptop IP would block production pooler connections. Keep verify-full TLS and restricted database logins; enable restrictions only after fixed egress and recovery/operator IPv4/IPv6 ranges are established and tested. This records the present limitation; it does not claim an IP allowlist is enabled. The local `0.0.0.0/0` and `::/0` entries do not configure hosted enforcement.
+
+References: [Supabase SMTP and rate limits](https://supabase.com/docs/guides/auth/auth-smtp), [database network restrictions](https://supabase.com/docs/guides/platform/network-restrictions). Network restrictions cover Postgres/pooler connections, not Auth or Storage HTTPS APIs.
