@@ -31,9 +31,9 @@ def export_grant(body:ExportGrant,request:Request,u=Depends(actor)):
     if str(body.user_id)==str(u['id']):fail(403,'Another site administrator must change your export privilege.')
     with authorized_transaction(u) as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('access:'+str(body.site_id),))
-        if not one(c,"SELECT 1 FROM memberships WHERE site_id=%s AND user_id=%s AND role='tenant_admin' AND active",(body.site_id,u['id'])):fail(403,'Administration access was revoked.')
+        if not one(c,"SELECT 1 FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.site_id=%s AND m.user_id=%s AND m.role='tenant_admin' AND m.active AND s.active",(body.site_id,u['id'])):fail(403,'Administration access was revoked.')
         def perform():
-            if body.active and not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.site_id=%s AND m.user_id=%s AND m.role='reviewer' AND m.active AND u.active",(body.site_id,body.user_id)):fail(409,'Export access requires a currently active reviewer at this site.')
+            if body.active and not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN sites s ON s.id=m.site_id AND s.active WHERE m.site_id=%s AND m.user_id=%s AND m.role='reviewer' AND m.active AND u.active",(body.site_id,body.user_id)):fail(409,'Export access requires a currently active reviewer at this site.')
             old=one(c,'SELECT version FROM site_export_grants WHERE site_id=%s AND user_id=%s ORDER BY version DESC LIMIT 1',(body.site_id,body.user_id))
             version=old['version'] if old else 0
             if version!=body.expected_version:fail(409,'Export grant changed. Refresh before retrying.')

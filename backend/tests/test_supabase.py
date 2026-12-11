@@ -541,13 +541,14 @@ def test_credential_capture_aborts_if_echo_cannot_be_disabled(tmp_path,monkeypat
     assert not (tmp_path/'.runtime/supabase-admin.env').exists()
 
 
-def test_supabase_membership_admin_writes_are_scoped_versioned_and_audited(isolated_identity_db):
+def test_supabase_membership_admin_writes_are_scoped_versioned_and_audited(isolated_identity_db,monkeypatch):
     f=isolated_identity_db;target=uuid.uuid4()
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *args,**kwargs:httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':[{'status':'verified'}]}))
     with psycopg.connect(f['url']) as c:
         c.execute("INSERT INTO shield.memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin')",(f['tenant'],f['user'],f['site']))
         c.execute("INSERT INTO shield.users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,'second@example.test','Second invite','supabase-managed')",(target,f['tenant']))
     with TestClient(main.app,raise_server_exceptions=False) as client:
-        client.headers['Authorization']='Bearer '+f['token']
+        client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
         session=client.get('/api/v1/session').json()['data']
         client.headers.update({'Origin':'http://testserver','X-CSRF-Token':session['csrf_token']})
         assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==200
@@ -690,3 +691,19 @@ def test_managed_status_and_logout_fail_closed_without_stale_cookie_lockout(conf
     monkeypatch.setattr(supabase_auth,'verified_identity',unavailable)
     assert client.get('/api/v1/session/status').status_code==503
     assert client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'}).status_code==503
+
+def test_privileged_managed_actor_must_enroll_then_verify_but_can_recover(isolated_identity_db,monkeypatch):
+    f=isolated_identity_db
+    with psycopg.connect(f['url']) as connection:
+        connection.execute("INSERT INTO shield.memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin')",(f['tenant'],f['user'],f['site']))
+    factors=[]
+    monkeypatch.setattr(supabase_auth.HTTP_CLIENT,'get',lambda *args,**kwargs:httpx.Response(200,json={'id':str(f['auth']),'email_confirmed_at':'2026-12-04T00:00:00Z','factors':factors}))
+    client=TestClient(main.app)
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal1')
+    assert client.get('/api/v1/session').status_code==200
+    response=client.get('/api/v1/access',params={'site_id':str(f['site'])})
+    assert response.status_code==403 and 'authenticator' in response.json()['detail']
+    factors.append({'status':'verified','factor_type':'totp'})
+    assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==403
+    client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
+    assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==200

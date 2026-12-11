@@ -60,6 +60,7 @@ def lock_and_check(c,u,site,capability):
 def get_configuration(site_id:UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'settings.read')
     with authorized_transaction(u) as c:
+        if not one(c,'SELECT 1 FROM sites s JOIN memberships m ON m.site_id=s.id WHERE s.id=%s AND s.active AND m.user_id=%s AND m.active',(site_id,u['id'])):fail(403,'Site access is no longer active. Refresh your session.')
         current=configuration(c,site_id)
         proposals=rows(c,'SELECT version,base_version,configuration,actor_id,reason,created_at FROM site_config_versions WHERE site_id=%s ORDER BY version DESC LIMIT 30',(site_id,))
         publications=rows(c,'SELECT version,prior_version,actor_id,reason,published_at FROM site_config_publications WHERE site_id=%s ORDER BY version DESC LIMIT 30',(site_id,))

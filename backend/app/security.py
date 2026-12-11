@@ -45,6 +45,11 @@ def actor(request:Request):
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
         u['config_owner_sites']=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.user_id=%s AND o.active AND s.active',(u['id'],))]
         u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(g.site_id) g.site_id,g.active FROM site_export_grants g JOIN sites s ON s.id=g.site_id AND s.active JOIN memberships m ON m.site_id=g.site_id AND m.user_id=g.user_id AND m.role='reviewer' AND m.active WHERE g.user_id=%s ORDER BY g.site_id,g.version DESC",(u['id'],)) if r['active']]
+    if identity is not None:
+        privileged=any(m['role']=='tenant_admin' for m in u['memberships']) or bool(u['config_owner_sites']) or request.url.path.startswith('/api/v1/exports')
+        recovery=request.url.path in ('/api/v1/session','/api/v1/session/status','/api/v1/session/logout')
+        if privileged and not recovery and (not identity.get('mfa_enrolled') or identity.get('aal')!='aal2'):
+            fail(403,'Enroll and verify an authenticator in Account security before using privileged access. Saved work is retained.')
     if request.method not in ('GET','HEAD','OPTIONS'):
         check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')
