@@ -228,7 +228,7 @@ For a fresh local environment (with no running local Compose API/worker on port 
 
 ## 🧪 Verification &amp; Tests
 
-For a fresh host, create `.venv`, install `backend/requirements.lock`, run `npm ci --prefix frontend`, and install Chromium via `npm exec --prefix frontend playwright install chromium`.
+For a fresh host, create `.venv`, install `backend/requirements-dev.lock` (runtime pins plus pytest), run `npm ci --prefix frontend`, and install Chromium via `npm exec --prefix frontend playwright install chromium`.
 
 ```bash
 set -a && source .runtime/env && set +a
