@@ -423,7 +423,8 @@ function App() {
     };
     const onRuntimeWarning = (e: Event) => {
       const msg = (e as CustomEvent<string>).detail;
-      if (msg) setNotice({text: msg, error: true});
+      // Never replace a notice the user still needs (for example pending-evidence warnings).
+      if (msg) setNotice((current) => current ?? {text: msg, error: true});
     };
     window.addEventListener('shield-sw-update', onSwUpdate);
     window.addEventListener('shield-runtime-warning', onRuntimeWarning);
@@ -3316,10 +3317,15 @@ class AppErrorBoundary extends Component<{children: ReactNode}, {hasError: boole
 
 window.addEventListener('unhandledrejection', (event) => {
   console.error('[UnhandledRejection]', event.reason);
-  if (event.reason instanceof DOMException && event.reason.name === 'AbortError') return;
+  // Only failures the user can act on become a notice: a stale deploy's missing chunk.
+  const msg = event.reason instanceof Error ? event.reason.message : '';
+  if (
+    !/Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/.test(msg)
+  )
+    return;
   window.dispatchEvent(
     new CustomEvent('shield-runtime-warning', {
-      detail: 'A background operation failed. Check your connection, or reload if the problem continues.',
+      detail: 'A newer version of SHIELD was deployed. Reload the page to continue.',
     }),
   );
 });
