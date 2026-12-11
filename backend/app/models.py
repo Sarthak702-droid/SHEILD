@@ -152,3 +152,6 @@ class ConfigurationProposal(Explain):
     expected_version:int=Field(ge=1)
     configuration:SiteConfiguration
 class ConfigurationPublish(Explain):expected_version:int=Field(ge=1)
+
+class InvitationAcceptance(Strict):
+    invitation_reference:str=Field(min_length=1,max_length=3000)

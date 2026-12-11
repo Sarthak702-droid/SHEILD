@@ -86,11 +86,13 @@ def test_invitation_send_replay_verified_acceptance_and_no_metadata_grants(sandb
     identity={'email':email,'user_id':provider,'session_id':uuid.uuid4()}
     monkeypatch.setattr(invitations,'invitee',lambda request:identity)
     recipient=TestClient(app,raise_server_exceptions=False);recipient.headers['Origin']='http://testserver'
-    assert recipient.post('/api/v1/invitations/accept').status_code==403
+    preview=recipient.get('/api/v1/invitations/preview').json()['data']
+    acceptance={'invitation_reference':preview['invitation_reference']}
+    assert recipient.post('/api/v1/invitations/accept',json=acceptance).status_code==403
     recipient.headers['X-CSRF-Token']=supabase_auth.csrf_for(identity['session_id'],KEY)
     assert recipient.get('/api/v1/invitations/preview').json()['data']['role']=='contractor'
-    assert recipient.post('/api/v1/invitations/accept').status_code==200
-    assert recipient.post('/api/v1/invitations/accept').status_code==200
+    assert recipient.post('/api/v1/invitations/accept',json=acceptance).status_code==200
+    assert recipient.post('/api/v1/invitations/accept',json=acceptance).status_code==200
     with admin() as c:
         profile=c.execute('SELECT * FROM users WHERE identifier=%s',(email,)).fetchone()
         assert profile['auth_user_id']==provider
@@ -130,7 +132,7 @@ def test_invitation_acceptance_records_accepting_actor(sandbox,monkeypatch):
  post(manager,'/access/invitations/'+created['id']+'/send',{'expected_version':1,'reason':'Deliver once'})
  identity={'email':email,'user_id':provider,'session_id':uuid.uuid4()};monkeypatch.setattr(invitations,'invitee',lambda request:identity)
  recipient=TestClient(app);recipient.headers.update({'Origin':'http://testserver','X-CSRF-Token':supabase_auth.csrf_for(identity['session_id'],KEY)})
- assert recipient.post('/api/v1/invitations/accept').status_code==200
+ assert recipient.post('/api/v1/invitations/accept',json={'invitation_reference':recipient.get('/api/v1/invitations/preview').json()['data']['invitation_reference']}).status_code==200
  with admin() as connection:
   accepting=connection.execute('SELECT id FROM users WHERE auth_user_id=%s',(provider,)).fetchone()['id']
   event=connection.execute("SELECT actor_id FROM invitation_events WHERE invitation_id=%s AND action='invitation_accepted'",(created['id'],)).fetchone()
@@ -175,3 +177,40 @@ def test_owner_management_blocks_self_designation_and_final_owner_removal(sandbo
   with admin() as c:assert c.execute('SELECT reason FROM site_config_owner_changes WHERE user_id=%s ORDER BY created_at DESC LIMIT 1',(target,)).fetchone()['reason']=='Designate a separate owner'
  finally:
   with admin() as c:c.execute('DELETE FROM site_config_owners WHERE site_id=%s AND user_id=%s',(SITE,target))
+
+
+def test_acceptance_stays_bound_to_the_previewed_tenant_after_a_newer_invitation(sandbox,monkeypatch):
+    manager=login('admin');email='preview-'+uuid.uuid4().hex+'@example.invalid';provider=uuid.uuid4()
+    monkeypatch.setattr(invitations,'provider_invite',lambda email:(str(provider),'sent',None))
+    a=post(manager,'/access/invitations',{'site_id':str(SITE),'email':email,'display_name':'Synthetic preview recipient','role':'contractor','reason':'Synthetic first invitation'},status=201)
+    post(manager,'/access/invitations/'+a['id']+'/send',{'expected_version':1,'reason':'Synthetic first delivery'})
+    identity={'email':email,'user_id':provider,'session_id':uuid.uuid4()};monkeypatch.setattr(invitations,'invitee',lambda request:identity)
+    recipient=TestClient(app);recipient.headers.update({'Origin':'http://testserver','X-CSRF-Token':supabase_auth.csrf_for(identity['session_id'],KEY)})
+    first=recipient.get('/api/v1/invitations/preview').json()['data'];reference=first['invitation_reference']
+    with admin() as c:
+        other=c.execute("SELECT tenant_id,site_id FROM memberships WHERE user_id=%s AND role='reviewer' LIMIT 1",(USER['outsider']['id'],)).fetchone()
+        existing=c.execute("SELECT 1 FROM memberships WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['outsider']['id'],other['site_id'])).fetchone()
+        c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin') ON CONFLICT DO NOTHING",(other['tenant_id'],USER['outsider']['id'],other['site_id']))
+    try:
+        second_manager=login('outsider')
+        b=post(second_manager,'/access/invitations',{'site_id':str(other['site_id']),'email':email,'display_name':'Synthetic newer recipient','role':'reporter','reason':'Synthetic competing invitation'},status=201)
+        sent_b=post(second_manager,'/access/invitations/'+b['id']+'/send',{'expected_version':1,'reason':'Synthetic second delivery'})
+        second_preview=recipient.get('/api/v1/invitations/preview').json()['data']
+        assert second_preview['role']=='reporter'
+        assert recipient.post('/api/v1/invitations/accept',json={'invitation_reference':reference+'tampered'}).status_code==409
+        acceptance={'invitation_reference':reference}
+        assert recipient.post('/api/v1/invitations/accept',json=acceptance).status_code==200
+        assert recipient.post('/api/v1/invitations/accept',json=acceptance).status_code==200
+        post(second_manager,'/access/invitations/'+b['id']+'/revoke',{'expected_version':sent_b['version'],'reason':'Synthetic stale-preview test'})
+        assert recipient.post('/api/v1/invitations/accept',json={'invitation_reference':second_preview['invitation_reference']}).status_code==409
+        original_session=identity['session_id'];identity['session_id']=uuid.uuid4()
+        recipient.headers['X-CSRF-Token']=supabase_auth.csrf_for(identity['session_id'],KEY)
+        assert recipient.post('/api/v1/invitations/accept',json=acceptance).status_code==409
+        identity['session_id']=original_session
+        with admin() as c:
+            account=c.execute('SELECT id,tenant_id FROM users WHERE auth_user_id=%s',(provider,)).fetchone()
+            assert account['tenant_id']==TENANT
+            assert c.execute('SELECT site_id,role FROM memberships WHERE user_id=%s',(account['id'],)).fetchone()=={'site_id':SITE,'role':'contractor'}
+    finally:
+        if not existing:
+            with admin() as c:c.execute("DELETE FROM memberships WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['outsider']['id'],other['site_id']))

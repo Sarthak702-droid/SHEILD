@@ -4,13 +4,13 @@ from .security import authorized_transaction
 Recipient acceptance requires a verified provider email, live identity session,
 explicit confirmation, active site and a still-authorized inviter.
 """
-import os,secrets,uuid,json
+import os,secrets,uuid,json,base64,hashlib,hmac,time
 from psycopg.errors import UniqueViolation
 from datetime import datetime,timezone,timedelta
 from fastapi import APIRouter,Depends,Request
 import httpx
 from .db import transaction,one,rows
-from .models import InvitationCreate,InvitationVersion
+from .models import InvitationCreate,InvitationVersion,InvitationAcceptance
 from .security import actor,require_capability,fail,ident,safe,command,check_origin,KEY
 from . import supabase_auth
 router=APIRouter(prefix='/api/v1')
@@ -125,15 +125,37 @@ def invitee(request):
         if not alive or not alive['active']:fail(401,'This invitation session has ended. Sign in again.')
     return identity
 
-def pending(c,identity):
+def preview_reference(invite,identity):
+    state={'invitation':str(invite['id']),'tenant':str(invite['tenant_id']),'site':str(invite['site_id']),'role':invite['role'],'version':invite['version'],'subject':str(identity['user_id']),'session':str(identity['session_id']),'expires':int(time.time())+600}
+    body=base64.urlsafe_b64encode(json.dumps(state,sort_keys=True,separators=(',',':')).encode()).decode().rstrip('=')
+    return body+'.'+hmac.new(KEY,('invitation-preview-v1:'+body).encode(),hashlib.sha256).hexdigest()
+
+def read_preview_reference(reference,identity):
+    try:
+        body,signature=reference.split('.')
+        expected=hmac.new(KEY,('invitation-preview-v1:'+body).encode(),hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature,expected):raise ValueError()
+        state=json.loads(base64.urlsafe_b64decode(body+'='*(-len(body)%4)))
+        if state['expires']<time.time() or state['subject']!=str(identity['user_id']) or state['session']!=str(identity['session_id']):raise ValueError()
+        uuid.UUID(state['invitation']);uuid.UUID(state['tenant']);uuid.UUID(state['site'])
+        if not isinstance(state['version'],int) or state['version']<1:raise ValueError()
+        return state
+    except (ValueError,TypeError,KeyError):fail(409,'Invitation changed or preview expired. Review the invitation again before accepting.')
+
+def pending(c,identity,preview=None):
     email=identity.get('email','').strip().lower()
     if not email:fail(403,'A verified invitation email is required.')
     c.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(identity['user_id']),'session_id':str(identity['session_id']),'email':email}),))
-    reference=one(c,'SELECT * FROM lookup_pending_invitation(%s,%s)',(email,identity['user_id']))
+    state=read_preview_reference(preview,identity) if preview else None
+    reference={'tenant_id':state['tenant'],'invitation_id':state['invitation']} if state else one(c,'SELECT * FROM lookup_pending_invitation(%s,%s)',(email,identity['user_id']))
     invite=None
     if reference:
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(reference['tenant_id']),))
-        invite=one(c,'SELECT * FROM invitations WHERE id=%s FOR UPDATE',(reference['invitation_id'],))
+        invite=one(c,'SELECT * FROM invitations WHERE id=%s AND tenant_id=%s FOR UPDATE',(reference['invitation_id'],reference['tenant_id']))
+    if state and invite:
+        same_version=invite['version']==state['version'] or (invite['status']=='accepted' and invite['version']==state['version']+1)
+        if not same_version or str(invite['site_id'])!=state['site'] or invite['role']!=state['role']:fail(409,'Invitation changed. Review its current site and role before accepting.')
+    if invite and invite['email'].lower()!=email:fail(403,'No active invitation is available for this verified email.')
     if not invite or invite['status'] not in ('sent','failed','delivery_uncertain','accepted'):fail(403,'No active invitation is available for this verified email.')
     c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(invite['tenant_id']),))
     if invite['status']!='accepted' and invite['expires_at']<=datetime.now(timezone.utc):fail(403,'This invitation expired. Ask your coordinator for a new one.')
@@ -146,14 +168,14 @@ def preview(request:Request):
     identity=invitee(request)
     with transaction() as c:
         invite=pending(c,identity);site=one(c,'SELECT name FROM sites WHERE id=%s',(invite['site_id'],))
-    return {'data':{'email':invite['email'],'role':invite['role'],'site_name':site['name'],'status':invite['status'],'csrf_token':supabase_auth.csrf_for(identity['session_id'],KEY)},'request_id':request.state.request_id}
+    return {'data':{'email':invite['email'],'role':invite['role'],'site_name':site['name'],'status':invite['status'],'invitation_reference':preview_reference(invite,identity),'csrf_token':supabase_auth.csrf_for(identity['session_id'],KEY)},'request_id':request.state.request_id}
 
 @router.post('/invitations/accept')
-def accept(request:Request):
+def accept(body:InvitationAcceptance,request:Request):
     identity=invitee(request);check_origin(request)
     if not secrets.compare_digest(request.headers.get('x-csrf-token',''),supabase_auth.csrf_for(identity['session_id'],KEY)):fail(403,'Refresh the invitation before accepting.')
     with transaction() as c:
-        invite=pending(c,identity)
+        invite=pending(c,identity,body.invitation_reference)
         if invite['status']=='accepted':
             user=one(c,'SELECT id FROM users WHERE id=%s AND auth_user_id=%s',(invite['accepted_user_id'],identity['user_id']))
             if not user:fail(403,'This invitation was already claimed by another identity.')

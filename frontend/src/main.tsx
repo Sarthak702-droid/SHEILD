@@ -931,7 +931,7 @@ function Heading({title, sub, children}: {title: string; sub?: string; children?
 
 function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
   const [error, setError] = useState('');
-  const [invitation,setInvitation]=useState<{email:string;role:string;site_name:string;csrf_token:string}|null>(null);
+  const [invitation,setInvitation]=useState<{email:string;role:string;site_name:string;invitation_reference:string;csrf_token:string}|null>(null);
   const [accepting,setAccepting]=useState(false);
   useEffect(() => {
     let active = true;
@@ -991,7 +991,7 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
             Return to sign in
           </Link>
         </>
-      ) : invitation ? <section className="panel"><p>Verified recipient: <strong>{invitation.email}</strong></p><p>Site: {invitation.site_name} · Role: {roleLabels[invitation.role]}</p><p>Continue only if this is your email and the site access you expect. This does not transfer another person’s saved evidence.</p><button className="button" disabled={accepting} onClick={async()=>{setAccepting(true);try{setCsrf(invitation.csrf_token);await post('/invitations/accept',{});await onLogin(await getSession())}catch(error){setError((error as Error).message);await clearProviderSession().catch(()=>{})}finally{setAccepting(false)}}}>{accepting?'Accepting invitation…':'Accept invitation and continue'}</button><button className="button secondary" disabled={accepting} onClick={async()=>{await clearProviderSession().catch(()=>{});go('/login')}}>Cancel invitation sign-in</button></section> : (
+      ) : invitation ? <section className="panel"><p>Verified recipient: <strong>{invitation.email}</strong></p><p>Site: {invitation.site_name} · Role: {roleLabels[invitation.role]}</p><p>Continue only if this is your email and the site access you expect. This does not transfer another person’s saved evidence.</p><button className="button" disabled={accepting} onClick={async()=>{setAccepting(true);try{setCsrf(invitation.csrf_token);await post('/invitations/accept',{invitation_reference:invitation.invitation_reference});await onLogin(await getSession())}catch(error){setError((error as Error).message);await clearProviderSession().catch(()=>{})}finally{setAccepting(false)}}}>{accepting?'Accepting invitation…':'Accept invitation and continue'}</button><button className="button secondary" disabled={accepting} onClick={async()=>{await clearProviderSession().catch(()=>{});go('/login')}}>Cancel invitation sign-in</button></section> : (
         <p role="status">Verifying your account and permitted workspace…</p>
       )}
     </div>

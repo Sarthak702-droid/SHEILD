@@ -1,7 +1,7 @@
 -- Prepare narrow identity lookups before promoting the new runtime.
 CREATE FUNCTION shield.identity_actor(_subject uuid)
 RETURNS TABLE(id uuid,tenant_id uuid,identifier text,display_name text,active boolean,auth_user_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,shield AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,shield,pg_temp AS $$
  SELECT u.id,u.tenant_id,u.identifier,u.display_name,u.active,u.auth_user_id FROM shield.users u
  WHERE u.auth_user_id=_subject AND u.active
  AND _subject=(nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid
@@ -10,7 +10,7 @@ $$;
 REVOKE ALL ON FUNCTION shield.identity_actor(uuid) FROM PUBLIC,anon,authenticated,shield_worker;
 GRANT EXECUTE ON FUNCTION shield.identity_actor(uuid) TO shield_app;
 CREATE FUNCTION shield.lookup_pending_invitation(_email text,_subject uuid)
-RETURNS TABLE(invitation_id uuid,tenant_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,shield AS $$
+RETURNS TABLE(invitation_id uuid,tenant_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,shield,pg_temp AS $$
  SELECT i.id,i.tenant_id FROM shield.invitations i
  WHERE lower(i.email)=lower(_email)
    AND _subject=(nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid

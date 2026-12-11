@@ -6,9 +6,23 @@ The release package is built from an explicit tracked source allowlist outside t
 
 Tenant identity rollout has two phases:
 
-1. Apply `tenant_identity_scope` to prepare the narrow identity and invitation lookups. Existing SELECT policies remain available to the running release during this phase. Apply the additive device/governance/worker/sync migrations as reviewed.
-2. Stage and verify the new runtime against the prepared schema. Promote it, then apply `tenant_identity_enforcement` to replace the broad SELECT policies and tenant-scope invitation uniqueness. Verify login, invitation scope and private requests again. After enforcement, rollback requires a runtime that also uses the narrow lookups; do not promote a legacy runtime blindly.
+Production uses individual Supabase `apply_migration` calls with the reviewed SQL of one named file at a time. Do not use `supabase db push` or another apply-all runner for phase 1: that would also install enforcement too early. `scripts/setup.py` applies every local migration and seeds synthetic accounts; it is for disposable local validation, never hosted rollout. The Vercel build does not apply migrations.
+
+Phase 1 applies only these files, in order (replay protection and export-expiry cleanup must already be installed):
+
+- `20261211114511_device_lifecycle.sql`
+- `20261211114922_authorization_scope_lock.sql`
+- `20261211115209_tenant_identity_scope.sql` (lookup preparation only)
+- `20261211120400_configuration_governance.sql`
+- `20261211121035_worker_pool_and_priority.sql`
+- `20261211121644_committed_report_sync.sql`
+
+Explicitly withhold `20261211123723_tenant_identity_enforcement.sql`. Keep the existing SELECT policies during phase 1. Stage and verify the new runtime against that prepared schema, then promote the tested artifact.
+
+Phase 2 applies only `20261211123723_tenant_identity_enforcement.sql` after promotion. Verify managed sessions, invitation preview-bound acceptance and tenant isolation again. After enforcement, rollback requires a runtime that uses the narrow lookups; do not promote a legacy runtime blindly.
 
 The deferred sync trigger assigns sequence numbers at commit, after domain work has finished. This avoids media-row/counter lock cycles and ensures a later-allocated ID that commits first cannot cause a delayed transaction to be skipped.
 
 External evidence remains required for sponsor/pilot policies, consented model imagery, fluent Odia sign-off, physical Android/offline testing and team rehearsal. Dedicated devices remain the default; visual-cue inference remains unavailable without evaluation. No code change or test fixture constitutes those approvals.
+
+Security-definer functions schema-qualify their relations and place `pg_temp` last, following [PostgreSQL safe function guidance](https://www.postgresql.org/docs/17/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY). Tests create harmless temporary masks and verify that only the intended application relations change.

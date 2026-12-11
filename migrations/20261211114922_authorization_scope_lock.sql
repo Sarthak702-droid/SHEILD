@@ -1,5 +1,5 @@
 CREATE FUNCTION public.lock_actor_scope(actor uuid) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 DECLARE tenant uuid := nullif(current_setting('app.tenant_id',true),'')::uuid;
 BEGIN
     PERFORM 1 FROM public.users WHERE id=actor AND tenant_id=tenant AND active FOR SHARE;
