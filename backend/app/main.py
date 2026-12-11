@@ -327,7 +327,7 @@ def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
     return case_command(case_id,body,request,u,run)
 @app.post('/api/v1/reports/{report_id}/information-replies')
 def information_reply(report_id:uuid.UUID,body:InformationReply,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         r=resource(c,'reports',report_id)
         if r['reporter_id']!=u['id'] or not operational(u,r['site_id']):fail(404,'This record is not available in your scope.')
         def perform():
