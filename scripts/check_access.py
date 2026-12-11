@@ -4,6 +4,7 @@ Load the private local development environment first. Requires the documented Py
 Node, PostgreSQL/PostGIS and Playwright dependencies. Never targets hosted databases.
 """
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import socket
@@ -27,7 +28,7 @@ def scoped_url(dsn, name):
     return urlunsplit((endpoint.scheme, endpoint.netloc, '/' + name, endpoint.query, endpoint.fragment))
 
 
-def check_suite(suite, port):
+def check_suite(suite, port, grep=None):
     name = 'shield_access_check_' + uuid.uuid4().hex[:12]
     environment = os.environ.copy()
     source_admin = environment['ADMIN_DATABASE_URL']
@@ -43,7 +44,12 @@ def check_suite(suite, port):
         with psycopg.connect(source_admin, autocommit=True) as connection:
             connection.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
         try:
-            subprocess.run([sys.executable, 'scripts/setup.py'], cwd=ROOT, env=environment, check=True)
+            # Parallel local suites share only the synthetic credential file.
+            # Serialize seed initialization so fresh runners cannot publish
+            # different passwords for their independently created databases.
+            with (ROOT / '.runtime/access-check-seed.lock').open('a') as seed_lock:
+                fcntl.flock(seed_lock, fcntl.LOCK_EX)
+                subprocess.run([sys.executable, 'scripts/setup.py'], cwd=ROOT, env=environment, check=True)
             if suite == 'backend':
                 subprocess.run([sys.executable, '-m', 'pytest', 'backend/tests', '-q', '--tb=short',
                                 '--junitxml=.runtime/rbac-backend-results.xml'], cwd=ROOT, env=environment, check=True)
@@ -74,7 +80,7 @@ def check_suite(suite, port):
                     processes.append(subprocess.Popen([sys.executable, '-m', 'backend.app.worker'], cwd=ROOT,
                                      env={**environment, 'DATABASE_URL': environment['WORKER_DATABASE_URL']}, stdout=log, stderr=log))
                     subprocess.run(['node', 'frontend/node_modules/@playwright/test/cli.js', 'test',
-                                    '--config=frontend/playwright.config.ts'], cwd=ROOT, env=environment, check=True)
+                                    '--config=frontend/playwright.config.ts', *(["--grep", grep] if grep else [])], cwd=ROOT, env=environment, check=True)
                 finally:
                     for process in processes:
                         process.terminate()
@@ -93,11 +99,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', choices=('backend', 'browser', 'all'), default='all')
     parser.add_argument('--port', type=int, default=4188)
+    parser.add_argument('--grep', help='Only run browser tests whose title matches this pattern.')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535 or args.port == 4180:
         parser.error('Use an unoccupied non-product port between 1024 and 65535; 4180 is reserved.')
     for suite in ('backend', 'browser') if args.suite == 'all' else (args.suite,):
-        check_suite(suite, args.port)
+        check_suite(suite, args.port, args.grep)
 
 
 if __name__ == '__main__':

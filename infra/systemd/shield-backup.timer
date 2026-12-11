@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly SHIELD local backup and restore drill
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=15m
+[Install]
+WantedBy=timers.target

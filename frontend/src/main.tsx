@@ -468,6 +468,7 @@ function App() {
   };
 
   const signingOut = useRef(false);
+  const securityCacheWrite = useRef<Promise<unknown>|null>(null);
   const signOut = async () => {
     if (signingOut.current) return;
     if (user && (await db.outbox.where('owner').equals(user.id).count())) {
@@ -522,6 +523,7 @@ function App() {
       }
       authGen.current += 1;
       activeUserRef.current = null;
+      await securityCacheWrite.current?.catch(()=>{});
       await bumpActorStorageEpoch();
       // Logout can outlast the hold: the clear rechecks the confirmed generation atomically with
       // its deletes. If work was saved meanwhile, keep it and only drop the cached actor.
@@ -649,10 +651,15 @@ function App() {
         onSession={async (u) => {
           if (authGen.current !== gen || signingOut.current || u.id !== expectedUserId) return;
           // false: another tab signed out or switched actor; nothing was written.
-          if (!(await cacheUser(u))) return;
+          const pending=cacheUser(u);
+          securityCacheWrite.current=pending;
+          let cached=false;
+          try{cached=await pending}finally{if(securityCacheWrite.current===pending)securityCacheWrite.current=null}
+          if (!cached) return;
           if (authGen.current !== gen || signingOut.current) {
             if (!signingOut.current && activeUserRef.current) await cacheUser(activeUserRef.current);
-            else await db.meta.delete('actor');
+            // Only completed sign-out owns actor deletion. A failed in-flight
+            // logout must retain the cached actor for offline recovery.
             return;
           }
           setUser(u);

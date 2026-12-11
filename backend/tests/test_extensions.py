@@ -172,3 +172,26 @@ def test_priority_queue_rejects_cursor_drift_after_as_of(owner):
     finally:
         restore=post(manager,route+'/proposals',{'expected_version':published['version'],'configuration':DEFAULT,'reason':'Restore defaults after priority queue test'})
         post(manager,route+'/'+str(restore['version'])+'/publish',{'expected_version':published['version'],'reason':'Restore defaults approved'})
+
+
+def test_expired_exports_are_purged_in_bounded_tenant_batches(monkeypatch):
+    import time
+    from backend.app import worker
+    from test_m0 import TENANT, SITE, USER, admin
+    other_tenant=uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/other')
+    other_site=uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/Other organization')
+    other_user=uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/outsider')
+    with admin() as c:
+        for _ in range(101):
+            c.execute("INSERT INTO private_exports(id,tenant_id,site_id,actor_id,filters,snapshot,expires_at) VALUES(%s,%s,%s,%s,'{}','{}',now()-interval '1 hour')",(uuid.uuid4(),TENANT,SITE,USER['reviewer']['id']))
+        live=uuid.uuid4();other=uuid.uuid4()
+        for eid,tenant,site,user,expiry in [(live,TENANT,SITE,USER['reviewer']['id'],"1 hour"),(other,other_tenant,other_site,other_user,"-1 hour")]:
+            c.execute("INSERT INTO private_exports(id,tenant_id,site_id,actor_id,filters,snapshot,expires_at) VALUES(%s,%s,%s,%s,'{}','{}',now()+%s::interval)",(eid,tenant,site,user,expiry))
+    # An elapsed media budget still permits one bounded expiry batch.
+    worker.sweep(TENANT,deadline=time.monotonic()-1)
+    with admin() as c:
+        remaining=c.execute('SELECT id FROM private_exports WHERE id=ANY(%s)',([live,other],)).fetchall()
+        assert len(remaining)==2
+        assert c.execute('SELECT count(*) AS n FROM private_exports WHERE tenant_id=%s AND expires_at<=now()',(TENANT,)).fetchone()['n']>=1
+    worker.sweep(TENANT,deadline=time.monotonic()-1)
+    with admin() as c:assert c.execute('SELECT count(*) AS n FROM private_exports WHERE tenant_id=%s AND expires_at<=now()',(TENANT,)).fetchone()['n']==0

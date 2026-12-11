@@ -460,3 +460,75 @@ def test_login_handles_missing_client_and_bad_origin():
  assert exc.value.status_code==401
  with admin() as d:
   d.execute('DELETE FROM login_attempts WHERE key_hash=%s',(hashlib.sha256(b'unknownunknown@shield.demo').hexdigest(),))
+
+
+def test_media_out_of_order_chunk_and_oversized_store_error(monkeypatch):
+ from backend.app import main
+ c,p,r=report();data=b'x'*(main.UPLOAD_CHUNK_BYTES+32)
+ reservation=post(c,'/reports/'+r['report_id']+'/media',{'client_media_id':str(uuid.uuid4()),'mime':'image/png','size_bytes':len(data),'purpose':'source'},status=201)
+ final=reservation['upload_url']+'&chunk_offset='+str(main.UPLOAD_CHUNK_BYTES)
+ assert c.put(final,content=data[main.UPLOAD_CHUNK_BYTES:]).status_code==422
+ def oversized(key):raise ValueError('fixture oversized stored object')
+ monkeypatch.setattr(main.OBJECTS,'read',oversized)
+ assert c.put(final,content=data[main.UPLOAD_CHUNK_BYTES:]).status_code==503
+
+
+def test_concurrent_final_chunk_retries_select_identical_bytes(monkeypatch):
+ import threading
+ from backend.app import main
+ c,p,r=report();data=b'x'*(main.UPLOAD_CHUNK_BYTES+32)
+ reservation=post(c,'/reports/'+r['report_id']+'/media',{'client_media_id':str(uuid.uuid4()),'mime':'image/png','size_bytes':len(data),'purpose':'source'},status=201)
+ assert c.put(reservation['upload_url']+'&chunk_offset=0',content=data[:main.UPLOAD_CHUNK_BYTES]).status_code==200
+ barrier=threading.Barrier(2);original=main.OBJECTS.write
+ def write(key,value,mime):
+  original(key,value,mime)
+  if key.endswith('.upload') and '-part-' not in key:barrier.wait(timeout=10)
+ monkeypatch.setattr(main.OBJECTS,'write',write)
+ def final(_):return c.put(reservation['upload_url']+'&chunk_offset='+str(main.UPLOAD_CHUNK_BYTES),content=data[main.UPLOAD_CHUNK_BYTES:]).status_code
+ with ThreadPoolExecutor(max_workers=2) as pool:assert list(pool.map(final,range(2)))==[200,200]
+ with transaction(TENANT) as db:
+  asset=one(db,'SELECT * FROM media_assets WHERE id=%s',(reservation['media_id'],))
+ assert main.OBJECTS.read(asset['object_key'])==data
+ assert asset['sha256']==hashlib.sha256(data).hexdigest()
+
+
+def test_client_media_id_conflict_across_reports_is_409():
+ c,p,r=report();_,_,other=report(c);media_id=str(uuid.uuid4())
+ body={'client_media_id':media_id,'mime':'image/png','size_bytes':10,'purpose':'source'}
+ def reserve_one(rid):return c.post('/api/v1/reports/'+rid+'/media',json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code
+ with ThreadPoolExecutor(max_workers=2) as pool:statuses=list(pool.map(reserve_one,[r['report_id'],other['report_id']]))
+ assert sorted(statuses)==[201,409]
+
+
+@pytest.mark.parametrize('state',['quarantined','ready','rejected'])
+def test_complete_reports_current_terminal_state(state):
+ c,p,r=report();mid=media(c,r['report_id'])
+ with admin() as db:db.execute('UPDATE media_assets SET state=%s WHERE id=%s',(state,mid))
+ try:
+  assert post(c,'/media/'+mid+'/complete',{},status=202)['state']==state
+ finally:
+  with admin() as db:db.execute("UPDATE media_assets SET state='quarantined' WHERE id=%s",(mid,))
+
+
+def test_remote_raw_cleanup_is_tenant_scoped_and_retries(monkeypatch):
+ import time
+ from backend.app import main,worker
+ c,p,r=report();key=str(uuid.uuid4())+'.upload'
+ reservation=post(c,'/reports/'+r['report_id']+'/media',{'client_media_id':str(uuid.uuid4()),'mime':'image/png','size_bytes':10,'purpose':'source'},status=201)
+ main.OBJECTS.write(key,b'0123456789','image/png')
+ with admin() as db:
+  db.execute("UPDATE media_assets SET state='rejected',object_key=%s,created_at=now()-interval '2 days' WHERE id=%s",(key,reservation['media_id']))
+ class Remote:
+  failed=True
+  def delete(self,selected):
+   if selected==key and self.failed:raise OSError('fixture transient delete failure')
+   main.OBJECTS.delete(selected)
+ remote=Remote();monkeypatch.setattr(worker,'OBJECTS',remote)
+ worker.sweep(TENANT,deadline=time.monotonic()+10)
+ assert main.OBJECTS.exists(key)
+ remote.failed=False
+ worker.sweep(uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/other'),deadline=time.monotonic()+10)
+ assert main.OBJECTS.exists(key)
+ worker.sweep(TENANT,deadline=time.monotonic()+10)
+ assert not main.OBJECTS.exists(key)
+ with admin() as db:assert db.execute('SELECT object_key FROM media_assets WHERE id=%s',(reservation['media_id'],)).fetchone()['object_key'] is None

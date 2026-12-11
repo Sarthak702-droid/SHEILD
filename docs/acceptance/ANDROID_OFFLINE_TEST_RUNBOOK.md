@@ -2,7 +2,7 @@
 
 Prepared: 11 December 2026. This is a procedure, **not a claim that a physical Android test has passed**.
 
-Application: https://shield-field-evidence.vercel.app  
+Application: https://shield-field-evidence.vercel.app
 Record the deployment being tested; the latest recorded baseline is `dpl_CJXNmarv77ihTXZe1JcBhmzwr3KZ`. Confirm the current release with the maintainer before running. Save results in a copy of the [result template](ANDROID_TEST_RECORD_TEMPLATE.md).
 
 **What “offline end to end” means:** reporter capture, inspector result and contractor result survive offline saving/reopening, then sync once connectivity returns. Reviewer review, assignment and final independent closure require connectivity. This procedure does not expect offline server decisions or background upload while the phone is closed.

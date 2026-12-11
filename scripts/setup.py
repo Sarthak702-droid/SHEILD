@@ -24,9 +24,13 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
         c.execute(sql.SQL('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}').format(sql.Identifier(role)))
         c.execute(sql.SQL('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(role)))
         if role=='shield_worker':
+            c.execute('GRANT SELECT,DELETE ON private_exports TO shield_worker')
             c.execute('GRANT SELECT, UPDATE ON media_assets,jobs TO shield_worker')
             c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
         else:
+            c.execute('GRANT DELETE ON private_exports TO shield_app')
+
+            c.execute('GRANT SELECT,UPDATE ON worker_trigger_state TO shield_app')
             c.execute('GRANT SELECT ON users,memberships,tenants,sites TO shield_app')
             c.execute('GRANT UPDATE (boundary,buffer_m,boundary_source,boundary_updated_at) ON sites TO shield_app')
             c.execute('GRANT INSERT,UPDATE ON memberships TO shield_app')

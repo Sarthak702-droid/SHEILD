@@ -2,9 +2,9 @@
 
 Status: **ready for physical testing; physical Android acceptance NOT RUN**.
 
-Live application: https://shield-field-evidence.vercel.app  
-Isolated site: **SYNTHETIC Android acceptance 8ac09c**  
-Site ID: `b55cd354-a348-4471-a251-08bff98f8826`  
+Live application: https://shield-field-evidence.vercel.app
+Isolated site: **SYNTHETIC Android acceptance 8ac09c**
+Site ID: `b55cd354-a348-4471-a251-08bff98f8826`
 Tenant ID: `409a0a36-7b7f-4e2c-92ff-3fa40cd31408`
 
 Four new managed identities are active, each with exactly one site role: Reporter, Inspector, Contractor and Reviewer. They are distinct accounts using owner-controlled email aliases delivered to one verified mailbox. No additional administration, configuration-owner or export access was granted. Exact aliases and login steps are in the owner-only handoff pack, outside the repository's public documents.

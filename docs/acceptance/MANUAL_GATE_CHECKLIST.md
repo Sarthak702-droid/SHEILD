@@ -58,6 +58,6 @@ Copy a row for every gate; leave all pending gates unchecked above until reviewe
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | — | — | — | NOT RUN | — | — | — | — |
 
-Demo acceptance decision: **NOT SIGNED OFF**  
-Pilot acceptance decision: **NOT SIGNED OFF**  
+Demo acceptance decision: **NOT SIGNED OFF**
+Pilot acceptance decision: **NOT SIGNED OFF**
 Decision owner / date / approved scope: ____________________

@@ -81,10 +81,12 @@ def repair(tenant):
         c.execute("UPDATE media_assets SET state='rejected',rejection_reason='Processing exhausted retries. Replace the photo; report metadata is retained.' WHERE state='quarantined' AND EXISTS(SELECT 1 FROM jobs WHERE jobs.media_id=media_assets.id AND jobs.status='failed')")
         c.execute("UPDATE media_assets SET state='expired' WHERE state IN ('reserved','uploading') AND created_at<now()-interval '24 hours'")
 def sweep(tenant,deadline=None):
+    with transaction(tenant) as c:
+        c.execute("DELETE FROM private_exports WHERE id IN (SELECT id FROM private_exports WHERE expires_at<=now() ORDER BY expires_at,id LIMIT 100)")
     repair(tenant)
     deadline=deadline if deadline is not None else time.monotonic()+8
     with transaction(tenant) as c:
-        expired=rows(c,"SELECT id,size_bytes FROM media_assets WHERE state='expired' AND upload_parts_cleaned_at IS NULL ORDER BY created_at,id LIMIT 24")
+        expired=rows(c,"SELECT id,size_bytes FROM media_assets WHERE (state='expired' OR (state IN ('ready','rejected') AND created_at<now()-interval '24 hours')) AND upload_parts_cleaned_at IS NULL ORDER BY created_at,id LIMIT 24")
     for asset in expired:
         complete=True
         for offset in range(0,asset['size_bytes'],3145728):
@@ -93,7 +95,17 @@ def sweep(tenant,deadline=None):
             except OSError:complete=False;break
         if complete:
             with transaction(tenant) as c:
-                c.execute("UPDATE media_assets SET upload_parts_cleaned_at=now() WHERE id=%s AND state='expired'",(asset['id'],))
+                c.execute("UPDATE media_assets SET upload_parts_cleaned_at=now() WHERE id=%s AND state IN ('expired','ready','rejected')",(asset['id'],))
+    # Terminal raw objects are selected through tenant-scoped rows; never list
+    # or sweep the remote bucket across tenants. NULL pointers record progress.
+    with transaction(tenant) as c:
+        raw=rows(c,"SELECT id,object_key FROM media_assets WHERE state IN ('expired','rejected') AND object_key IS NOT NULL AND created_at<now()-interval '24 hours' ORDER BY created_at,id LIMIT 24")
+    for asset in raw:
+        if time.monotonic()>=deadline:return
+        try:OBJECTS.delete(asset['object_key'])
+        except OSError:continue
+        with transaction(tenant) as c:
+            c.execute("UPDATE media_assets SET object_key=NULL WHERE id=%s AND state IN ('expired','rejected') AND object_key=%s",(asset['id'],asset['object_key']))
     if time.monotonic()>=deadline:return
     # Hosted objects use attempt-specific keys. No cross-tenant remote bucket sweep.
     if not isinstance(OBJECTS,LocalObjects):return
@@ -125,6 +137,9 @@ def once():
             try:process(j)
             except Exception as exc:
                 print(json.dumps({'event':'worker_once_error','job_id':str(j['id']),'tenant_id':str(t),'error_type':type(exc).__name__}),flush=True)
+    heartbeat=ROOT/'.runtime/worker-heartbeat'
+    heartbeat.parent.mkdir(parents=True,exist_ok=True)
+    heartbeat.touch(mode=0o600)
     return did
 if __name__=='__main__':
     ticks=0
