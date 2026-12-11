@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 """Reasoned invitations; network delivery never holds a database transaction.
 
 Recipient acceptance requires a verified provider email, live identity session,
@@ -30,7 +31,7 @@ def authorized(c,u,site):
 @router.get('/access/invitations')
 def list_invitations(site_id:uuid.UUID,request:Request,q:str='',cursor:uuid.UUID|None=None,u=Depends(actor)):
     if len(q)>200:fail(422,'Invitation search is too long.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         authorized(c,u,site_id)
         anchor=one(c,'SELECT created_at,id FROM invitations WHERE id=%s AND tenant_id=%s AND site_id=%s',(cursor,u['tenant_id'],site_id)) if cursor else None
         if cursor and not anchor:fail(400,'Invitation cursor is outside this site.')
@@ -39,7 +40,7 @@ def list_invitations(site_id:uuid.UUID,request:Request,q:str='',cursor:uuid.UUID
 
 @router.post('/access/invitations',status_code=201)
 def create_invitation(body:InvitationCreate,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         authorized(c,u,body.site_id)
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('invite-email:'+body.email,))
         def perform():
@@ -65,7 +66,7 @@ def provider_invite(email):
 
 @router.post('/access/invitations/{invitation_id}/send')
 def send(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         invite=one(c,'SELECT * FROM invitations WHERE id=%s AND tenant_id=%s FOR UPDATE',(invitation_id,u['tenant_id']))
         if not invite:fail(404,'Invitation not available.')
         authorized(c,u,invite['site_id'])
@@ -91,7 +92,7 @@ def send(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depend
         if dispatched:return {'data':safe(visible(current)),'request_id':request.state.request_id}
         record(c,u,current,'dispatch:'+claim_result['attempt_id'],body.reason)
     provider_id,status,error=provider_invite(current['email'])
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         current=one(c,'SELECT * FROM invitations WHERE id=%s FOR UPDATE',(invitation_id,))
         if str(current['attempt_id'])==claim_result['attempt_id'] and current['status']=='sending':
             c.execute('UPDATE invitations SET status=%s,provider_auth_id=%s,last_error=%s,version=version+1 WHERE id=%s',(status,provider_id,error,invitation_id))
@@ -100,7 +101,7 @@ def send(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depend
 
 @router.post('/access/invitations/{invitation_id}/revoke')
 def revoke(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         invite=one(c,'SELECT * FROM invitations WHERE id=%s AND tenant_id=%s FOR UPDATE',(invitation_id,u['tenant_id']))
         if not invite:fail(404,'Invitation not available.')
         authorized(c,u,invite['site_id'])

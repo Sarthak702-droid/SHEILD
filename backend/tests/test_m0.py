@@ -575,3 +575,43 @@ def test_device_registrations_are_bounded_owned_and_audited(monkeypatch):
 def test_managed_signing_key_rejects_weak_and_placeholder_values(key):
  from backend.app.supabase_auth import validate_signing_key
  with pytest.raises(RuntimeError,match='MEDIA_SIGNING_KEY'):validate_signing_key(key)
+
+@pytest.mark.parametrize('deactivate',['membership','site','user'])
+def test_operational_command_rechecks_actor_after_dependency_resolution(deactivate):
+ from backend.app import main
+ from backend.app.security import actor
+ c=login('reporter')
+ # Capture exactly the snapshot a dependency resolved before a concurrent revoke.
+ from starlette.requests import Request
+ request=Request({'type':'http','headers':[(b'cookie',('shield_session='+c.cookies.get('shield_session')).encode())],'method':'GET','path':'/api/v1/session','query_string':b''})
+ old=actor(request)
+ try:
+  with admin() as connection:
+   if deactivate=='membership':connection.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))
+   elif deactivate=='site':connection.execute('UPDATE sites SET active=false WHERE id=%s',(SITE,))
+   else:connection.execute('UPDATE users SET active=false WHERE id=%s',(USER['reporter']['id'],))
+  main.app.dependency_overrides[actor]=lambda:old
+  payload={'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':datetime.now(timezone.utc).isoformat(),'landmark_text':'Synthetic stale actor request'}
+  response=c.post('/api/v1/reports',json=payload,headers={'Idempotency-Key':str(uuid.uuid4())})
+  assert response.status_code in (401,403),response.text
+  with admin() as connection:assert connection.execute('SELECT count(*) AS n FROM reports WHERE client_report_id=%s',(payload['client_report_id'],)).fetchone()['n']==0
+ finally:
+  main.app.dependency_overrides.pop(actor,None)
+  with admin() as connection:
+   connection.execute('UPDATE users SET active=true WHERE id=%s',(USER['reporter']['id'],))
+   connection.execute('UPDATE sites SET active=true WHERE id=%s',(SITE,))
+   connection.execute("UPDATE memberships SET active=true WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))
+
+
+def test_authorization_scope_locks_membership_until_command_commit():
+ import psycopg.errors
+ from backend.app.security import actor,authorized_transaction
+ from starlette.requests import Request
+ c=login('reporter')
+ request=Request({'type':'http','headers':[(b'cookie',('shield_session='+c.cookies.get('shield_session')).encode())],'method':'GET','path':'/api/v1/session','query_string':b''})
+ user=actor(request)
+ with authorized_transaction(user):
+  with pytest.raises(psycopg.errors.LockNotAvailable):
+   with admin() as concurrent:
+    concurrent.execute("SET LOCAL lock_timeout='100ms'")
+    concurrent.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))

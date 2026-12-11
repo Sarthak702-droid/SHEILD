@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 """Site geofence boundaries, sensitive-place registry and spatial evaluation via PostGIS."""
 import json
 import math
@@ -245,7 +246,7 @@ def _require_geofence_admin(c, u, site_id, lock_mode: str = 'exclusive'):
 def get_geofence(site_id: uuid.UUID, request: Request, u=Depends(actor)):
     if not any(permits(u, site_id, cap) for cap in ('field.sync', 'case.review', 'settings.read')):
         fail(403, 'You do not have access to this site.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         summary = site_geofence_summary(c, site_id)
         places = list_sensitive_places(c, site_id) if any(permits(u, site_id, cap) for cap in ('case.review', 'settings.read')) else []
     return {'data': safe({**summary, 'sensitive_places': places}), 'request_id': request.state.request_id}
@@ -255,7 +256,7 @@ def get_geofence(site_id: uuid.UUID, request: Request, u=Depends(actor)):
 def update_boundary(site_id: uuid.UUID, body: SiteBoundaryUpdate, request: Request, u=Depends(actor)):
     if body.boundary_geojson is not None and not body.boundary_source.strip():
         fail(422, 'Provide source provenance when saving a site boundary.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         _require_geofence_admin(c, u, site_id)
 
         def perform():
@@ -287,7 +288,7 @@ def update_boundary(site_id: uuid.UUID, body: SiteBoundaryUpdate, request: Reque
 
 @router.post('/sites/{site_id}/sensitive-places', status_code=201)
 def add_sensitive_place(site_id: uuid.UUID, body: SensitivePlaceCreate, request: Request, u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         _require_geofence_admin(c, u, site_id)
 
         def perform():
@@ -334,7 +335,7 @@ def add_sensitive_place(site_id: uuid.UUID, body: SensitivePlaceCreate, request:
 
 @router.delete('/sites/{site_id}/sensitive-places/{place_id}')
 def delete_sensitive_place(site_id: uuid.UUID, place_id: uuid.UUID, request: Request, u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         _require_geofence_admin(c, u, site_id)
         deleted = one(
             c,
@@ -360,7 +361,7 @@ def delete_sensitive_place(site_id: uuid.UUID, place_id: uuid.UUID, request: Req
 def seed_demo_geofence(site_id: uuid.UUID, body: Explain, request: Request, u=Depends(actor)):
     if os.environ.get('SHIELD_DEPLOYMENT_ENV') == 'production':
         fail(403, 'Demo geofence seeding is disabled in production.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         _require_geofence_admin(c, u, site_id)
 
         def perform():
@@ -407,7 +408,7 @@ def seed_demo_geofence(site_id: uuid.UUID, body: Explain, request: Request, u=De
 @router.post('/sites/{site_id}/sensitive-places/import-osm')
 def import_osm_sensitive_places(site_id: uuid.UUID, body: Explain, request: Request, u=Depends(actor)):
     """Fetch nearby schools/hospitals/clinics from OpenStreetMap Overpass for the configured site bbox."""
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         _require_geofence_admin(c, u, site_id, lock_mode='shared')
         bbox = one(
             c,
@@ -441,7 +442,7 @@ def import_osm_sensitive_places(site_id: uuid.UUID, body: Explain, request: Requ
 
     elements = payload.get('elements', [])[:25]
     imported = 0
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         _require_geofence_admin(c, u, site_id, lock_mode='exclusive')
         current = one(
             c,

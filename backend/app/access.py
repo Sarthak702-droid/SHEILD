@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 """E15 membership administration for existing invited accounts; no identity provisioning.
 
 All commands are site-scoped, versioned, reasoned, replay-safe and audited atomically.
@@ -24,7 +25,7 @@ def admin_site(c, u, site_id):
 @router.get('/policy')
 def policy(site_id:UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'settings.read')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         site=one(c,'SELECT id,name FROM sites WHERE id=%s AND active',(site_id,))
         if not site:fail(404,'Site not available.')
     return envelope({'site':site,'users':[],'history':[],'roles':[{'role':r,'label':ROLE_LABELS[r],'capabilities':sorted(cs)} for r,cs in ROLE_CAPABILITIES.items()]},request)
@@ -32,7 +33,7 @@ def policy(site_id:UUID,request:Request,u=Depends(actor)):
 @router.get('')
 def directory(request:Request,site_id:UUID,q:str='',cursor:UUID|None=None,u=Depends(actor)):
     if len(q)>200:fail(422,'Search must be at most 200 characters.')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         site=admin_site(c,u,site_id)
         # Explicit tenant predicates: identity lookup tables intentionally allow server reads.
         users=rows(c,"SELECT id,display_name,identifier,active FROM users WHERE tenant_id=%s AND (%s='' OR strpos(lower(display_name||' '||identifier),lower(%s))>0) AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 51",(u['tenant_id'],q,q,cursor,cursor))
@@ -48,7 +49,7 @@ def directory(request:Request,site_id:UUID,q:str='',cursor:UUID|None=None,u=Depe
 
 @router.post('/memberships')
 def change_membership(body:MembershipChange,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         admin_site(c,u,body.site_id)
         if str(body.user_id)==str(u['id']):fail(403,'A different site administrator must change your access. Self-promotion and self-revocation are not permitted.')
         # Serialize this site's administration before rechecking authority. Concurrent

@@ -1,3 +1,4 @@
+from .security import authorized_transaction
 """Immutable proposals + explicit site-owner publication; revision 1 is M0 policy."""
 from copy import deepcopy
 from datetime import datetime,timezone,timedelta
@@ -58,7 +59,7 @@ def lock_and_check(c,u,site,capability):
 @router.get('/{site_id}/configuration')
 def get_configuration(site_id:UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'settings.read')
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         current=configuration(c,site_id)
         proposals=rows(c,'SELECT version,base_version,configuration,actor_id,reason,created_at FROM site_config_versions WHERE site_id=%s ORDER BY version DESC LIMIT 30',(site_id,))
         publications=rows(c,'SELECT version,prior_version,actor_id,reason,published_at FROM site_config_publications WHERE site_id=%s ORDER BY version DESC LIMIT 30',(site_id,))
@@ -66,7 +67,7 @@ def get_configuration(site_id:UUID,request:Request,u=Depends(actor)):
 
 @router.post('/{site_id}/configuration/proposals')
 def propose(site_id:UUID,body:ConfigurationProposal,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         lock_and_check(c,u,site_id,'settings.write')
         def perform():
             current=configuration(c,site_id)
@@ -80,7 +81,7 @@ def propose(site_id:UUID,body:ConfigurationProposal,request:Request,u=Depends(ac
 
 @router.post('/{site_id}/configuration/{version}/publish')
 def publish(site_id:UUID,version:int,body:ConfigurationPublish,request:Request,u=Depends(actor)):
-    with transaction(u['tenant_id']) as c:
+    with authorized_transaction(u) as c:
         lock_and_check(c,u,site_id,'settings.approve')
         def perform():
             current=configuration(c,site_id)

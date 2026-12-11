@@ -1,4 +1,5 @@
 import hashlib,hmac,json,os,secrets,time,uuid
+from contextlib import contextmanager
 from datetime import datetime,timezone
 from fastapi import HTTPException,Request
 from fastapi.encoders import jsonable_encoder
@@ -43,12 +44,36 @@ def actor(request:Request):
         c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(u['tenant_id']),))
         u['memberships']=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active',(u['id'],))
         u['config_owner_sites']=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id JOIN memberships m ON m.user_id=o.user_id AND m.site_id=o.site_id AND m.active WHERE o.user_id=%s AND o.active AND s.active',(u['id'],))]
-        u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(site_id) site_id,active FROM site_export_grants WHERE user_id=%s ORDER BY site_id,version DESC",(u['id'],)) if r['active']]
+        u['export_sites']=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(g.site_id) g.site_id,g.active FROM site_export_grants g JOIN sites s ON s.id=g.site_id AND s.active JOIN memberships m ON m.site_id=g.site_id AND m.user_id=g.user_id AND m.role='reviewer' AND m.active WHERE g.user_id=%s ORDER BY g.site_id,g.version DESC",(u['id'],)) if r['active']]
     if request.method not in ('GET','HEAD','OPTIONS'):
         check_origin(request)
         if not secrets.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):fail(403,'Refresh the session before sending.')
     u['request']=request
     return u
+
+@contextmanager
+def authorized_transaction(u,**options):
+    """Recheck the actor snapshot under the locks held by the domain command.
+
+    Site administration uses the same ordered locks. Row share locks also fence
+    direct identity/site/membership disable operations until the command commits.
+    """
+    with transaction(u['tenant_id'],**options) as c:
+        sites=sorted({str(m['site_id']) for m in u['memberships']})
+        for site in sites:
+            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('access:'+site,))
+        current=one(c,'SELECT lock_actor_scope(%s) AS active',(u['id'],))
+        if not current or not current['active']:fail(401,'This account is no longer active. Sign in again.')
+        memberships=rows(c,'SELECT m.site_id,m.role FROM memberships m JOIN sites s ON s.id=m.site_id WHERE m.user_id=%s AND m.active AND s.active ORDER BY m.site_id,m.role',(u['id'],))
+        previous={(str(m['site_id']),m['role']) for m in u['memberships']}
+        latest={(str(m['site_id']),m['role']) for m in memberships}
+        if not previous.issubset(latest):fail(403,'Site access changed. Refresh the session before continuing.')
+        owners=[r['site_id'] for r in rows(c,'SELECT DISTINCT o.site_id FROM site_config_owners o JOIN sites s ON s.id=o.site_id AND s.active JOIN memberships m ON m.site_id=o.site_id AND m.user_id=o.user_id AND m.active WHERE o.user_id=%s AND o.active',(u['id'],))]
+        exports=[r['site_id'] for r in rows(c,"SELECT DISTINCT ON(g.site_id) g.site_id,g.active FROM site_export_grants g JOIN sites s ON s.id=g.site_id AND s.active JOIN memberships m ON m.site_id=g.site_id AND m.user_id=g.user_id AND m.role='reviewer' AND m.active WHERE g.user_id=%s ORDER BY g.site_id,g.version DESC",(u['id'],)) if r['active']]
+        if not {str(x) for x in u.get('config_owner_sites',[])}.issubset({str(x) for x in owners}):fail(403,'Configuration ownership changed. Refresh your session.')
+        if not {str(x) for x in u.get('export_sites',[])}.issubset({str(x) for x in exports}):fail(403,'Export permission changed. Refresh your session.')
+        u.update(memberships=memberships,config_owner_sites=owners,export_sites=exports)
+        yield c
 
 def operational(u,site):return roles(u,site).intersection(OPERATIONAL_ROLES)
 def require(u,site,allowed):
