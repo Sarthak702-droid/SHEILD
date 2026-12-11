@@ -67,3 +67,27 @@ A later live attempt completed the provider exchange but hit an application-sess
 ## Role-access schema revision — 6 December 2026 (deployed)
 
 The source adds `20261206110320_role_access.sql`: membership revisions and append-only `membership_changes`. Updated snapshots contain 17 application tables and verify 20 enabled/forced-RLS tables; pre-revision archives still restore using their original reviewed migration prefix (16 application / 19 RLS tables). The migration is applied and deployment `dpl_D117wA9UpVpTXHtRNsNpCKAraEuj` is promoted to production. Live authorization checks, temporary-identity cleanup and unchanged original-data counts are recorded in [hosted role verification](HOSTED_ROLE_ACCESS_VERIFICATION.md). See [role-access contract](ROLE_ACCESS.md).
+
+
+## Local and hosted configuration boundary — issue #43
+
+`supabase/config.jsonc` is a **local development configuration**, not a hosted settings export. Do not run `supabase config push` against the linked SHIELD project using this file. Hosted releases apply reviewed database migrations and application code; they exclude this file's Auth, SMTP, provider, redirect and network settings. Edit hosted settings individually in Dashboard so local defaults cannot erase working Google/SMTP configuration.
+
+The local file enables TOTP enrollment/verification and requires passwords of at least 12 characters with letters and digits. Its 30-emails/hour setting is for the local test mailbox. It does not configure a production mail provider.
+
+For hosted Dashboard review, require:
+
+| Setting | Required value / evidence |
+| --- | --- |
+| TOTP enrollment and verification | Both enabled; verify the account-security flow before rollout |
+| Minimum password length / requirements | 12 / letters and digits, including any directly created managed accounts |
+| Email delivery | Custom SMTP; the last recorded provider is Brevo on port 587 with sender name SHIELD (5 December verification above) |
+| Email send limit | At least 30/hour with custom SMTP, adjusted to provider capacity; the built-in sender remains limited to 2/hour regardless of local config |
+| OTP | Eight digits, 600-second expiry, 60-second resend interval, reviewed code-only template |
+| Signup / redirects | Invited accounts only; exact public origin and callback |
+
+These are required settings and historical delivery evidence, **not a fresh hosted settings attestation**. Never record SMTP passwords or provider secrets in this table.
+
+Database IP restrictions remain a documented deployment constraint: this project uses Vercel serverless egress without a configured fixed outbound address. An allowlist based on a laptop IP would block production pooler connections. Keep verify-full TLS and restricted database logins; enable restrictions only after fixed egress and recovery/operator IPv4/IPv6 ranges are established and tested. This records the present limitation; it does not claim an IP allowlist is enabled. The local `0.0.0.0/0` and `::/0` entries do not configure hosted enforcement.
+
+References: [Supabase SMTP and rate limits](https://supabase.com/docs/guides/auth/auth-smtp), [database network restrictions](https://supabase.com/docs/guides/platform/network-restrictions). Network restrictions cover Postgres/pooler connections, not Auth or Storage HTTPS APIs.
