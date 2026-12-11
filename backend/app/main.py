@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from .db import transaction,one,rows,ROOT
 from . import supabase_auth
 from .object_store import configured_store
-from .models import Login,Report,Review,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media
+from .models import Login,Report,Review,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media,Explain
 from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL,require_capability,require_task,authorize_upload
 from .permissions import ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
 PRODUCTION=os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'
@@ -27,6 +27,7 @@ MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(paren
 OBJECTS=configured_store(MEDIA)
 ph=PasswordHasher();dummy=ph.hash(secrets.token_hex(16))
 UPLOAD_CHUNK_BYTES=3*1024*1024
+DEVICE_LIMIT=10
 def envelope(x,request=None):return {'data':safe(x),'request_id':request.state.request_id if request else ident()}
 @app.middleware('http')
 async def security(request,call_next):
@@ -133,12 +134,35 @@ def bootstrap(site_id:uuid.UUID,request:Request,u=Depends(actor)):
     require_capability(u,site_id,'field.sync')
     with transaction(u['tenant_id']) as c:cfg=configuration(c,site_id);flags=feature_flags(c,site_id);geo=site_geofence_summary(c,site_id)
     return envelope({'schema_version':1,'privacy_notice_version':'demo-1','site_id':site_id,'config_revision':cfg['version'],'configuration':cfg['configuration'],'geofence':geo,'expires_at':datetime.now(timezone.utc)+timedelta(hours=24),'categories':[x['code'] for x in cfg['configuration']['categories']],'action_types':[x['code'] for x in cfg['configuration']['action_types']],'optional_flags':{**flags,'public_landing':False}},request)
+@app.get('/api/v1/devices')
+def list_devices(request:Request,u=Depends(actor)):
+    with transaction(u['tenant_id']) as c:
+        devices=rows(c,'SELECT id,created_at,revoked_at,revocation_reason FROM devices WHERE user_id=%s ORDER BY created_at DESC,id DESC LIMIT 100',(u['id'],))
+    return envelope({'devices':devices,'active_limit':DEVICE_LIMIT},request)
+
 @app.post('/api/v1/devices',status_code=201)
 def device(request:Request,u=Depends(actor)):
     if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')
     with transaction(u['tenant_id']) as c:
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('devices:'+str(u['tenant_id'])+':'+str(u['id']),))
+        if one(c,'SELECT count(*) AS n FROM devices WHERE user_id=%s AND revoked_at IS NULL',(u['id'],))['n']>=DEVICE_LIMIT:fail(409,'The active device limit is reached. Revoke an unused registration in Account security.')
         id=ident();c.execute('INSERT INTO devices(id,tenant_id,user_id) VALUES(%s,%s,%s)',(id,u['tenant_id'],u['id']))
+        c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'device_registered',id,request.state.request_id))
     return envelope({'device_id':id,'offline_hours':24},request)
+
+@app.post('/api/v1/devices/{device_id}/revoke')
+def revoke_device(device_id:uuid.UUID,body:Explain,request:Request,u=Depends(actor)):
+    with transaction(u['tenant_id']) as c:
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('devices:'+str(u['tenant_id'])+':'+str(u['id']),))
+        def perform():
+            target=one(c,'SELECT * FROM devices WHERE id=%s AND user_id=%s FOR UPDATE',(device_id,u['id']))
+            if not target:fail(404,'Device registration is not available for this account.')
+            if target['revoked_at'] is None:
+                c.execute('UPDATE devices SET revoked_at=now(),revoked_by=%s,revocation_reason=%s WHERE id=%s',(u['id'],body.reason,device_id))
+                c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'device_revoked',device_id,request.state.request_id))
+            return {'device_id':device_id,'revoked':True}
+        result=command(c,u,request,body.model_dump(mode='json'),perform)
+    return envelope(result,request)
 
 def report_view(c,u,r):
     case=one(c,'SELECT * FROM cases WHERE primary_report_id=%s',(r['id'],))
