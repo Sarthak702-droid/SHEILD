@@ -2648,7 +2648,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
           Case state
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="active">Active cases</option>
-            <option value="">All states</option>
+            <option value="all">All states</option>
             {[
               'received',
               'under_review',

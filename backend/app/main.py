@@ -226,6 +226,7 @@ def cases(request:Request,site_id:uuid.UUID,status:str|None=None,received_from:d
             anchor=one(c,"SELECT CASE WHEN c.status IN ('received','under_review') THEN 0 ELSE 1 END AS band,r.received_at,c.id FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.id=%s AND c.site_id=%s",(cursor,site_id))
             if not anchor:fail(400,'Queue cursor is outside this site. Refresh its first page.')
         # 'active' excludes terminal states; dates are local calendar days as half-open timestamptz ranges.
+        if status=='all':status=None
         if status=='active':
             where="c.site_id=%s AND c.status NOT IN ('closed','unsupported')"
             args=[site_id]

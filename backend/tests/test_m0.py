@@ -218,6 +218,20 @@ def test_closure_decision_refuses_when_reviewed_task_is_not_submitted():
   assert res.status_code==409,res.text
  with transaction(TENANT) as d:assert one(d,'SELECT status FROM cases WHERE id=%s',(r['case_id'],))['status']=='closure_review'
 
+def test_case_queue_all_states_includes_terminal_cases_and_active_excludes_them():
+ rep,p,r=report();rv=login('reviewer')
+ post(rv,'/cases/'+r['case_id']+'/review',{'expected_version':1,'decision':'unsupported','visual_relevance':'not_relevant','note':'Synthetic unsupported disposition.'})
+ def seen(status):
+  cursor=None
+  for _ in range(100):
+   params={'site_id':str(SITE),'status':status,**({'cursor':cursor} if cursor else {})}
+   body=rv.get('/api/v1/cases',params=params).json()
+   if r['case_id'] in [x['id'] for x in body['data']]:return True
+   cursor=body.get('next_cursor')
+   if not cursor:return False
+  raise AssertionError('Queue pagination did not finish')
+ assert seen('all') and not seen('active')
+
 def test_e06_pending_proof_and_non_mitigation_disposition():
  rep,rv,r,t=reviewed_assigned();ins=login('inspector')
  i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Not seen at the recorded time; earlier evidence retained.'},status=201)

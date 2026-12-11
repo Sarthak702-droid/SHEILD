@@ -7,12 +7,24 @@ from backend.app.configuration import DEFAULT
 from test_m0 import login,post,admin,USER,SITE,TENANT
 from test_admin_p1 import sandbox,owner
 
-def test_date_bounds_use_local_calendar_days():
+def test_date_bounds_use_local_calendar_days(monkeypatch):
     from datetime import date
     from backend.app.extensions import date_bounds
     start,end=date_bounds(date(2026,12,10),date(2026,12,10),'Asia/Kolkata')
     assert start.isoformat()=='2026-12-10T00:00:00+05:30' and end.isoformat()=='2026-12-11T00:00:00+05:30'
     assert date_bounds(None,None,'Asia/Kolkata')==(None,None)
+    # Without an explicit tz each midnight takes the server zone's offset for that date (DST-aware).
+    import os,time as systime
+    monkeypatch.delenv('SHIELD_TIMEZONE',raising=False)
+    old=os.environ.get('TZ')
+    try:
+        os.environ['TZ']='America/New_York';systime.tzset()
+        winter,_=date_bounds(date(2026,1,15),None);summer,_=date_bounds(date(2026,7,15),None)
+        assert winter.utcoffset()==timedelta(hours=-5) and summer.utcoffset()==timedelta(hours=-4)
+    finally:
+        if old is None:os.environ.pop('TZ',None)
+        else:os.environ['TZ']=old
+        systime.tzset()
     from fastapi import HTTPException
     for bad in ['Not/AZone','../etc/passwd','/abs','bad\x00zone']:
         with pytest.raises(HTTPException) as e:date_bounds(date(2026,12,10),None,bad)

@@ -1,7 +1,7 @@
 """Scoped P1 exports and opt-in M1 review context; no external feeds or automatic decisions."""
 import csv,hashlib,hmac,io,json,math,os,uuid
 import psycopg
-from datetime import date,datetime,timezone,timedelta
+from datetime import date,datetime,time,timezone,timedelta
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from fastapi import APIRouter,Depends,Query,Request
 from pydantic import Field,model_validator
@@ -24,13 +24,17 @@ def resolve_tz(tz_name:str|None=None):
     if configured:
         try:return ZoneInfo(configured)
         except (ZoneInfoNotFoundError,ValueError,OSError):pass
-    return datetime.now().astimezone().tzinfo or timezone.utc
+    # None means the server's local zone; date_bounds resolves each midnight separately so DST is honoured.
+    return None
 def date_bounds(received_from:date|None,received_to:date|None,tz_name:str|None=None):
     # Calendar dates are local to the requesting reviewer; compare as half-open timestamptz ranges.
     if received_from is None and received_to is None:return None,None
     tz=resolve_tz(tz_name)
-    start=datetime.combine(received_from,datetime.min.time(),tzinfo=tz) if received_from else None
-    end=datetime.combine(received_to+timedelta(days=1),datetime.min.time(),tzinfo=tz) if received_to else None
+    def midnight(day:date):
+        naive=datetime.combine(day,time.min)
+        return naive.replace(tzinfo=tz) if tz else naive.astimezone()
+    start=midnight(received_from) if received_from else None
+    end=midnight(received_to+timedelta(days=1)) if received_to else None
     return start,end
 def feature_flags(c,site):return {name:bool(configuration(c,site)['configuration'].get('features',{}).get(name,False)) for name in FLAGS}
 def enabled(c,u,site,flag):
@@ -270,7 +274,8 @@ def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|Non
     if as_of and not as_of.tzinfo:fail(409,'Priority view expired. Refresh its first page.')
     start_at,end_at=date_bounds(received_from,received_to,tz)
     # An unfiltered first load scores the newest active cases instead of failing once a site has 201 cases.
-    effective_status='active' if status is None and received_from is None and received_to is None else status
+    # 'all' is the explicit All states choice; an unfiltered request defaults to active cases.
+    effective_status=None if status=='all' else 'active' if status is None and received_from is None and received_to is None else status
     if effective_status=='active':status_clause,status_args="c.status NOT IN ('closed','unsupported')",()
     else:status_clause,status_args="(%s::text IS NULL OR c.status=%s)",(effective_status,effective_status)
     bounded_default=effective_status=='active' and received_from is None and received_to is None
