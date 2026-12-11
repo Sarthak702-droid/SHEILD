@@ -112,6 +112,16 @@ def test_priority_queue_rejects_cursor_drift_after_as_of(owner):
         assert reviewer.get(queue_url,params={'cursor':page1['next_cursor']}).status_code==409
         assert reviewer.get(queue_url,params={'cursor':page1['next_cursor'],'as_of':page1['as_of']}).status_code==409
 
+        # Worker validation changes an existing asset, without adding a case event.
+        with admin() as c:
+            mid=uuid.uuid4()
+            rid=c.execute('SELECT primary_report_id FROM cases WHERE id=%s',(case_ids[0],)).fetchone()['primary_report_id']
+            c.execute("INSERT INTO media_assets(id,tenant_id,report_id,client_media_id,uploader_id,mime,size_bytes,purpose,state,created_at) VALUES(%s,%s,%s,%s,%s,'image/png',1,'source','quarantined',%s)",(mid,TENANT,rid,uuid.uuid4(),USER['reporter']['id'],base_time))
+        media_page=reviewer.get(queue_url).json()
+        with admin() as c:c.execute("UPDATE media_assets SET state='ready',sha256=%s,validated_at=clock_timestamp() WHERE id=%s",('a'*64,mid))
+        assert reviewer.get(queue_url,params={'cursor':media_page['next_cursor'],'as_of':media_page['as_of'],'snapshot':media_page['snapshot']}).status_code==409
+        page1=reviewer.get(queue_url).json()
+
         # A new report received after as_of must not break frozen pagination or duplicate/omit rows.
         post(reporter,'/reports',{'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':base_time.isoformat(),'category':'dust_event','location':{'longitude':85.0,'latitude':21.0,'accuracy_m':10},'landmark_text':'SYNTHETIC post-as_of report'},status=201)
         page2_res=reviewer.get(queue_url,params={'cursor':page1['next_cursor'],'as_of':page1['as_of'],'snapshot':page1['snapshot']})

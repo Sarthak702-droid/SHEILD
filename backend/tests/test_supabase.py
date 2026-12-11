@@ -58,6 +58,8 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_scope.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
 
             connection.execute(next((ROOT/'supabase/migrations').glob('*_configuration_governance.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_worker_pool_and_priority.sql')).read_text())
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -181,7 +183,8 @@ def test_worker_trigger_requires_exact_secret_and_fences_overlap(monkeypatch):
     @contextmanager
     def locked():yield object()
     monkeypatch.setattr(scheduled,'transaction',locked)
-    monkeypatch.setattr(scheduled,'one',lambda *a:{'acquired':False})
+    monkeypatch.setattr(scheduled,'one',lambda *a:{'accepted':True})
+    monkeypatch.setattr(scheduled,'acquire_lease',lambda:None)
     stamp=str(int(time.time()))
     signature=hmac.new(secret.encode(),(stamp+':shield-worker-v1').encode(),hashlib.sha256).hexdigest()
     assert scheduled.run_jobs(request('SHIELD-HMAC '+stamp+':'+signature))=={'processed':0,'busy':True}
@@ -235,7 +238,11 @@ def test_scheduled_maintenance_precedes_a_job_that_consumes_its_budget(monkeypat
     stamp=str(int(time.time()));signature=hmac.new(secret.encode(),(stamp+':shield-worker-v1').encode(),hashlib.sha256).hexdigest()
     request=Request({'type':'http','headers':[(b'authorization',('SHIELD-HMAC '+stamp+':'+signature).encode())]})
     @contextmanager
-    def locked():yield object()
+    def locked():
+        held[0]+=1
+        try:yield object()
+        finally:held[0]-=1
+    held=[0]
     monkeypatch.setattr(scheduled,'transaction',locked);monkeypatch.setattr(scheduled,'one',lambda *a:{'acquired':True})
     clock=[0];events=[]
     monkeypatch.setattr(scheduled.time,'monotonic',lambda:clock[0])
@@ -243,7 +250,9 @@ def test_scheduled_maintenance_precedes_a_job_that_consumes_its_budget(monkeypat
     monkeypatch.setattr(worker,'repair',lambda tenant:events.append('repair'))
     monkeypatch.setattr(worker,'sweep',lambda tenant,deadline:events.append('sweep'))
     monkeypatch.setattr(worker,'claim',lambda tenant:{'fixture':True})
-    def process(job):events.append('process');clock[0]+=40
+    def process(job):
+        assert held[0]==0, 'Storage/job processing must not hold the scheduler connection'
+        events.append('process');clock[0]+=40
     monkeypatch.setattr(worker,'process',process)
     assert scheduled.run_jobs(request)['processed']==1
     assert events==['repair','sweep','process']
@@ -709,3 +718,17 @@ def test_privileged_managed_actor_must_enroll_then_verify_but_can_recover(isolat
     assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==403
     client.headers['Authorization']='Bearer '+token(f['auth'],f['session'],aal='aal2')
     assert client.get('/api/v1/access',params={'site_id':str(f['site'])}).status_code==200
+
+
+def test_worker_lease_expiry_and_stale_release_fencing(isolated_identity_db,monkeypatch):
+    from backend.app import scheduled
+    monkeypatch.setattr(scheduled,'transaction',main.transaction)
+    first=scheduled.acquire_lease()
+    assert first is not None and scheduled.acquire_lease() is None
+    with psycopg.connect(isolated_identity_db['url']) as c:
+        c.execute("UPDATE shield.worker_trigger_state SET lease_until=now()-interval '1 second'")
+    second=scheduled.acquire_lease()
+    assert second is not None and second!=first
+    with main.transaction() as c:
+        assert scheduled.one(c,'UPDATE worker_trigger_state SET lease_token=NULL,lease_until=NULL WHERE singleton AND lease_token=%s RETURNING singleton',(first,)) is None
+    assert scheduled.acquire_lease() is None

@@ -27,10 +27,9 @@ def run_jobs(request:Request):
         if not accepted:
             raise HTTPException(401,'Worker authorization was already used or superseded.')
     from . import worker
-    # A transaction-scoped lock is released even on process termination.
-    with transaction() as c:
-        if not one(c,'SELECT pg_try_advisory_xact_lock(730198) AS acquired')['acquired']:
-            return {'processed':0,'busy':True}
+    lease=acquire_lease()
+    if lease is None:return {'processed':0,'busy':True}
+    try:
         if hasattr(worker.OBJECTS,'client'):worker.OBJECTS.client.timeout=httpx.Timeout(8)
         deadline=time.monotonic()+35
         processed=0
@@ -56,4 +55,15 @@ def run_jobs(request:Request):
                     except Exception as exc:
                         print(json.dumps({'event':'scheduled_job_error','job_id':str(job['id']),'tenant_id':str(tenant),'error_type':type(exc).__name__}),flush=True)
             if not found:break
+    finally:
+        with transaction() as c:
+            one(c,'UPDATE worker_trigger_state SET lease_token=NULL,lease_until=NULL WHERE singleton AND lease_token=%s RETURNING singleton',(lease,))
     return {'processed':processed,'busy':False}
+
+
+def acquire_lease():
+    import uuid
+    lease=uuid.uuid4()
+    with transaction() as c:
+        held=one(c,"UPDATE worker_trigger_state SET lease_token=%s,lease_until=clock_timestamp()+interval '150 seconds' WHERE singleton AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING singleton",(lease,))
+    return lease if held else None

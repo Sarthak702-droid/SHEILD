@@ -23,7 +23,7 @@ def publish(job,success,key=None,sha=None,error=None):
     with transaction(job['tenant_id']) as c:
         current=one(c,"SELECT * FROM jobs WHERE id=%s AND status='running' AND lease_token=%s AND locked_until>now() FOR UPDATE",(job['id'],job['lease_token']))
         if not current:return False
-        c.execute('UPDATE media_assets SET state=%s,derivative_key=%s,sha256=%s,rejection_reason=%s WHERE id=%s',('ready' if success else 'rejected',key,sha,error,current['media_id']))
+        c.execute('UPDATE media_assets SET state=%s,derivative_key=%s,sha256=%s,rejection_reason=%s,validated_at=clock_timestamp() WHERE id=%s',('ready' if success else 'rejected',key,sha,error,current['media_id']))
         c.execute("UPDATE jobs SET status=%s,locked_until=NULL,last_error_code=%s WHERE id=%s",('completed' if success else 'failed',None if success else 'invalid_media',job['id']))
         return True
 
