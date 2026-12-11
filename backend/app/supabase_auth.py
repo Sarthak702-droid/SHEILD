@@ -23,6 +23,12 @@ EMAIL_OTP_ENABLED = os.environ.get('SUPABASE_EMAIL_OTP_ENABLED', 'false').lower(
 HTTP_CLIENT=httpx.Client(timeout=10,follow_redirects=False,limits=httpx.Limits(max_connections=20,max_keepalive_connections=10))
 atexit.register(HTTP_CLIENT.close)
 
+def validate_signing_key(value):
+    normalized=value.strip().lower()
+    if len(value.encode())<32 or any(word in normalized for word in ('replace_with','change_me','changeme','example','placeholder')):
+        raise RuntimeError('Managed authentication requires a generated MEDIA_SIGNING_KEY of at least 32 bytes.')
+    return value
+
 def validate_configuration():
     if AUTH_MODE not in {'local', 'supabase'}:
         raise RuntimeError('AUTH_MODE must be local or supabase.')
@@ -30,6 +36,7 @@ def validate_configuration():
         raise RuntimeError('Production requires managed Supabase authentication.')
     if AUTH_MODE != 'supabase':
         return
+    validate_signing_key(os.environ.get('MEDIA_SIGNING_KEY',''))
     parsed = urlsplit(SUPABASE_URL)
     local = parsed.hostname in {'localhost', '127.0.0.1'} and os.environ.get('SHIELD_LOCAL_DEMO') == '1'
     if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path or (parsed.scheme != 'https' and not (parsed.scheme == 'http' and local)):

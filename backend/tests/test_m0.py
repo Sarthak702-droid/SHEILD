@@ -532,3 +532,28 @@ def test_remote_raw_cleanup_is_tenant_scoped_and_retries(monkeypatch):
  worker.sweep(TENANT,deadline=time.monotonic()+10)
  assert not main.OBJECTS.exists(key)
  with admin() as db:assert db.execute('SELECT object_key FROM media_assets WHERE id=%s',(reservation['media_id'],)).fetchone()['object_key'] is None
+
+
+def test_device_registrations_are_bounded_owned_and_audited(monkeypatch):
+ from backend.app import main
+ c=login('reporter');other=login('reporter2')
+ with admin() as connection:active=connection.execute('SELECT count(*) AS n FROM devices WHERE user_id=%s AND revoked_at IS NULL',(USER['reporter']['id'],)).fetchone()['n']
+ monkeypatch.setattr(main,'DEVICE_LIMIT',active+1)
+ created=c.post('/api/v1/devices',json={});assert created.status_code==201
+ did=created.json()['data']['device_id']
+ assert c.post('/api/v1/devices',json={}).status_code==409
+ assert any(str(row['id'])==did for row in c.get('/api/v1/devices').json()['data']['devices'])
+ assert all(str(row['id'])!=did for row in other.get('/api/v1/devices').json()['data']['devices'])
+ assert other.post('/api/v1/devices/'+did+'/revoke',json={'reason':'Not mine'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==404
+ key=str(uuid.uuid4())
+ for _ in range(2):assert c.post('/api/v1/devices/'+did+'/revoke',json={'reason':'Lost synthetic device'},headers={'Idempotency-Key':key}).status_code==200
+ with admin() as connection:
+  assert connection.execute("SELECT count(*) AS n FROM audit_events WHERE action='device_revoked' AND resource_id=%s",(did,)).fetchone()['n']==1
+  assert connection.execute('SELECT revocation_reason FROM devices WHERE id=%s',(did,)).fetchone()['revocation_reason']=='Lost synthetic device'
+ assert c.post('/api/v1/devices',json={}).status_code==201
+
+
+@pytest.mark.parametrize('key',['','short','REPLACE_WITH_GENERATED_RANDOM_VALUE','example-'+'x'*48])
+def test_managed_signing_key_rejects_weak_and_placeholder_values(key):
+ from backend.app.supabase_auth import validate_signing_key
+ with pytest.raises(RuntimeError,match='MEDIA_SIGNING_KEY'):validate_signing_key(key)
