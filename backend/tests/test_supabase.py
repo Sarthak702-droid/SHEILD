@@ -145,7 +145,12 @@ def test_large_photo_chunks_retry_without_replacing_original(isolated_identity_d
             derivative=str(uuid.uuid4())+'.jpg';store.write(derivative,b'fixture','image/jpeg')
             connection.execute("UPDATE shield.media_assets SET state='ready',derivative_key=%s,sha256=%s WHERE id=%s",(derivative,hashlib.sha256(data).hexdigest(),mid))
             connection.execute("UPDATE shield.memberships SET role='reviewer' WHERE user_id=%s",(f['user'],))
+        # A refreshed bearer must bridge to HttpOnly authentication before the
+        # browser loads the private image URL without an Authorization header.
+        client.cookies.clear()
         instruction=client.get('/api/v1/media/'+mid+'/download?variant=original').json()['data']
+        assert client.cookies.get('shield_supabase_session')==f['token']
+        client.headers.pop('Authorization')
         original=b''
         for offset in (0,chunk):
             response=client.get(instruction['url']+'&chunk_offset='+str(offset))
@@ -665,3 +670,18 @@ def test_concurrent_worker_signature_consumption(isolated_identity_db, monkeypat
         results = list(pool.map(invoke, range(4)))
     assert results.count(401) == 3
     assert results.count({'processed': 0, 'busy': False}) == 1
+
+
+def test_managed_status_and_logout_fail_closed_without_stale_cookie_lockout(configured,monkeypatch):
+    client=TestClient(main.app)
+    client.cookies.set('shield_supabase_session','expired-token')
+    def expired(token):raise HTTPException(401,'Expired session')
+    monkeypatch.setattr(supabase_auth,'verified_identity',expired)
+    assert client.get('/api/v1/session/status').json()['data']['authenticated'] is False
+    result=client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'})
+    assert result.status_code==200
+    assert any('shield_supabase_session' in value and 'HttpOnly' in value and 'SameSite=strict' in value for value in result.headers.get_list('set-cookie'))
+    def unavailable(token):raise HTTPException(503,'Provider unavailable')
+    monkeypatch.setattr(supabase_auth,'verified_identity',unavailable)
+    assert client.get('/api/v1/session/status').status_code==503
+    assert client.post('/api/v1/session/logout',json={},headers={'Origin':'http://testserver'}).status_code==503
