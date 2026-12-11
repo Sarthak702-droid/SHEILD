@@ -25,7 +25,9 @@ export function defaultRoute(user: User) {
   if (can(user, 'case.review')) return '/console/review';
   if (can(user, 'task.assigned')) return '/app/tasks';
   if (can(user, 'report.create')) return '/app/report';
+  if (can(user, 'field.sync')) return '/app/reports';
   if (can(user, 'access.manage')) return '/console/access';
+  if (can(user, 'settings.read') || can(user, 'settings.approve')) return '/console/settings';
   return '/app';
 }
 export function mayRecordTask(user: User, task: {assignee_id: string; site_id: string; kind: string}) {

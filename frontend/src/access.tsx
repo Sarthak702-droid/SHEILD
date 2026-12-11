@@ -18,7 +18,9 @@ type Change = {id: string; user_id: string; actor_id: string; role: string; acti
 type Directory = {site: {id: string; name: string}; users: Account[]; history: Change[]; roles: {role: string; label: string; capabilities: string[]}[]};
 
 export function AccessWorkspace({user, settings, onSiteChange}: {user: User; settings: boolean; onSiteChange: (site: string) => void}) {
-  const sites = sitesFor(user, settings ? 'settings.read' : 'access.manage');
+  const sites = settings
+    ? [...new Map([...sitesFor(user, 'settings.read'), ...sitesFor(user, 'settings.approve')].map(m => [m.site_id, m])).values()]
+    : sitesFor(user, 'access.manage');
   const [site, setSite] = useState(sites[0]?.site_id || '');
   const [data, setData] = useState<Directory | null>(null);
   const [query, setQuery] = useState('');
@@ -40,6 +42,11 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
   const existing = account?.memberships.find(m => m.role === role);
 
   useEffect(() => {
+    if (!site) {
+      setLoading(false);
+      setData(null);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true); setData(null); setTarget(''); setError('');
     const params = new URLSearchParams({site_id: site, q: search});
