@@ -187,7 +187,8 @@ def archive_tables(manifest):
     has_governance=any(name.endswith('_configuration_governance.sql') for name in manifest.get('schema_hashes',{}))
     has_sync=any(name.endswith('_committed_report_sync.sql') for name in manifest.get('schema_hashes',{}))
     has_corrections=any(name.endswith('_audited_location_corrections.sql') for name in manifest.get('schema_hashes',{}))
-    return [table for table in TABLES if (has_corrections or table!='location_corrections') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    has_info=any(name.endswith('_information_requests.sql') for name in manifest.get('schema_hashes',{}))
+    return [table for table in TABLES if (has_corrections or table!='location_corrections') and (has_info or table!='information_requests') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):

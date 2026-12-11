@@ -1,17 +1,15 @@
 import {test,expect,type Page,type Browser,type BrowserContext} from '@playwright/test';
 import fs from 'node:fs';
-import path from 'node:path';
-const root=path.resolve(import.meta.dirname,'../..'),base=process.env.SHIELD_TEST_URL||'http://127.0.0.1:4180';
-const creds=JSON.parse(fs.readFileSync(path.join(root,'.runtime/demo-accounts.json'),'utf8'));
-const account=(name:string)=>creds.accounts.find((a:any)=>a.identifier===name+'@shield.demo');
-const good=fs.readFileSync(path.join(root,'.runtime/test-photo.png'));
+import {getAccount as account,getDemoAccounts,getTestPhotoBytes} from './fixtures';
+test.beforeAll(()=>{getDemoAccounts()});
+const base=process.env.SHIELD_TEST_URL||'http://127.0.0.1:4180';
 const invalid={name:'invalid.png',mimeType:'image/png',buffer:Buffer.from('Invalid PNG bytes for synthetic recovery test')};
-async function login(page:Page,name='reporter'){await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');await page.getByLabel('Password',{exact:true}).fill(creds.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).not.toHaveURL('/login')}
+async function login(page:Page,name='reporter'){await page.goto('/login');await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');await page.getByLabel('Password',{exact:true}).fill(getDemoAccounts().password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page).not.toHaveURL('/login')}
 async function rows(page:Page,table:string){return page.evaluate(async(table)=>{const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('shield-field-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});return new Promise<any[]>((resolve,reject)=>{const r=db.transaction(table).objectStore(table).getAll();r.onsuccess=()=>{db.close();resolve(r.result)};r.onerror=()=>reject(r.error)})},table)}
 async function send(c:BrowserContext,route:string,data:any){const s=(await (await c.request.get(base+'/api/v1/session')).json()).data;const response=await c.request.post(base+'/api/v1'+route,{data,headers:{Origin:base,'X-CSRF-Token':s.csrf_token,'Idempotency-Key':crypto.randomUUID()}});expect(response.ok(),route).toBeTruthy();return (await response.json()).data}
 async function fixture(browser:Browser,mitigation=false){
  const contexts:BrowserContext[]=[];
- async function actor(name:string){const c=await browser.newContext({baseURL:base});contexts.push(c);const r=await c.request.post('/api/v1/session/login',{data:{identifier:name+'@shield.demo',password:creds.password},headers:{Origin:base}});expect(r.ok()).toBeTruthy();return c}
+ async function actor(name:string){const c=await browser.newContext({baseURL:base});contexts.push(c);const r=await c.request.post('/api/v1/session/login',{data:{identifier:name+'@shield.demo',password:getDemoAccounts().password},headers:{Origin:base}});expect(r.ok()).toBeTruthy();return c}
  const reporter=await actor('reporter'),reviewer=await actor('reviewer'),inspector=await actor('inspector');
  const s=(await (await reporter.request.get('/api/v1/session')).json()).data;const site_id=s.memberships.find((m:any)=>m.role==='reporter').site_id;
  const report=await send(reporter,'/reports',{client_report_id:crypto.randomUUID(),site_id,observed_at:new Date().toISOString(),landmark_text:'SYNTHETIC remaining M0 '+Date.now()});
@@ -30,7 +28,7 @@ test('E13/E14: draft receipts resume editing offline and record actual refresh t
 });
 
 test('E04/E05/E14: rejected source replacement keeps one report and exposes a private original download',async({page,context,browser})=>{
- await login(page);await expect(page.locator('.field-checklist').getByText('Prepared',{exact:true})).toBeVisible();await page.locator('input[type=file]').setInputFiles([invalid,{name:'keep-pending.png',mimeType:'image/png',buffer:good}]);await page.getByRole('button',{name:'Continue',exact:true}).click();await context.setOffline(true);await page.getByRole('textbox',{name:/Landmark/}).fill('SYNTHETIC source replacement '+Date.now());await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL(/\/app\/reports\//);const client=page.url().split('/').pop();
+ const good=getTestPhotoBytes();await login(page);await expect(page.locator('.field-checklist').getByText('Prepared',{exact:true})).toBeVisible();await page.locator('input[type=file]').setInputFiles([invalid,{name:'keep-pending.png',mimeType:'image/png',buffer:good}]);await page.getByRole('button',{name:'Continue',exact:true}).click();await context.setOffline(true);await page.getByRole('textbox',{name:/Landmark/}).fill('SYNTHETIC source replacement '+Date.now());await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL(/\/app\/reports\//);const client=page.url().split('/').pop();
  await context.setOffline(false);await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByRole('heading',{name:'Report received',exact:true})).toBeVisible();await expect(page.getByLabel('Replace rejected or expired photos')).toBeVisible();await page.getByLabel('Replace rejected or expired photos').setInputFiles({name:'replacement.png',mimeType:'image/png',buffer:good});await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByText('Photo received',{exact:true}).first()).toBeVisible();
  await expect.poll(async()=>(await rows(page,'outbox')).length).toBe(0);const own=(await (await context.request.get('/api/v1/reports?client_report_id='+client)).json()).data;expect(own).toHaveLength(1);expect(own[0].media.some((m:any)=>m.state==='rejected')).toBe(true);expect(own[0].media.filter((m:any)=>m.state==='ready')).toHaveLength(2);
  const reviewer=await browser.newContext({baseURL:base});try{const p=await reviewer.newPage();await login(p,'reviewer');await p.goto('/console/cases/'+own[0].case_id);await p.getByRole('button',{name:'Get original photo',exact:true}).first().click();const link=p.getByRole('link',{name:'Download original photo',exact:true});await expect(link).toBeVisible();const [download]=await Promise.all([p.waitForEvent('download'),link.click()]);const file=await download.path();expect(file).toBeTruthy();expect(fs.readFileSync(file!)).toEqual(good)}finally{await reviewer.close()}
@@ -39,7 +37,7 @@ test('E04/E05/E14: rejected source replacement keeps one report and exposes a pr
 test('E04/E06: rejected action proof can be replaced and a failed closure retry never resubmits the accepted action',async({page,context,browser})=>{
  const f=await fixture(browser,true);try{
   await login(page,'contractor');await page.goto('/app/tasks/'+f.task.task_id);await expect(page.getByRole('heading',{name:'Record approved action'})).toBeVisible();await page.getByRole('textbox',{name:'Observation / action note'}).fill('Synthetic approved action with replacement proof.');await page.locator('input[type=file]').setInputFiles(invalid);await page.getByRole('button',{name:'Save result on this device'}).click();await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByLabel('Replace rejected or expired task proof')).toBeVisible();
-  await page.getByLabel('Replace rejected or expired task proof').setInputFiles({name:'replacement.png',mimeType:'image/png',buffer:good});let actions=0,closures=0;
+  await page.getByLabel('Replace rejected or expired task proof').setInputFiles({name:'replacement.png',mimeType:'image/png',buffer:getTestPhotoBytes()});let actions=0,closures=0;
   await context.route('**/api/v1/tasks/*/actions',route=>{actions++;return route.continue()});await context.route('**/api/v1/cases/*/closure-requests',route=>{closures++;return closures===1?route.fulfill({status:503,contentType:'application/problem+json',body:JSON.stringify({detail:'Synthetic closure interruption'})}):route.continue()});
   await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByText(/Result recorded; review request pending/)).toBeVisible();expect(actions).toBe(1);const saved=(await rows(page,'outbox'))[0];expect(saved.result).toBeTruthy();await page.getByRole('button',{name:'Sync now',exact:true}).click();await expect(page.getByText('No queued operations',{exact:true})).toBeVisible();expect(actions).toBe(1);expect(closures).toBe(2);
   const view=(await (await f.reviewer.request.get('/api/v1/cases/'+f.report.case_id)).json()).data;expect(view.status).toBe('closure_review');expect(view.results.filter((r:any)=>r.kind==='action')).toHaveLength(1);await send(f.reviewer,'/cases/'+f.report.case_id+'/closure-decision',{expected_version:view.version,decision:'approve',reason:'Independent review of the replacement evidence.'});
@@ -56,8 +54,34 @@ test('E06/E14: stale task intent is retained and deliberately reconciled after r
  }finally{await f.close()}
 });
 
-test('E05: an older queue request cannot overwrite a newer case-state filter',async({page,context})=>{
+test('E05: an older queue request cannot overwrite a newer case-state filter',async({page,context,browser})=>{
+ // Create the closed case this test filters for, so it does not depend on earlier tests.
+ const f=await fixture(browser);
+ try{
+  const inspected=await send(f.inspector,'/tasks/'+f.task.task_id+'/inspections',{expected_version:1,finding:'not_observed_during_visit',visited_at:new Date().toISOString(),note:'Synthetic visit; not observed at the recorded time.'});
+  const requested=await send(f.inspector,'/cases/'+f.report.case_id+'/closure-requests',{expected_version:inspected.case_version,outcome:'not_observed_during_visit',note:'Synthetic timed finding, not safe air.',evidence_media_ids:[]});
+  await send(f.reviewer,'/cases/'+f.report.case_id+'/closure-decision',{expected_version:requested.case_version,decision:'approve',reason:'Synthetic independent closure for the queue filter test.'});
+ }finally{await f.close()}
+ // The queue's first load uses the default Active cases filter.
  let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);let held=false;let complete!:()=>void;const completed=new Promise<void>(resolve=>complete=resolve);
- await context.route('**/api/v1/cases?*',async route=>{const url=new URL(route.request().url());if(!url.searchParams.has('status')&&!held){held=true;const result=await route.fetch();await gate;await route.fulfill({response:result});complete();return}return route.continue()});
- try{await login(page,'reviewer');await expect.poll(()=>held).toBe(true);await page.getByRole('combobox',{name:'Case state',exact:true}).selectOption('closed');await expect(page.locator('.queue-row').first()).toBeVisible();const response=page.waitForResponse(r=>r.url().includes('/api/v1/cases?')&&!new URL(r.url()).searchParams.has('status'));release();await completed;await (await response).finished();await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));await expect.poll(async()=>{const states=await page.locator('.queue-row>div:nth-child(3) .tag').allTextContents();return states.length>0&&states.every(s=>s==='Closed')}).toBe(true)}finally{release()}
+ await context.route('**/api/v1/cases?*',async route=>{const url=new URL(route.request().url());if(url.searchParams.get('status')==='active'&&!held){held=true;const result=await route.fetch();await gate;await route.fulfill({response:result});complete();return}return route.continue()});
+ try{await login(page,'reviewer');await expect.poll(()=>held).toBe(true);await page.getByRole('combobox',{name:'Case state',exact:true}).selectOption('closed');await expect(page.locator('.queue-row').first()).toBeVisible();const response=page.waitForResponse(r=>r.url().includes('/api/v1/cases?')&&new URL(r.url()).searchParams.get('status')==='active');release();await completed;await (await response).finished();await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));await expect.poll(async()=>{const states=await page.locator('.queue-row>div:nth-child(3) .tag').allTextContents();return states.length>0&&states.every(s=>s==='Closed')}).toBe(true)}finally{release()}
+});
+
+test('E05/E14: reviewer asks the reporter a question and the in-app reply returns the case to review',async({page,context,browser})=>{
+ await login(page);const s=(await (await context.request.get('/api/v1/session')).json()).data;const site_id=s.memberships.find((m:any)=>m.role==='reporter').site_id;
+ const landmark='SYNTHETIC information request '+Date.now();const report=await send(context,'/reports',{client_report_id:crypto.randomUUID(),site_id,observed_at:new Date().toISOString(),landmark_text:landmark});
+ const reviewer=await browser.newContext({baseURL:base});try{
+  const p=await reviewer.newPage();await login(p,'reviewer');await p.goto('/console/cases/'+report.case_id);
+  await p.getByLabel('Decision').selectOption('needs_information');await p.getByRole('textbox',{name:/Review note/}).fill('Location unclear; asking the reporter.');
+  await p.getByRole('button',{name:'Save human review'}).click();await expect(p.getByText('Write the question the reporter will see.')).toBeVisible();
+  await p.getByRole('textbox',{name:/Question for the reporter/}).fill('Which side of the road was the dust on?');await p.getByRole('button',{name:'Save human review'}).click();
+  await expect(p.getByRole('heading',{name:'Questions to the reporter'})).toBeVisible();await expect(p.getByText(/^Waiting for the reporter\. You can still/)).toBeVisible();
+  await expect(p.getByLabel('Decision').locator('option[value=needs_information]')).toHaveCount(0);
+  await page.goto('/app/reports');await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.getByRole('link').filter({hasText:landmark}).click();await page.getByRole('button',{name:'Refresh disposition'}).click();
+  await expect(page.getByRole('heading',{name:'Question from the reviewer'})).toBeVisible();await expect(page.getByText('Which side of the road was the dust on?')).toBeVisible();
+  await page.getByRole('textbox',{name:'Your reply'}).fill('North side, near the culvert.');await page.getByRole('button',{name:'Send reply'}).click();
+  await expect(page.getByText(/Your reply was received .*North side, near the culvert\..*back under review/)).toBeVisible();await expect(page.getByRole('button',{name:'Send reply'})).toHaveCount(0);
+  await p.reload();await expect(p.getByText('North side, near the culvert.')).toBeVisible();await expect(p.getByLabel('Decision').locator('option[value=accept_for_inspection]')).toHaveCount(1);
+ }finally{await reviewer.close()}
 });

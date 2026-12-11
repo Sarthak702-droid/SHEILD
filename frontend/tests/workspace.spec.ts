@@ -1,15 +1,6 @@
-import {test, expect, type Page} from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
-const root = path.resolve(import.meta.dirname, '../..');
-const credentials = JSON.parse(fs.readFileSync(path.join(root, '.runtime/demo-accounts.json'), 'utf8'));
-async function login(page: Page, actor = 'reporter') {
-  await page.goto('/login');
-  await page.getByLabel('Identifier', {exact: true}).fill(actor + '@shield.demo');
-  await page.getByLabel('Password', {exact: true}).fill(credentials.password);
-  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-  await expect(page).not.toHaveURL(/\/login$/);
-}
+import {test, expect} from '@playwright/test';
+import {getDemoAccounts, loginDemoUser as login} from './fixtures';
+test.beforeAll(() => { getDemoAccounts(); });
 
 test('Storage failure: navigation, browser back and sign-out preserve unsaved field edits when cancelled', async ({page}) => {
   await login(page);

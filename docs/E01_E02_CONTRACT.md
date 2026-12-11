@@ -24,7 +24,7 @@ HTTP commands acquire the actor/route/operation advisory lock first, then an agg
 
 ## E02 — safe intake and durable local drafts
 
-The report route `/app/report` holds photo/skip, facts and the committed local receipt journey. Camera/gallery selection is optional and includes safe-capture guidance. GPS denial falls back to a typed landmark. Invalid/empty/oversized/excess photos produce an explicit error without discarding the current draft. English keys are in `frontend/src/i18n.ts`; reviewed Odia remains P1.
+The report route `/app/report` holds photo/skip, facts and the committed local receipt journey. Camera/gallery selection is optional and includes safe-capture guidance. GPS denial falls back to a typed landmark. Invalid/empty/oversized/excess photos produce an explicit error without discarding the current draft. English keys are in `frontend/src/i18n.ts`, which also holds a draft Odia dictionary that falls back to English per key. The draft is marked in the interface as not reviewed by a fluent speaker; reviewed Odia remains P1.
 
 Edits start IndexedDB writes immediately. Opening Help or Privacy from the form waits for the latest draft write. Recovery completes before the form accepts edits; a failed storage read shows a recovery error instead of hanging. The final IndexedDB transaction stores the report, its blobs and the outbox operation together, and clears the working-draft pointer. Only after commit may the app show **Saved on this device**. Aborting the outbox write rolls back the draft change too, retains entered text and produces no receipt. A delayed autosave cannot overwrite a queued/received report. Another open tab cannot silently rewrite its source facts.
 

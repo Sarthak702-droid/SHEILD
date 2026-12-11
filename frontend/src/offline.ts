@@ -4,7 +4,7 @@ import {t} from './i18n';
 import {can, sitesFor, mayRecordTask} from './permissions';
 export type LocalFile={id:string;blob:Blob;name:string;mime:string;state?:string;media_id?:string;error?:string};
 export type Draft={id:string;owner:string;site_id:string;category:string;config_revision?:number;category_options?:{code:string;label:string}[];observed_at:string;landmark_text:string;description:string;location?:{longitude:number;latitude:number;accuracy_m:number;source:string};files:LocalFile[];state:string;created_at:string;refreshed_at?:string;receipt?:any;server?:any};
-export type Op={id:string;owner:string;kind:'report'|'result';aggregate:string;payload:any;files:LocalFile[];state:string;attempts:number;next_at:number;created_at:string;error?:string;last_status?:number;report_id?:string;task_id?:string;result?:any;closure?:any;closure_id?:string};
+export type Op={id:string;owner:string;kind:'report'|'result';aggregate:string;payload:any;files:LocalFile[];state:string;attempts:number;server_failures?:number;next_at:number;created_at:string;error?:string;last_status?:number;report_id?:string;task_id?:string;result?:any;closure?:any;closure_id?:string};
 class FieldDB extends Dexie{
  meta!:Table<{key:string;value:any},string>;drafts!:Table<Draft,string>;outbox!:Table<Op,string>;tasks!:Table<{id:string;owner:string;data:any;refreshed_at:string},string>;
  constructor(){super('shield-field-v1');this.version(1).stores({meta:'key',drafts:'id,owner,state',outbox:'id,owner,aggregate,state',tasks:'id,owner'})}
@@ -61,8 +61,8 @@ export async function releaseActorWrites(token:string){
  */
 async function assertActorWritable(owner?:string){
  const now=Date.now();
- if(Object.values(await barrierHolders()).some(at=>now-at<SIGN_OUT_BARRIER_MS))throw new Error('Signing out. This change was not saved on this device.');
- if(owner&&(await db.meta.get('actor'))?.value?.id!==owner)throw new Error('You are signed out on this device. This change was not saved.');
+ if(Object.values(await barrierHolders()).some(at=>now-at<SIGN_OUT_BARRIER_MS))throw new Error(t('error.signingOut'));
+ if(owner&&(await db.meta.get('actor'))?.value?.id!==owner)throw new Error(t('error.signedOutChange'));
  await db.meta.put({key:WORK_GEN,value:(await readWorkGeneration())+1});
 }
 export const putMeta=async(key:string,value:any)=>{
@@ -164,6 +164,36 @@ export async function cacheUser(u:User,sinceEpoch?:number):Promise<boolean>{
  });
 }
 export async function cachedUser():Promise<User|null>{const u=await readMeta('actor');return u&&u.offline_until>Date.now()?u:null}
+// Every site the actor can capture for or sync tasks from; each needs its own cached configuration.
+export const CATEGORY_RECHOOSE='The site no longer offers this category. Choose a current category before saving.';
+export function preparedSiteIds(u:User):string[]{
+ return [...new Set([...sitesFor(u,'field.sync'),...sitesFor(u,'report.create')].map(s=>s.site_id))];
+}
+// Refresh a still-editable draft's category choices when its site configuration changed. The selected
+// category is never substituted: if the new revision no longer offers it, it stays selected and
+// categoryOffered() blocks queueing until the reporter chooses an offered one.
+export function draftWithConfig(d:Draft,cfg:any):Draft|null{
+ if(!cfg||cfg.site_id!==d.site_id)return null;
+ const options=cfg.configuration?.categories,revision=cfg.config_revision||1;
+ if(!options?.length||(d.config_revision===revision&&d.category_options?.length))return null;
+ return {...d,config_revision:revision,category_options:options};
+}
+export function categoryOffered(d:Pick<Draft,'category'|'category_options'>):boolean{
+ return !d.category_options||d.category_options.some(c=>c.code===d.category);
+}
+// Apply a configuration refresh to the latest stored copy of a draft in one transaction, so edits saved
+// meanwhile (e.g. by another tab or prepare()) are kept. Returns the latest editable draft, or null when
+// it is missing, owned by someone else or no longer editable.
+export async function applyDraftConfig(owner:string,draftId:string,cfg:any):Promise<Draft|null>{
+ return db.transaction('rw',db.drafts,db.meta,async()=>{
+  await assertActorWritable(owner);
+  const stored=await db.drafts.get(draftId);
+  if(!stored||stored.owner!==owner||stored.state!=='draft')return null;
+  const updated=draftWithConfig(stored,cfg);
+  if(updated)await db.drafts.put(updated);
+  return updated||stored;
+ });
+}
 export async function prepare(u:User){
  // Runs one at a time, so an older response can never overwrite a newer run's config or tasks.
  const run=prepareChain.catch(()=>{}).then(()=>prepareOnce(u));
@@ -176,22 +206,29 @@ async function prepareOnce(u:User){
  // The persisted epoch also catches a sign-out and re-sign-in of the same actor in another tab.
  const startStoredEpoch=await readActorEpoch();
  // Skipping silently would let callers report a preparation that never happened.
- if(!await clearActorStorage(u.id,true)||startEpoch!==actorStorageEpoch)throw new Error('You are signed out on this device. Sign in again to prepare field data.');
+ if(!await clearActorStorage(u.id,true)||startEpoch!==actorStorageEpoch)throw new Error(t('error.signedOutPrepare'));
  const isStale=async()=>{
   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch)return true;
   const actor=await readMeta('actor');
   return !actor||actor.id!==u.id;
  };
- const site=sitesFor(u,'field.sync')[0]?.site_id;if(!site)return;
+ const siteIds=preparedSiteIds(u);if(!siteIds.length)return;
  await ensureOfflineShell();
  if(await isStale())return;
- const config=(await api('/bootstrap?site_id='+site)).data;
+ // One unavailable site must not discard the others: keep every successful configuration and report
+ // the failed sites afterwards. Readiness still requires all of them (see App).
+ const results=await Promise.allSettled(siteIds.map(async siteId=>(await api('/bootstrap?site_id='+siteId)).data));
  if(await isStale())return;
- await db.transaction('rw',db.meta,async()=>{
+ const prepared=siteIds.flatMap((siteId,i)=>{const r=results[i];return r.status==='fulfilled'?[[siteId,r.value] as const]:[]});
+ const failed=siteIds.filter((_,i)=>results[i].status==='rejected');
+ await db.transaction('rw',db.meta,db.drafts,async()=>{
   const actor=await db.meta.get('actor');
   if(startEpoch!==actorStorageEpoch||await readActorEpoch()!==startStoredEpoch||actor?.value?.id!==u.id)return;
-  await db.meta.put({key:'config:'+u.id,value:config});
-  await db.meta.put({key:'config:'+u.id+':'+site,value:config});
+  if(prepared.length)await db.meta.put({key:'config:'+u.id,value:prepared[0][1]});
+  for(const [siteId,config] of prepared)await db.meta.put({key:'config:'+u.id+':'+siteId,value:config});
+  const bySite=new Map(prepared);
+  const drafts=await db.drafts.where('owner').equals(u.id).filter(d=>d.state==='draft').toArray();
+  for(const d of drafts){const updated=draftWithConfig(d,bySite.get(d.site_id));if(updated)await db.drafts.put(updated)}
  });
  if(can(u,'task.assigned')){
   const ts=(await api('/tasks?mine=true')).data;
@@ -204,6 +241,13 @@ async function prepareOnce(u:User){
   });
  }
  if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>false);
+ if(failed.length){
+  const names=failed.map(id=>u.memberships.find(m=>m.site_id===id)?.site_name||id);
+  const first=results.find(r=>r.status==='rejected') as PromiseRejectedResult|undefined;
+  const error=new Error('Could not prepare '+names.join(', ')+'. Other sites were prepared; connect and prepare again.') as Error&{status?:number;failed_sites?:string[]};
+  error.status=(first?.reason as any)?.status;error.failed_sites=failed;
+  throw error;
+ }
 }
 export async function offlineShellReady():Promise<boolean>{
  const worker=navigator.serviceWorker?.controller;if(!worker)return false;
@@ -219,7 +263,12 @@ async function ensureOfflineShell(){
  }
  throw new Error(t('error.shell'));
 }
-export function makeDraft(u:User):Draft{return {id:crypto.randomUUID(),owner:u.id,site_id:sitesFor(u,'report.create')[0]?.site_id||'',category:'dust_event',observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()}}
+export function makeDraft(u:User,cfg?:any):Draft{
+ const site_id=sitesFor(u,'report.create')[0]?.site_id||'';
+ const valid=cfg?.site_id===site_id?cfg:undefined;
+ const category_options=valid?.configuration?.categories;
+ return {id:crypto.randomUUID(),owner:u.id,site_id,category:category_options?.[0]?.code||'dust_event',...(valid?{config_revision:valid.config_revision||1,category_options}:{}),observed_at:new Date().toISOString(),landmark_text:'',description:'',files:[],state:'draft',created_at:new Date().toISOString()};
+}
 export function toFiles(list:FileList|null):LocalFile[]{return Array.from(list||[]).map(f=>({id:crypto.randomUUID(),blob:f,name:f.name,mime:f.type,state:'local'}))}
 export async function saveDraft(draft:Draft){await db.transaction('rw',db.drafts,db.meta,async()=>{
  await assertActorWritable(draft.owner);
@@ -239,6 +288,7 @@ export async function queueReport(draft:Draft){
  if(!draft.landmark_text.trim()&&!usableLocation(draft.location))throw new Error(t('error.requiredLocation'));
  if(draft.location&&!usableLocation(draft.location))throw new Error(t('error.location'));
  if(draft.description.length>2000||draft.landmark_text.length>500||!/^[a-z][a-z0-9_]{0,63}$/.test(draft.category))throw new Error(t('error.fields'));
+ if(!categoryOffered(draft))throw new Error(CATEGORY_RECHOOSE);
  const observed=Date.parse(draft.observed_at);if(!Number.isFinite(observed)||observed>Date.now()+86400000)throw new Error(t('error.time'));
  validatePhotos(draft.files);
  await db.transaction('rw',db.drafts,db.outbox,db.meta,async()=>{
@@ -253,12 +303,12 @@ export async function queueReport(draft:Draft){
  });
 }
 export async function queueResult(u:User,task:any,payload:any,files:LocalFile[],closure:any){
- if(!mayRecordTask(u,task))throw new ApiError(403,'This task kind is not assigned to your current site role.');
+ if(!mayRecordTask(u,task))throw new ApiError(403,t('error.taskRole'));
  const aggregate=task.id+':'+task.version;
  let id='';
  await db.transaction('rw',db.outbox,db.meta,async()=>{
   await assertActorWritable(u.id);
-  const old=await db.outbox.where('aggregate').equals(aggregate).first();if(old)throw new Error('This task version already has saved intent. Open Sync to inspect it before creating another command.');
+  const old=await db.outbox.where('aggregate').equals(aggregate).first();if(old)throw new Error(t('error.taskIntentExists'));
   id=crypto.randomUUID();await db.outbox.put({id,owner:u.id,aggregate,kind:'result',payload,files,state:'queued',attempts:0,next_at:0,created_at:new Date().toISOString(),task_id:task.id,report_id:task.primary_report_id,closure,closure_id:crypto.randomUUID()});await db.meta.delete('taskwork:'+u.id+':'+task.id);
  });return id;
 }
@@ -285,7 +335,7 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
   if(f.state==='ready')continue;
   const r=(await post('/reports/'+rid+'/media',{client_media_id:f.id,mime:f.mime,size_bytes:f.blob.size,purpose,...(task?{task_id:task}:{})},f.id)).data;
   f.media_id=r.media_id;f.state=r.state;await persist?.(files);
-  if(['rejected','expired'].includes(r.state)){f.error=r.state==='expired'?'Photo upload expired. Replace it; the saved report or task intent is retained.':'Photo rejected. Replace it; the report or task intent is retained.';await persist?.(files);throw new ApiError(422,f.error)}
+  if(['rejected','expired'].includes(r.state)){f.error=r.state==='expired'?t('error.photoExpired'):t('error.photoRejectedTask');await persist?.(files);throw new ApiError(422,f.error)}
   if(['reserved','uploading'].includes(r.state)){
    const chunkBytes=r.upload_chunk_bytes;
    if(Number.isInteger(chunkBytes)&&chunkBytes>0&&chunkBytes<=3*1024*1024&&f.blob.size>chunkBytes){
@@ -298,22 +348,24 @@ async function uploadFiles(files:LocalFile[],rid:string,purpose:string,task?:str
   const path=task?'/tasks/'+task:'/reports/'+rid;
   for(let n=0;n<10;n++){
    const view=(await api(path)).data;const m=view.media.find((m:any)=>m.id===f.media_id);f.state=m?.state||'quarantined';await persist?.(files);
-   if(f.state==='ready')break;if(f.state==='rejected'){f.error='Photo rejected. Replace it; the report is retained.';await persist?.(files);throw new ApiError(422,f.error)}
+   if(f.state==='ready')break;if(f.state==='rejected'){f.error=t('error.photoRejected');await persist?.(files);throw new ApiError(422,f.error)}
    await new Promise(r=>setTimeout(r,200));
   }
-  if(f.state!=='ready')throw new ApiError(503,'Report received; photo validation is still pending. Retry shortly.');
+  if(f.state!=='ready')throw new ApiError(503,t('error.photoPending'));
  }
  return files.map(f=>f.media_id!);
 }
+const MAX_SERVER_ATTEMPTS=12;
+const PERMANENT_STATUSES=new Set([400,403,404,409,413,415,422]);
 async function sendQueued(owner:string,manual:boolean){
  const startEpoch=await readActorEpoch();
  if(!manual&&await readMeta('sync-pause:'+owner))return;
  const ops=(await db.outbox.where('owner').equals(owner).toArray()).filter(op=>manual||(op.state!=='blocked'&&op.state!=='auth_required'&&op.next_at<=Date.now())).sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id)).slice(0,50);
  if(!ops.length&&!manual)return;
  let u:User;
- try{u=await getSession();if(u.id!==owner)throw new ApiError(403,'Sign in as the original author to send these records.')}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
+ try{u=await getSession();if(u.id!==owner)throw new ApiError(403,t('error.originalAuthor'))}catch(e){if(e instanceof ApiError&&[401,403].includes(e.status))await pauseForSignIn(owner,e.message);throw e}
  // Another tab signed out after this pass began: send nothing and write nothing back as u.
- if(!await cacheUser(u,startEpoch))throw new ApiError(401,'You are signed out on this device. Sign in again to send these records.');
+ if(!await cacheUser(u,startEpoch))throw new ApiError(401,t('error.signedOutSend'));
  await resumeSync(owner);
  for(const snapshot of ops){
   const op=await db.outbox.get(snapshot.id);
@@ -324,7 +376,7 @@ async function sendQueued(owner:string,manual:boolean){
   try{
    if(op.kind==='report'){
     const draft=await db.drafts.get(op.aggregate);
-    if(!draft||draft.owner!==owner)throw new ApiError(409,'Saved source is unavailable for this author. Keep this operation and reconcile it.');
+    if(!draft||draft.owner!==owner)throw new ApiError(409,t('error.sourceUnavailable'));
     if(!draft.receipt){
      // Upgrade legacy outbox entries once, before any network write. New entries snapshot at save.
      if(!op.payload?.client_report_id){op.payload=reportPayload(draft);await db.outbox.update(op.id,{payload:op.payload})}
@@ -344,10 +396,22 @@ async function sendQueued(owner:string,manual:boolean){
    }
    await db.transaction('rw',db.outbox,db.meta,async()=>{await db.outbox.delete(op.id);await putMeta('last-sync:'+owner,new Date().toISOString())});
   }catch(err){
-   const e=err as ApiError;
+   const partial=op.result?'Result recorded; review request pending. ':'';
+   // A local fault (storage quota, corrupt record) will not clear by itself: surface it instead of retrying forever.
+   if(!(err instanceof ApiError)){
+    await db.outbox.update(op.id,{state:'blocked',last_status:undefined,attempts:op.attempts+1,next_at:Date.now(),error:partial+((err as Error)?.message||String(err))});emit();
+    continue;
+   }
+   const e=err;
    if(e.status===401){await pauseForSignIn(owner,e.message);throw e}
-   const permanent=[403,409,413,415,422].includes(e.status);
-   await db.outbox.update(op.id,{state:permanent?'blocked':'queued',last_status:e.status,attempts:op.attempts+1,next_at:Date.now()+Math.min(300000,2000*2**Math.min(op.attempts,8)+Math.random()*1000),error:(op.result?'Result recorded; review request pending. ':'')+e.message});emit();
+   // A manual pass is the user's explicit retry, so it starts a fresh server-fault budget.
+   const attempts=op.attempts+1;
+   // Offline (status 0) never spends the server-fault budget: field devices may stay offline for days.
+   const serverFailures=(manual&&op.state==='blocked'?0:op.server_failures||0)+(e.status===0?0:1);
+   const permanent=PERMANENT_STATUSES.has(e.status);
+   const exhausted=serverFailures>=MAX_SERVER_ATTEMPTS;
+   const blocked=permanent||exhausted;
+   await db.outbox.update(op.id,{state:blocked?'blocked':'queued',last_status:e.status,attempts,server_failures:serverFailures,next_at:blocked?Date.now():Date.now()+Math.min(300000,2000*2**Math.min(attempts-1,8)+Math.random()*1000),error:(exhausted&&!permanent?t('sync.retryLimit')+' ':'')+partial+e.message});emit();
    if(e.status===403)break;
   }
  }
@@ -396,6 +460,8 @@ async function refreshIncremental(u:User,epoch:number){
    if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
    await db.drafts.put(old?{...old,server,state:'received',refreshed_at:new Date().toISOString(),receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,refreshed_at:new Date().toISOString(),server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
   }
+   // A completed incremental sync confirms every unchanged received report is current as of now.
+   if(!data.has_more){const checked=new Date().toISOString();await db.drafts.filter(d=>d.owner===u.id&&d.state==='received').modify({refreshed_at:checked})}
    await db.meta.put({key,value:data.cursor});
   });
   cursor=data.cursor;
@@ -417,10 +483,10 @@ async function refreshOwnLegacy(u:User,epoch:number){
  for(let page=0;page<5;page++){
   const data:any=await api('/reports?mine=true'+(cursor?'&cursor='+cursor:''));
   await db.transaction('rw',db.drafts,db.meta,async()=>{
-   if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,'You are signed out on this device. Sign in again to refresh your reports.');
+   if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,t('error.signedOutRefresh'));
    for(const server of data.data){
    const old=await db.drafts.get(server.client_report_id);
-   if(old&&old.owner!==u.id)throw new ApiError(409,'A local receipt ID belongs to another author. Its records have been retained.');
+   if(old&&old.owner!==u.id)throw new ApiError(409,t('error.receiptOwner'));
    await db.drafts.put(old?{...old,server,state:'received',refreshed_at:new Date().toISOString(),receipt:old.receipt||{report_id:server.id,case_id:server.case_id,received_at:server.received_at}}:{id:server.client_report_id,owner:u.id,site_id:server.site_id,category:server.category,landmark_text:server.landmark_text,observed_at:server.observed_at,description:server.description,files:[],state:'received',created_at:server.received_at,refreshed_at:new Date().toISOString(),server,receipt:{report_id:server.id,case_id:server.case_id,received_at:server.received_at}});
   }})
   cursor=data.next_cursor;if(!cursor)break;
@@ -451,21 +517,21 @@ export async function replacePhotos(draft:Draft,files:LocalFile[]){
 export async function replaceResultPhotos(owner:string,id:string,files:LocalFile[]){
  await editMediaWhenIdle(owner,()=>db.transaction('rw',db.outbox,async()=>{
   const op=await db.outbox.get(id);
-  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||!op.files.some(f=>['rejected','expired'].includes(f.state||'')))throw new Error('Only rejected or expired proof awaiting its first accepted result can be replaced.');
+  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||!op.files.some(f=>['rejected','expired'].includes(f.state||'')))throw new Error(t('error.replaceProof'));
   const photos=[...op.files.filter(f=>!['rejected','expired'].includes(f.state||'')),...files];validatePhotos(photos);
-  if(!photos.length&&!op.closure?.exception_reason?.trim())throw new Error('Provide replacement proof or retain the saved exception reason.');
+  if(!photos.length&&!op.closure?.exception_reason?.trim())throw new Error(t('error.replaceProofReason'));
   await db.outbox.update(id,{files:photos,state:'queued',next_at:0,error:undefined});
  }));emit();
 }
 export async function reconcileTaskIntent(owner:string,id:string){
  return editMediaWhenIdle(owner,async()=>{
  const saved=await db.outbox.get(id);
- if(!saved?.task_id||saved.owner!==owner)throw new Error('Open your own saved task intent.');
+ if(!saved?.task_id||saved.owner!==owner)throw new Error(t('error.ownTaskIntent'));
  const current=(await api('/tasks/'+saved.task_id)).data;
- if(!['assigned','rework','in_progress'].includes(current.status))throw new Error('The server may already have this result. Keep the saved command and ask the reviewer to resolve the current task before creating another result.');
+ if(!['assigned','rework','in_progress'].includes(current.status))throw new Error(t('error.taskMayExist'));
  await db.transaction('rw',db.outbox,db.meta,async()=>{
   const op=await db.outbox.get(id);
-  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||![409,422].includes(op.last_status||0))throw new Error('Only unaccepted, blocked task intent can be deliberately reconciled.');
+  if(!op||op.owner!==owner||op.kind!=='result'||op.result||op.state!=='blocked'||![409,422].includes(op.last_status||0))throw new Error(t('error.reconcileOnly'));
   const at=new Date(op.payload.visited_at||op.payload.occurred_at);
   const form={finding:op.payload.finding||'visible_dust_observed',note:op.payload.note,at:new Date(at.getTime()-at.getTimezoneOffset()*60000).toISOString().slice(0,16),exception:op.closure?.exception_reason||''};
   await putMeta('retired-op:'+owner+':'+op.id,{...op,retired_at:new Date().toISOString()});

@@ -1,5 +1,5 @@
 import {LocationCorrections} from './location-correction';
-import React, {Component, Suspense, lazy, type ErrorInfo, type ReactNode, useEffect, useRef, useState} from 'react';
+import React, {Component, Suspense, createContext, lazy, type ErrorInfo, type ReactNode, useContext, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   AlertCircle,
@@ -11,6 +11,7 @@ import {
   Clock,
   FilePlus2,
   FileText,
+  Languages,
   ListChecks,
   LockKeyhole,
   LogOut,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import {ApiError, api, getSession, getSessionStatus, originalPhotoURL, post, type User, setCsrf} from './api';
 import {authClient, authConfig, authorization, clearProviderSession} from './auth';
-import {t} from './i18n';
+import {en, english, englishStatus, odia, isOdia, localize, setLanguage, statusText, t, useLanguage, type Language, type MessageKey} from './i18n';
 import {Login} from './login';
 import {AccountSecurity} from './account-security';
 import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
@@ -61,6 +62,10 @@ import {
   offlineShellReady,
   pauseForSignIn,
   prepare,
+  preparedSiteIds,
+  applyDraftConfig,
+  categoryOffered,
+  CATEGORY_RECHOOSE,
   putMeta,
   readActorEpoch,
   queueReport,
@@ -84,77 +89,18 @@ import {
 import './style.css';
 import {CaseJourney, FieldReadiness, commitLeavingPage, mayLeavePage, useUnsavedWork} from './workspace';
 
-const labels: Record<string, string> = {
-  report_received: 'Report received',
-  review_recorded: 'Human review recorded',
-  inspection_assigned: 'Inspection assigned',
-  inspection_recorded: 'Visit recorded',
-  mitigation_assigned: 'Action assigned',
-  mitigation_recorded: 'Action recorded',
-  closure_requested: 'Independent review requested',
-  closure_approve: 'Reviewed closure recorded',
-  closure_request_rework: 'Further work requested',
-  case_reopened: 'Reopened for review',
-  received: 'Received',
-  under_review: 'Under review',
-  assigned: 'Inspection assigned',
-  inspected: 'Visit recorded',
-  mitigation_pending: 'Action pending',
-  closure_review: 'Awaiting independent review',
-  closed: 'Closed',
-  unsupported: 'Unsupported',
-  draft: 'Draft on this device',
-  queued: 'Saved on this device. Not received yet.',
-  sending: 'Sending',
-  blocked: 'Needs attention',
-  auth_required: 'Sign-in required',
-  quarantined: 'Photo validation pending',
-  ready: 'Photo received',
-  rejected: 'Photo rejected',
-  uploading: 'Photo waiting',
-  reserved: 'Photo waiting',
-  expired: 'Photo upload expired',
-  submitted: 'Submitted',
-  accepted: 'Accepted',
-  rework: 'Rework requested',
-  inspection: 'Inspection',
-  mitigation: 'Mitigation',
-  dust_event: 'Suspected dust event',
-  road_condition: 'Road condition',
-  other: 'Other observation',
-  landmark: 'Landmark',
-  device_gps: 'Device GPS',
-  visible_dust_observed: 'Visible dust observed',
-  not_observed_during_visit: 'Not observed during visit',
-  unable_to_access: 'Unable to access',
-  wrong_location: 'Wrong location',
-  referred: 'Referred',
-  source: 'Source photo',
-  inspection_evidence: 'Inspection evidence',
-  action_evidence: 'Action evidence',
-  road_cleaning_recorded: 'Road cleaning recorded',
-  suppression_activity_recorded: 'Suppression activity recorded',
-  monitoring_requested: 'Monitoring requested',
-  referral_recorded: 'Referral recorded',
-  inside_site: 'Inside site corridor',
-  buffer_zone: 'Buffer zone',
-  outside_site: 'Outside site boundary',
-  landmark_only: 'Landmark only',
-  unconfigured: 'No boundary configured',
-};
+// Field screens and the cached Help/Privacy pages follow the chosen language. The desktop
+// review console stays in tested English.
+const Localized = createContext(false);
+const useLocalized = () => useContext(Localized);
 
-const text = (v: string) => {
-  if (!v) return 'Unknown';
-  if (labels[v]) return labels[v];
-  const spaced = v.replaceAll('_', ' ');
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-};
+const text = englishStatus;
 
-const taskStatusLabel = (kind: string, status: string) =>
-  kind === 'mitigation' && status === 'assigned' ? 'Action assigned' : text(status);
+const taskStatusLabel = (kind: string, status: string, label: (v: string) => string = text) =>
+  kind === 'mitigation' && status === 'assigned' ? label('mitigation_assigned') : label(status);
 
 const time = (v: string) =>
-  v ? new Date(v).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'}) : 'Not available';
+  v ? new Date(v).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'}) : english['common.notAvailable'];
 
 function usePath() {
   const [p, set] = useState(location.pathname);
@@ -209,6 +155,7 @@ function Link({to, children, className = ''}: {to: string; children: React.React
 }
 
 function Tag({value, label}: {value: string; label?: string}) {
+  const localized = useLocalized();
   return (
     <span
       className={
@@ -220,7 +167,7 @@ function Tag({value, label}: {value: string; label?: string}) {
             : '')
       }
     >
-      {label || text(value)}
+      {label || (localized ? statusText(value) : text(value))}
     </span>
   );
 }
@@ -254,6 +201,7 @@ function App() {
   const [publicLanding,setPublicLanding]=useState<boolean|null>(null);
   useEffect(()=>{const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(r.data?.public_landing!==false)).catch(()=>setPublicLanding(true));return()=>controller.abort()},[]);
   const path = usePath();
+  const language = useLanguage();
   const [user, setUser] = useState<User | null>(null);
   const authGen = useRef(0);
   const activeUserRef = useRef<User | null>(null);
@@ -355,7 +303,7 @@ function App() {
           await post('/session/logout', {});
           setUser(cached);
           setNotice({
-            text: 'A different actor has pending evidence on this device. Sign in as the original author.',
+            text: t('error.differentActor'),
             error: true,
           });
         } else {
@@ -390,10 +338,18 @@ function App() {
       .catch(() => {
         if (active) setNotice({text: t('error.storage'), error: true});
       });
-    Promise.all([readMeta('config:' + user.id), offlineShellReady()])
-      .then(([config, shell]) => {
+    // "Prepared" means every field site has an unexpired cached configuration, not just the first.
+    const fieldSiteIds = preparedSiteIds(user);
+    Promise.all([
+      Promise.all(fieldSiteIds.map((siteId) => readMeta('config:' + user.id + ':' + siteId))),
+      offlineShellReady(),
+    ])
+      .then(([configs, shell]) => {
         if (!active) return;
-        const remaining = config ? new Date(config.expires_at).getTime() - Date.now() : 0;
+        const expiries = fieldSiteIds.map((siteId, i) =>
+          configs[i]?.site_id === siteId ? new Date(configs[i].expires_at).getTime() - Date.now() : 0,
+        );
+        const remaining = expiries.length ? Math.min(...expiries) : 0;
         setReady(shell && remaining > 0);
         if (shell && remaining > 0) expiry = setTimeout(() => setReady(false), Math.min(remaining, 2147483647));
       })
@@ -487,7 +443,7 @@ function App() {
     setSyncNotice('');
     setActiveSiteName('');
     await prepare(u).catch(() =>
-      setNotice({text: 'Signed in. Field preparation could not finish; retry while connected.', error: false}),
+      setNotice({text: t('shell.prepareFailed'), error: false}),
     );
     reload();
     go(defaultRoute(u));
@@ -499,7 +455,7 @@ function App() {
     if (signingOut.current) return;
     if (user && (await db.outbox.where('owner').equals(user.id).count())) {
       setNotice({
-        text: 'Pending evidence remains on this device. Sync it before signing out; it will not be transferred to another actor.',
+        text: t('shell.pendingSignOut'),
         error: false,
       });
       return;
@@ -524,9 +480,7 @@ function App() {
         const before = await unsentWork();
         if (
           before > 0 &&
-          !window.confirm(
-            'You have saved offline draft work on this device that has not been queued or sent. Signing out will discard those local drafts and photos. Sign out anyway?',
-          )
+          !window.confirm(t('confirm.signOut'))
         ) {
           return;
         }
@@ -542,7 +496,7 @@ function App() {
       }
       if (user && (await db.outbox.where('owner').equals(user.id).count())) {
         setNotice({
-          text: 'Pending evidence remains on this device. Sync it before signing out; it will not be transferred to another actor.',
+          text: t('shell.pendingSignOut'),
           error: false,
         });
         return;
@@ -593,12 +547,14 @@ function App() {
     try {
       await prepare(user);
       setNotice({
-        text: 'Offline shell, configuration and allowed tasks prepared. Browser data clearing can still remove unsent work.',
+        text: t('shell.prepared'),
         error: false,
       });
       reload();
     } catch (e) {
       setNotice({text: (e as Error).message, error: true});
+      // A partial preparation still committed some sites and tasks; reload readiness without claiming success.
+      reload();
     }
   };
 
@@ -608,6 +564,16 @@ function App() {
   const hasTasks = can(user, 'task.assigned');
   const isAdmin = can(user, 'access.manage');
   const canSettings = can(user,'settings.read');
+  const publicPage = path === '/help' || path === '/privacy';
+  const consoleView = Boolean((isReviewer || isAdmin) && path.startsWith('/console'));
+  const fieldShell = Boolean(user && isField && !consoleView && path !== '/login');
+  // Field shell and cached Help/Privacy follow the chosen language; everything else stays English.
+  const localized = fieldShell || publicPage;
+  const odiaActive = localized && language === 'or';
+  const tr = (key: MessageKey, vars?: Record<string, string | number>) => (localized ? t(key, vars) : en(key, vars));
+  useEffect(() => {
+    document.documentElement.lang = odiaActive ? 'or' : 'en';
+  }, [odiaActive]);
 
   if (loading) {
     return (
@@ -637,7 +603,6 @@ function App() {
     );
   }
 
-  const publicPage = path === '/help' || path === '/privacy';
   const tail = (prefix: string) => {
     if (!path.startsWith(prefix)) return '';
     const id = path.slice(prefix.length);
@@ -744,11 +709,9 @@ function App() {
     );
   }
 
-  const consoleView = Boolean((isReviewer || isAdmin) && path.startsWith('/console'));
-  const fieldShell = Boolean(user && isField && !consoleView && path !== '/login');
   const operationalMembership =
     user?.memberships.find((m) => m.role !== 'tenant_admin') || user?.memberships[0];
-  const scopeSite = (consoleView && activeSiteName) || operationalMembership?.site_name || 'No operational membership';
+  const scopeSite = (consoleView && activeSiteName) || operationalMembership?.site_name || tr('shell.noMembership');
   const showFooter = publicPage || (!user && path !== '/login');
 
   return (
@@ -765,29 +728,31 @@ function App() {
           target.scrollIntoView({block: 'start'});
         }}
       >
-        Skip to main content
+        {tr('shell.skip')}
       </a>
-      <div className="demo-strip">
-        Synthetic demonstration · no live sponsor response · photos are not AQI measurements
-      </div>
+      <div className="demo-strip">{tr('shell.demo')}</div>
       <header className="app-header">
         <Link to={user ? defaultRoute(user) : '/'} className="logo">
           <Mark size={30} />
           <span>
-            SHIELD<small>Field evidence. Accountable response.</small>
+            SHIELD<small>{tr('shell.tagline')}</small>
           </span>
         </Link>
+        {/* Field shell top row: product name and language (FEAT-19). */}
+        {localized && <LanguageSwitch language={language} />}
         <div className="header-tools">
-          <span className="language" aria-label="Language: English (reviewed Odia planned for pilot)">
-            English
-          </span>
+          {!localized && (
+            <span className="language" aria-label="Language: English">
+              English
+            </span>
+          )}
           {user && (
             <>
-              <Link to="/account/security">Account security</Link>
+              <Link to="/account/security">{tr('shell.accountSecurity')}</Link>
               <span className={'connection ' + (!online ? 'offline' : '')}>
-                {online ? 'Connected' : 'Offline'} · {pending} pending
+                {online ? tr('shell.connected') : tr('shell.offline')} · {tr('shell.pending', {n: pending})}
               </span>
-              <button type="button" className="icon-button" onClick={signOut} aria-label="Sign out">
+              <button type="button" className="icon-button" onClick={signOut} aria-label={tr('shell.signOut')}>
                 <LogOut size={19} aria-hidden="true" />
               </button>
             </>
@@ -798,7 +763,7 @@ function App() {
         <div className="scope-bar">
           <span>{scopeSite}</span>
           <span>{user.display_name} · {[...new Set(user.memberships.map(m => roleLabels[m.role] || m.role))].join(', ')}</span>
-          {(isReviewer || isAdmin) && isField && <Link to={consoleView ? (hasTasks ? '/app/tasks' : '/app/report') : isReviewer ? '/console/review' : '/console/access'}>{consoleView ? 'Open field workspace' : 'Open console workspace'}</Link>}
+          {(isReviewer || isAdmin) && isField && <Link to={consoleView ? (hasTasks ? '/app/tasks' : '/app/report') : isReviewer ? '/console/review' : '/console/access'}>{consoleView ? 'Open field workspace' : tr('shell.openConsole')}</Link>}
         </div>
       )}
       {consoleView && (
@@ -831,36 +796,37 @@ function App() {
         </aside>
       )}
       {fieldShell && (
-        <nav className="field-nav" aria-label="Field workspace">
-          <p className="field-nav-heading">Field workspace</p>
+        <nav className="field-nav" aria-label={tr('nav.field')}>
+          <p className="field-nav-heading">{tr('nav.field')}</p>
           {hasTasks && (
             <Link to="/app/tasks">
               <ListChecks size={20} aria-hidden="true" />
-              <span>My tasks</span>
+              <span>{tr('tasks.title')}</span>
             </Link>
           )}
           {canReport && (
             <Link to="/app/report">
               <FilePlus2 size={20} aria-hidden="true" />
-              <span>Report</span>
+              <span>{tr('nav.report')}</span>
             </Link>
           )}
           <Link to="/app/reports">
             <FileText size={20} aria-hidden="true" />
-            <span>My reports</span>
+            <span>{tr('nav.reports')}</span>
           </Link>
           <Link to="/app/sync">
             <RefreshCw size={20} aria-hidden="true" />
-            <span>Sync</span>
+            <span>{tr('nav.sync')}</span>
             {pending > 0 && <b>{pending}</b>}
           </Link>
           <Link to="/help">
             <AlertCircle size={20} aria-hidden="true" />
-            <span>Help</span>
+            <span>{tr('nav.help')}</span>
           </Link>
         </nav>
       )}
       <main className={consoleView || fieldShell ? 'console-main' : ''} id="main" tabIndex={-1}>
+        {odiaActive && <DraftLanguageNotice />}
         {waitingWorker && (
           <Notice>
             A new version of SHIELD is ready.{' '}
@@ -878,21 +844,16 @@ function App() {
         )}
         {notice && (
           <Notice error={Boolean(notice.error)}>
-            {notice.text}{' '}
-            {user && path !== '/login' && <Link to="/login">Reauthenticate if needed</Link>}
+            {localized ? localize(notice.text) : notice.text}{' '}
+            {user && path !== '/login' && <Link to="/login">{tr('shell.reauth')}</Link>}
           </Notice>
         )}
         {syncNotice && (
           <Notice>
-            {syncNotice} <Link to="/login">Sign in as the original author</Link>
+            {localized ? localize(syncNotice) : syncNotice} <Link to="/login">{tr('shell.signInAuthor')}</Link>
           </Notice>
         )}
-        {!online && (
-          <Notice>
-            Local field capture remains available after preparation. Server receipts and final
-            reviewer decisions require connectivity.
-          </Notice>
-        )}
+        {!online && <Notice>{tr('shell.offlineNotice')}</Notice>}
         {fieldShell && !publicPage && (
           <FieldReadiness
             owner={user!.id}
@@ -902,15 +863,51 @@ function App() {
             onPrepare={doPrepare}
           />
         )}
-        {content}
+        <Localized.Provider value={localized}>{content}</Localized.Provider>
       </main>
       {showFooter && (
         <footer>
-          <Link to="/privacy">Privacy</Link>
-          <Link to="/help">Help &amp; safe capture</Link>
+          <Link to="/privacy">{tr('footer.privacy')}</Link>
+          <Link to="/help">{tr('footer.help')}</Link>
         </footer>
       )}
     </div>
+  );
+}
+
+/** English stays the tested default; Odia is offered only as a clearly marked draft. */
+function LanguageSwitch({language}: {language: Language}) {
+  return (
+    <label className="language-switch">
+      <Languages size={18} aria-hidden="true" />
+      <select aria-label="Language / ଭାଷା" value={language} onChange={(e) => setLanguage(e.target.value === 'or' ? 'or' : 'en')}>
+        <option value="en" lang="en">
+          English
+        </option>
+        <option value="or" lang="or">
+          ଓଡ଼ିଆ (Draft)
+        </option>
+      </select>
+    </label>
+  );
+}
+
+function DraftLanguageNotice() {
+  return (
+    <aside className="language-draft" aria-label="Draft – review pending">
+      <p>
+        <strong lang="en">{english['language.draftTitle']}</strong>
+        {' · '}
+        <strong lang="or">{odia['language.draftTitle']}</strong>
+      </p>
+      <p lang="en">{english['language.draftNotice']}</p>
+      <p lang="or">{odia['language.draftNotice']}</p>
+      <button type="button" className="button" onClick={() => setLanguage('en')}>
+        <span lang="en">{english['language.useEnglish']}</span>
+        {' · '}
+        <span lang="or">{odia['language.useEnglish']}</span>
+      </button>
+    </aside>
   );
 }
 
@@ -1000,86 +997,35 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
 }
 
 function InfoPage({privacy}: {privacy: boolean}) {
+  const sections: [MessageKey, MessageKey][] = privacy
+    ? [
+        ['privacy.factsTitle', 'privacy.factsText'],
+        ['privacy.whoTitle', 'privacy.whoText'],
+        ['privacy.savedTitle', 'privacy.savedText'],
+        ['privacy.demoTitle', 'privacy.demoText'],
+      ]
+    : [
+        ['help.safeTitle', 'help.safeText'],
+        ['help.permissionTitle', 'help.permissionText'],
+        ['help.prepareTitle', 'help.prepareText'],
+        ['help.pendingTitle', 'help.pendingText'],
+        ['help.storageTitle', 'help.storageText'],
+        ['help.assistTitle', 'help.assistText'],
+      ];
   return (
     <article className="reading">
       <Link to="/app" className="back">
         <ArrowLeft size={16} aria-hidden="true" />
-        My workspace
+        {t('page.back')}
       </Link>
-      <Heading
-        title={privacy ? 'Privacy & evidence boundaries' : 'Help for safe field work'}
-        sub="Cached guidance · English baseline · synthetic demonstration"
-      />
-      {privacy ? (
-        <>
-          <h2>Only the facts needed for a response</h2>
-          <p>
-            SHIELD stores an event category, observation time, a location or landmark, optional
-            note and optional photos. Name, phone, health histories and Aadhaar are not part of the
-            report form.
-          </p>
-          <h2>Who can see what</h2>
-          <p>
-            Reporters see their own receipts. Assigned staff receive permitted task facts.
-            Reviewers see their authorized site. Private photos are served through short-lived,
-            session-authorized links. Admin status does not grant closure authority.
-          </p>
-          <h2>Saved here is different from received</h2>
-          <p>
-            A local save is stored on this device, not a notification to an authority. Browser data
-            clearing, eviction or device loss can remove unsent records. This demo uses single-actor
-            device access; local storage is not protection against a compromised device.
-          </p>
-          <h2>Demonstration data and claims</h2>
-          <p>
-            All demo sites and accounts are fictional. No sponsor is claimed to be operating a live
-            response. Photos guide inspection; they do not establish AQI, legal violations or
-            health outcomes. Reviewed Odia and a real privacy/retention/grievance process are pilot
-            gates.
-          </p>
-        </>
-      ) : (
-        <>
-          <h2>Only capture when safe</h2>
-          <p>
-            Stay away from active haul roads and restricted property. Do not use SHIELD while
-            driving or photograph drivers closely. A photo is optional; choose no photo whenever
-            capture is unsafe.
-          </p>
-          <h2>Location or camera permission denied?</h2>
-          <p>
-            Choose gallery or no photo. Enter a landmark if GPS is unavailable or inaccurate. Keep
-            the uncertainty visible; do not invent coordinates.
-          </p>
-          <h2>Prepare before leaving connectivity</h2>
-          <p>
-            Sign in online and choose Prepare for field. Wait for offline readiness. Assigned tasks
-            are cached with a freshness time. Reconnect and use Sync now to send saved work.
-          </p>
-          <h2>Pending, rejected or expired sign-in</h2>
-          <p>
-            Check each item in Sync. A received report can still have a waiting photo. Replace
-            rejected images on the receipt. If sign-in expires, authenticate as the original
-            author; drafts remain on the device. Stale task decisions need refresh and deliberate
-            reconciliation.
-          </p>
-          <h2>Storage full or interrupted work</h2>
-          <p>
-            Do not clear browser data while work is unsent. Remove an optional photo or free
-            unrelated space and retry. A cannot-save warning means no local receipt was committed.
-            Signing out is blocked while queued work remains to prevent accidental actor handover.
-          </p>
-          <h2>Need assistance?</h2>
-          <p>
-            Ask the person who supplied your invited demo account. This demonstration has no public
-            helpdesk or automatic emergency response. English labels are tested; reviewed Odia is a
-            pilot requirement.
-          </p>
-        </>
-      )}
-      <Link to={privacy ? '/help' : '/privacy'}>
-        {privacy ? 'Open safe-capture help' : 'Read privacy notice'}
-      </Link>
+      <Heading title={t(privacy ? 'privacy.title' : 'help.title')} sub={t('page.sub')} />
+      {sections.map(([title, body]) => (
+        <React.Fragment key={title}>
+          <h2 lang={isOdia(title) ? undefined : 'en'}>{t(title)}</h2>
+          <p lang={isOdia(body) ? undefined : 'en'}>{t(body)}</p>
+        </React.Fragment>
+      ))}
+      <Link to={privacy ? '/help' : '/privacy'}>{t(privacy ? 'privacy.helpLink' : 'help.privacyLink')}</Link>
     </article>
   );
 }
@@ -1123,6 +1069,18 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
   useEffect(() => {
     let cancelled = false;
+    // A slow or captive network must not keep Capture on its loading screen; fall back to cached config.
+    const refreshConfig = async (siteId: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const cfg = (await api('/bootstrap?site_id=' + siteId, {signal: controller.signal})).data;
+        await putMeta('config:' + user.id + ':' + siteId, cfg);
+        return cfg;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     (async () => {
       try {
         // Capture must open offline: wait briefly for a running prepare, then use local data.
@@ -1134,15 +1092,36 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
         if (d && d.owner === user.id && d.state === 'draft') {
           currentDraft.current = d;
           setDraft(d);
-          const cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
-          if (!cancelled && cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
+          let cachedCfg = (await readMeta('config:' + user.id + ':' + d.site_id)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && d.site_id) {
+            try {
+              cachedCfg = await refreshConfig(d.site_id);
+            } catch {}
+          }
+          if (cancelled) return;
+          if (cachedCfg?.site_id === d.site_id) setSiteGeofence(cachedCfg.geofence || null);
+          // Site configuration changed since this draft was started: refresh its category choices on the
+          // latest stored copy. The restored draft is already shown; a failed refresh keeps it as it was.
+          try {
+            const updated = await applyDraftConfig(user.id, d.id, cachedCfg);
+            if (updated && !cancelled && currentDraft.current?.id === d.id) {
+              currentDraft.current = updated;
+              setDraft(updated);
+            }
+          } catch {}
         } else {
-          const fresh=makeDraft(user);
-          let cfg=await readMeta('config:'+user.id+':'+fresh.site_id)||await readMeta('config:'+user.id);
-          if((!cfg||cfg.site_id!==fresh.site_id)&&navigator.onLine)cfg=(await api('/bootstrap?site_id='+fresh.site_id)).data;
-          if(cancelled)return;
-          if(cfg?.site_id===fresh.site_id){fresh.config_revision=cfg.config_revision||1;fresh.category_options=cfg.configuration?.categories;fresh.category=fresh.category_options?.[0]?.code||'dust_event';setSiteGeofence(cfg.geofence||null)}
-          currentDraft.current=fresh;setDraft(fresh);
+          const defaultSite = sitesFor(user, 'report.create')[0]?.site_id || '';
+          let cfg = (await readMeta('config:' + user.id + ':' + defaultSite)) || (await readMeta('config:' + user.id));
+          if (navigator.onLine && defaultSite) {
+            try {
+              cfg = await refreshConfig(defaultSite);
+            } catch {}
+          }
+          if (cancelled) return;
+          const fresh = makeDraft(user, cfg);
+          if (cfg?.site_id === fresh.site_id) setSiteGeofence(cfg.geofence || null);
+          currentDraft.current = fresh;
+          setDraft(fresh);
         }
         setLoaded(true);
       } catch {
@@ -1223,7 +1202,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   if (!loaded) {
     return (
       <div className="field-content">
-        <Heading title="Report dust" />
+        <Heading title={t('report.title')} />
         <p>{t('report.recovering')}</p>
       </div>
     );
@@ -1244,12 +1223,17 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
     const nextFieldErrors: {landmark?: string; observed?: string} = {};
     if (!current.observed_at || Number.isNaN(new Date(current.observed_at).getTime())) {
-      nextFieldErrors.observed = 'Enter a valid observation date and time.';
+      nextFieldErrors.observed = t('error.observedInvalid');
     } else if (new Date(current.observed_at).getTime() > Date.now() + 86400000) {
       nextFieldErrors.observed = t('error.time');
     }
     if (!usableLocation(current.location) && !landmarkVal.trim()) {
       nextFieldErrors.landmark = t('error.requiredLocation');
+    }
+    if (!categoryOffered(current)) {
+      setError(CATEGORY_RECHOOSE);
+      categoryRef.current?.focus();
+      return;
     }
     if (nextFieldErrors.observed || nextFieldErrors.landmark) {
       setFieldErrors(nextFieldErrors);
@@ -1260,7 +1244,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
 
     setBusy(true);
     try {
-      if (!can(user, 'report.create', current.site_id)) throw new Error('Reporting access is no longer active for this site. Keep the draft and contact your coordinator.');
+      if (!can(user, 'report.create', current.site_id)) throw new Error(t('error.reportAccess'));
       await queueReport(current);
       committed.current = true;
       unsaved.current = false;
@@ -1270,7 +1254,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
       setSaved('');
       const msg = (err as Error).name === 'QuotaExceededError' ? t('error.quota') : (err as Error).message;
       setError(msg);
-      if (msg === t('error.requiredLocation')) {
+      if (localize(msg) === t('error.requiredLocation')) {
         setFieldErrors({landmark: msg});
         focusInvalid(landmarkRef.current);
       }
@@ -1282,7 +1266,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   return (
     <div className="field-content">
       <Heading title={t('report.title')} sub={t('report.guidance')} />
-      <div className="steps" aria-label="Report stages">
+      <div className="steps" aria-label={t('report.stages')}>
         <span className={step === 1 ? 'current' : 'done'} aria-current={step === 1 ? 'step' : undefined}>
           {t('report.photoStage')}
         </span>
@@ -1291,14 +1275,15 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
         </span>
         <span>{t('report.receiptStage')}</span>
       </div>
-      {error && <Notice error>{error}</Notice>}
+      {error && <Notice error>{localize(error)}</Notice>}
       <form onSubmit={submit} noValidate className="panel capture-form">
-        <label>Reporting site
-          <select value={draft.site_id} onChange={async e => {const site=e.target.value;const gen=++siteChangeGen.current;try{let cfg=await readMeta('config:'+user.id+':'+site);if(navigator.onLine){try{cfg=(await api('/bootstrap?site_id='+site)).data}catch(err){if(!cfg)throw err}}if(gen!==siteChangeGen.current)return;if(!cfg)throw new Error('Connect and prepare this site before switching.');await putMeta('config:'+user.id+':'+site,cfg);if(gen!==siteChangeGen.current)return;setSiteGeofence(cfg.geofence||null);change({site_id:site,config_revision:cfg.config_revision||1,category_options:cfg.configuration?.categories,category:cfg.configuration?.categories?.[0]?.code||'dust_event'})}catch(error){if(gen===siteChangeGen.current)setError((error as Error).message)}}} disabled={busy}>
+        <label>{t('report.site')}
+          <select value={draft.site_id} onChange={async e => {const site=e.target.value;const gen=++siteChangeGen.current;try{let cfg=await readMeta('config:'+user.id+':'+site);if(navigator.onLine){try{cfg=(await api('/bootstrap?site_id='+site)).data}catch(err){if(!cfg)throw err}}if(gen!==siteChangeGen.current)return;if(!cfg)throw new Error(t('error.siteSwitch'));await putMeta('config:'+user.id+':'+site,cfg);if(gen!==siteChangeGen.current)return;setSiteGeofence(cfg.geofence||null);change({site_id:site,config_revision:cfg.config_revision||1,category_options:cfg.configuration?.categories,category:cfg.configuration?.categories?.[0]?.code||'dust_event'})}catch(error){if(gen===siteChangeGen.current)setError((error as Error).message)}}} disabled={busy}>
             {sitesFor(user, 'report.create').map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}
           </select>
         </label>
-        {!can(user, 'report.create', draft.site_id) && <Notice error>This saved draft belongs to a site where your reporting access is no longer active. Keep the draft and contact your coordinator.</Notice>}
+        {!draft.category_options && <Notice>Site categories have not been prepared offline for this site. Connect and prepare if your site uses custom categories.</Notice>}
+        {!can(user, 'report.create', draft.site_id) && <Notice error>{t('report.siteInactive')}</Notice>}
         {step === 1 ? (
           <>
             <div className="capture-intro">
@@ -1345,6 +1330,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                 value={draft.category}
                 onChange={(e) => change({category: e.target.value})}
               >
+                {!categoryOffered(draft) && <option value={draft.category} disabled>{draft.category} (no longer offered; choose another)</option>}
                 {(draft.category_options||[{code:'dust_event',label:t('report.dust')},{code:'road_condition',label:t('report.road')},{code:'other',label:t('report.other')}]).map(c=><option key={c.code} value={c.code}>{c.label}</option>)}
               </select>
             </label>
@@ -1390,7 +1376,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
               return (
                 <>
                   <Notice>
-                    Approximate device location ±{Math.round(draft.location.accuracy_m)} m. Source: GPS.{' '}
+                    {t('report.gpsLocation', {m: Math.round(draft.location.accuracy_m)})}{' '}
                     <button
                       type="button"
                       onClick={() => {
@@ -1404,10 +1390,8 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                   {clientGeo.status !== 'unconfigured' && (
                     <Notice>
                       {clientGeo.status === 'inside_site'
-                        ? 'Inside site corridor boundary.'
-                        : clientGeo.status === 'buffer_zone'
-                          ? `Within site buffer zone (~${clientGeo.distance_m} m from corridor).`
-                          : `Outside configured site boundary (~${clientGeo.distance_m} m away) — report will still be accepted and flagged for review.`}
+                        ? t('geo.inside')
+                        : t(clientGeo.status === 'buffer_zone' ? 'geo.buffer' : 'geo.outside', {m: String(clientGeo.distance_m)})}
                     </Notice>
                   )}
                 </>
@@ -1496,7 +1480,7 @@ function localDate(s: string) {
 
 function toIso(s: string) {
   const d = new Date(s);
-  if (Number.isNaN(d.getTime())) throw new Error('Check the entered date and time.');
+  if (Number.isNaN(d.getTime())) throw new Error(t('task.timeError'));
   return d.toISOString();
 }
 
@@ -1509,17 +1493,17 @@ function Photos({files, onChange}: {files: LocalFile[]; onChange?: (f: LocalFile
           <div>
             <strong>{f.name}</strong>
             <small>
-              {Math.round(f.blob.size / 1024)} KB · {text(f.state || 'local')}
+              {Math.round(f.blob.size / 1024)} KB · {statusText(f.state || 'local')}
             </small>
-            {f.error && <p>{f.error}</p>}
+            {f.error && <p>{localize(f.error)}</p>}
           </div>
           {onChange && (
             <button
               type="button"
-              aria-label={'Remove photo ' + (i + 1)}
+              aria-label={t('photo.removeLabel', {n: i + 1})}
               onClick={() => onChange(files.filter((x) => x.id !== f.id))}
             >
-              Remove
+              {t('photo.remove')}
             </button>
           )}
         </div>
@@ -1535,7 +1519,7 @@ function BlobImage({blob}: {blob: Blob}) {
     setUrl(u);
     return () => URL.revokeObjectURL(u);
   }, [blob]);
-  return <img src={url} alt="Local evidence preview" />;
+  return <img src={url} alt={t('photo.preview')} />;
 }
 
 function OwnList({user, tick}: {user: User; tick: number}) {
@@ -1571,15 +1555,15 @@ function OwnList({user, tick}: {user: User; tick: number}) {
 
   return (
     <div className="field-content">
-      <Heading title="My reports" sub="Your own local records and permitted server dispositions.">
+      <Heading title={t('nav.reports')} sub={t('reports.sub')}>
         <button type="button" className="button" disabled={busy} onClick={() => void refresh()}>
           <RefreshCw size={16} aria-hidden="true" />
-          {busy ? 'Refreshing…' : 'Refresh'}
+          {busy ? t('action.refreshing') : t('action.refresh')}
         </button>
       </Heading>
-      {error && <Notice error>{error}</Notice>}
+      {error && <Notice error>{localize(error)}</Notice>}
       {!items.length ? (
-        <Empty title="No reports yet" text="Record an observation when it is safe." />
+        <Empty title={t('reports.empty')} text={t('reports.emptyText')} />
       ) : (
         <div className="record-list">
           {items.map((d) => (
@@ -1588,21 +1572,22 @@ function OwnList({user, tick}: {user: User; tick: number}) {
                 <FileText aria-hidden="true" />
               </div>
               <div>
-                <strong>{d.landmark_text || 'Approximate GPS observation'}</strong>
+                <strong>{d.landmark_text || t('reports.gpsOnly')}</strong>
                 <p>{time(d.observed_at)}</p>
-                <small>Receipt {d.id.slice(0, 8)}</small>
+                <small>{t('reports.receipt', {id: d.id.slice(0, 8)})}</small>
                 <div className="tags">
                   <Tag value={d.receipt ? 'received' : d.state} />
                   {d.server?.media?.length ? (
                     d.server.media.map((m: any) => <Tag key={m.id} value={m.state} />)
                   ) : d.files.length ? (
                     <span className="tag">
-                      {d.files.length} local photo{d.files.length === 1 ? '' : 's'}
+                      {t(d.files.length === 1 ? 'reports.localPhoto' : 'reports.localPhotos', {n: d.files.length})}
                     </span>
                   ) : (
-                    <span className="tag">No photo supplied</span>
+                    <span className="tag">{t('reports.noPhoto')}</span>
                   )}
                   {d.server && <Tag value={d.server.case_status} />}
+                  {d.server?.information_request?.can_reply && <Tag value="blocked" label={t('reports.replyNeeded')} />}
                 </div>
               </div>
               <ChevronRight size={18} aria-hidden="true" />
@@ -1637,15 +1622,12 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
     void load();
   }, [id, user.id, tick]);
 
-  if (!loaded) return <p>Loading own receipt…</p>;
+  if (!loaded) return <p>{t('receipt.loading')}</p>;
   if (!d) {
     return (
       <>
-        {error && <Notice error>{error}</Notice>}
-        <Empty
-          title="Receipt not available"
-          text="This receipt is not in your permitted local records. Refresh My reports while connected."
-        />
+        {error && <Notice error>{localize(error)}</Notice>}
+        <Empty title={t('receipt.unavailable')} text={t('receipt.unavailableText')} />
       </>
     );
   }
@@ -1654,15 +1636,15 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
     <div className="field-content">
       <Link to="/app/reports" className="back">
         <ArrowLeft size={16} aria-hidden="true" />
-        My reports
+        {t('nav.reports')}
       </Link>
       <Heading
-        title={d.receipt ? t('receipt.received') : d.state === 'draft' ? 'Draft on this device' : t('receipt.local')}
+        title={d.receipt ? t('receipt.received') : d.state === 'draft' ? t('receipt.draftTitle') : t('receipt.local')}
         sub={
           d.receipt
             ? t('receipt.partial')
             : d.state === 'draft'
-              ? 'Continue editing and save this draft before sending.'
+              ? t('receipt.draftSub')
               : t('receipt.waiting')
         }
       />
@@ -1670,49 +1652,60 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
         <div className="receipt-head">
           <CheckCircle2 aria-hidden="true" />
           <div>
-            <h2>{d.landmark_text || 'Approximate GPS observation'}</h2>
+            <h2>{d.landmark_text || t('reports.gpsOnly')}</h2>
             <code>{d.id}</code>
           </div>
         </div>
         <div className="facts">
-          <Fact label="Observed" value={time(d.observed_at)} />
-          <Fact label="Server received" value={d.receipt ? time(d.receipt.received_at) : 'Not received yet'} />
-          <Fact label="Delivery" value={d.receipt ? 'Report received' : 'Local only'} />
+          <Fact label={t('receipt.observed')} value={time(d.observed_at)} />
+          <Fact label={t('receipt.serverReceived')} value={d.receipt ? time(d.receipt.received_at) : t('receipt.notReceived')} />
+          <Fact label={t('receipt.delivery')} value={d.receipt ? t('receipt.received') : t('receipt.localOnly')} />
           <Fact
-            label="Case disposition"
-            value={d.server ? text(d.server.case_status) : d.receipt ? 'Received; review pending' : 'No server case yet'}
+            label={t('receipt.disposition')}
+            value={d.server ? statusText(d.server.case_status) : d.receipt ? t('receipt.reviewPending') : t('receipt.noCase')}
           />
         </div>
         {d.server?.disposition && (
-          <Notice>{d.server.disposition}. A reviewed closure is not a statement that air is safe.</Notice>
+          // Server disposition text is shown exactly as stored; only the fixed caveat is translated.
+          <Notice>
+            <span lang="en">{d.server.disposition}.</span> {t('receipt.closureNote')}
+          </Notice>
         )}
-        <p>{d.description || 'No additional note.'}</p>
+        {d.server?.information_request && d.receipt?.report_id && (
+          <InformationRequestPanel
+            key={d.receipt.report_id + ':' + d.server.information_request.id}
+            reportId={d.receipt.report_id}
+            request={d.server.information_request}
+            onAnswered={() => refreshOwn(user).then(load)}
+          />
+        )}
+        {d.description ? <p>{d.description}</p> : <p>{t('receipt.noNote')}</p>}
         {d.server?.location_corrections?.length>0&&<Notice>A reviewer recorded a separate location correction: {d.server.location_corrections[0].reason}. Your original reported position and accuracy are retained.</Notice>}
         {d.server?.timeline?.length > 0 && (
-          <section className="receipt-timeline" aria-label="Report history">
-            <h3>Report history</h3>
+          <section className="receipt-timeline" aria-label={t('receipt.history')}>
+            <h3>{t('receipt.history')}</h3>
             <ol>
               {d.server.timeline.map((event: any) => (
                 <li key={event.version}>
-                  <span>{text(event.event_type)}</span>
+                  <span>{statusText(event.event_type)}</span>
                   <time dateTime={event.occurred_at}>{time(event.occurred_at)}</time>
                 </li>
               ))}
             </ol>
           </section>
         )}
-        <h3>Photos</h3>
+        <h3>{t('receipt.photos')}</h3>
         <Photos files={d.files} />
         {d.server?.media?.map((m: any) => (
           <div key={m.id} className="media-line">
-            <span>{text(m.purpose)}</span>
+            <span>{statusText(m.purpose)}</span>
             <Tag value={m.state} />
           </div>
         ))}
-        {!d.files.length && !d.server?.media?.length && <p>No photo supplied. A source photo is optional.</p>}
+        {!d.files.length && !d.server?.media?.length && <p>{t('receipt.noPhoto')}</p>}
         {d.files.some((f) => ['rejected', 'expired'].includes(f.state || '')) && (
           <label>
-            Replace rejected or expired photos
+            {t('receipt.replacePhotos')}
             <input
               type="file"
               accept="image/jpeg,image/png"
@@ -1729,7 +1722,7 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
             />
           </label>
         )}
-        {error && <Notice error>{error}</Notice>}
+        {error && <Notice error>{localize(error)}</Notice>}
         <div className="form-actions">
           {d.state === 'draft' ? (
             <button
@@ -1741,11 +1734,11 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
                   .catch((err) => setError(err.message))
               }
             >
-              Continue editing
+              {t('action.continueEditing')}
             </button>
           ) : (
             <button type="button" className="button primary" disabled={photoBusy} onClick={onSync}>
-              {photoBusy ? 'Saving replacement photos…' : 'Sync now'}
+              {photoBusy ? t('receipt.savingPhotos') : t('action.sync')}
             </button>
           )}
           <button
@@ -1761,15 +1754,106 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
                 .finally(() => setRefreshBusy(false));
             }}
           >
-            {refreshBusy ? 'Refreshing…' : 'Refresh disposition'}
+            {refreshBusy ? t('action.refreshing') : t('action.refreshDisposition')}
           </button>
         </div>
         <p className="small">
-          Private receipt · last refreshed {d.refreshed_at ? time(d.refreshed_at) : 'not yet'}.{' '}
-          <Link to="/help">Delivery help</Link>
+          {t('receipt.private', {when: d.refreshed_at ? time(d.refreshed_at) : t('common.notYet')})}{' '}
+          <Link to="/help">{t('receipt.deliveryHelp')}</Link>
         </p>
       </div>
     </div>
+  );
+}
+
+function InformationRequestPanel({reportId, request, onAnswered}: {reportId: string; request: any; onAnswered: () => Promise<unknown>}) {
+  const [reply, setReply] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState(false);
+  const [online, setOnline] = useState(navigator.onLine);
+  // One stable operation ID per reply text, so a retry after a lost response replays instead of duplicating.
+  const operation = useRef<{text: string; key: string} | null>(null);
+  const unsaved = useRef(false);
+  useUnsavedWork(unsaved);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+  unsaved.current = Boolean(reply.trim()) && !sent;
+
+  async function send(event: React.FormEvent) {
+    event.preventDefault();
+    const text = reply.trim();
+    if (!text) {
+      setError(t('info.empty'));
+      return;
+    }
+    if (operation.current?.text !== text) operation.current = {text, key: crypto.randomUUID()};
+    setBusy(true);
+    setError('');
+    try {
+      await post('/reports/' + reportId + '/information-replies', {request_id: request.id, expected_version: request.case_version, reply: text}, operation.current.key);
+      setSent(true);
+      unsaved.current = false;
+    } catch (e) {
+      setError(localize((e as Error).message) + ' ' + t('info.retry'));
+      setBusy(false);
+      return;
+    }
+    try {
+      await onAnswered();
+    } catch {
+      // The reply is already recorded; only the local refresh failed.
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="information-request" aria-labelledby="information-request-title">
+      <h3 id="information-request-title">{t('info.title')}</h3>
+      {/* The reviewer's question is stored text and is never translated. */}
+      <p>{request.question}</p>
+      <p className="small">{t('info.asked', {when: time(request.asked_at)})}</p>
+      {request.status === 'answered' ? (
+        <Notice>{t('info.answered', {when: time(request.replied_at), reply: request.reply})}</Notice>
+      ) : request.status === 'withdrawn' ? (
+        <p className="small">{t('info.withdrawn')}</p>
+      ) : sent ? (
+        <Notice>{t('info.sentRefreshPending')}</Notice>
+      ) : request.can_reply ? (
+        <form noValidate onSubmit={send}>
+          <label htmlFor="information-reply">{t('info.reply')}</label>
+          <textarea
+            id="information-reply"
+            maxLength={2000}
+            disabled={busy}
+            value={reply}
+            aria-invalid={Boolean(error) || undefined}
+            aria-describedby="information-reply-help"
+            onChange={(e) => {
+              setReply(e.target.value);
+              if (error) setError('');
+            }}
+          />
+          <p className="small" id="information-reply-help">
+            {t('info.help')}
+          </p>
+          {error && <Notice error>{error}</Notice>}
+          <button type="submit" className="button primary" disabled={busy || !online}>
+            {busy ? t('info.sending') : online ? t('info.send') : t('info.connect')}
+          </button>
+        </form>
+      ) : (
+        <p className="small">{t('info.refresh')}</p>
+      )}
+    </section>
   );
 }
 
@@ -1817,13 +1901,13 @@ function Sync({
 
   return (
     <div className="field-content">
-      <Heading title={t('sync.title')} sub="Local work is retained until its server acknowledgment." />
-      {error && <Notice error>{error}</Notice>}
+      <Heading title={t('sync.title')} sub={t('sync.sub')} />
+      {error && <Notice error>{localize(error)}</Notice>}
       <div className="panel sync-summary">
         <div>
-          <strong>{items.length} pending operations</strong>
-          <p>Last successful sync: {last ? time(last) : 'not yet'}</p>
-          <p>Oldest queued: {items.length ? time(items.map((x) => x.created_at).sort()[0]) : 'none'}</p>
+          <strong>{t('sync.pending', {n: items.length})}</strong>
+          <p>{t('sync.last', {when: last ? time(last) : t('common.notYet')})}</p>
+          <p>{t('sync.oldest', {when: items.length ? time(items.map((x) => x.created_at).sort()[0]) : t('common.none')})}</p>
         </div>
         <button
           type="button"
@@ -1839,26 +1923,24 @@ function Sync({
           }}
         >
           <RefreshCw size={17} aria-hidden="true" />
-          {busy ? 'Syncing…' : 'Sync now'}
+          {busy ? t('sync.syncing') : t('action.sync')}
         </button>
       </div>
 
       {items.map((op) => (
         <article className="panel sync-item" key={op.id}>
           <div className="row-between">
-            <h2>{op.kind === 'report' ? 'Source observation' : 'Task result / review request'}</h2>
+            <h2>{op.kind === 'report' ? t('sync.source') : t('sync.result')}</h2>
             <Tag value={op.state} />
           </div>
-          <p className="small">
-            Saved {time(op.created_at)} · attempts {op.attempts}
-          </p>
-          {op.error && <Notice error>{op.error}</Notice>}
+          <p className="small">{t('sync.saved', {when: time(op.created_at), n: op.attempts})}</p>
+          {op.error && <Notice error>{localize(op.error)}</Notice>}
           {op.kind === 'result' &&
             !op.result &&
             op.state === 'blocked' &&
             op.files.some((f: LocalFile) => ['rejected', 'expired'].includes(f.state || '')) && (
               <label>
-                Replace rejected or expired task proof
+                {t('sync.replaceProof')}
                 <input
                   type="file"
                   accept="image/jpeg,image/png"
@@ -1875,7 +1957,7 @@ function Sync({
                 />
               </label>
             )}
-          {op.kind === 'result' && !op.result && op.state === 'blocked' && [409, 422].includes(op.last_status) && (
+          {op.kind === 'result' && !op.result && op.state === 'blocked' && typeof op.last_status === 'number' && [409, 422].includes(op.last_status) && (
             <button
               type="button"
               className="button"
@@ -1885,35 +1967,25 @@ function Sync({
                   .catch((err) => setError(err.message))
               }
             >
-              Review and revise saved task intent
+              {t('sync.reconcile')}
             </button>
           )}
-          {op.state === 'auth_required' && (
-            <p>Automatic sending is paused. Sign in as the original author, then use Sync now.</p>
-          )}
-          {op.result && <p>Result received. Its separate review request may still be pending.</p>}
+          {op.state === 'auth_required' && <p>{t('sync.paused')}</p>}
+          {op.result && <p>{t('sync.resultReceived')}</p>}
           <div className="form-actions">
             <Link
               to={op.kind === 'report' ? '/app/reports/' + op.aggregate : '/app/tasks/' + op.task_id}
               className="button"
             >
-              Inspect saved work
+              {t('sync.inspect')}
             </Link>
-            {op.state === 'blocked' && (
-              <p className="small">
-                Refresh current facts and compare with your local intent. This command is retained; it is not
-                automatically overwritten or reassigned.
-              </p>
-            )}
+            {op.state === 'blocked' && <p className="small">{t('sync.blocked')}</p>}
           </div>
         </article>
       ))}
 
       {!items.length && (
-        <Empty
-          title="No queued operations"
-          text="Your next local report or result will appear here until received."
-        />
+        <Empty title={t('sync.empty')} text={t('sync.emptyText')} />
       )}
 
       <div className="sync-footer-actions">
@@ -1930,13 +2002,10 @@ function Sync({
             }
           }}
         >
-          {prepareBusy ? 'Preparing…' : 'Prepare shell configuration & tasks'}
+          {prepareBusy ? t('action.preparing') : t('sync.prepare')}
         </button>
-        <p className="small">
-          Keep this device’s browser data while records are unsent. First-time login and final reviewer
-          decisions need connectivity.
-        </p>
-        <Link to="/login">Reauthenticate as the original actor</Link>
+        <p className="small">{t('sync.keep')}</p>
+        <Link to="/login">{t('sync.reauth')}</Link>
       </div>
     </div>
   );
@@ -1976,15 +2045,17 @@ function Tasks({user, tick}: {user: User; tick: number}) {
       setError('');
     } catch (e) {
       setError((e as Error).message);
+      // Tasks may have been refreshed before a site failed; show what was committed.
+      setItems(await db.tasks.where('owner').equals(user.id).toArray().catch(() => items));
     } finally {
       setBusy(false);
     }
   };
 
   const groups: [string, any[]][] = [
-    ['Overdue', []],
-    ['Open work', []],
-    ['Submitted & completed', []],
+    [t('tasks.overdue'), []],
+    [t('tasks.open'), []],
+    [t('tasks.done'), []],
   ];
   const now = Date.now();
   for (const item of items) {
@@ -1998,18 +2069,15 @@ function Tasks({user, tick}: {user: User; tick: number}) {
 
   return (
     <div className="field-content">
-      <Heading title={t('tasks.title')} sub="Assigned work only. Cached facts show their last refresh.">
+      <Heading title={t('tasks.title')} sub={t('tasks.sub')}>
         <button type="button" className="button" disabled={busy} onClick={() => void refresh()}>
           <RefreshCw size={16} aria-hidden="true" />
-          {busy ? 'Refreshing…' : 'Refresh'}
+          {busy ? t('action.refreshing') : t('action.refresh')}
         </button>
       </Heading>
-      {error && <Notice error>{error}</Notice>}
+      {error && <Notice error>{localize(error)}</Notice>}
       {!items.length ? (
-        <Empty
-          title="No assigned tasks"
-          text="A reviewer will assign permitted work with a named owner and due time."
-        />
+        <Empty title={t('tasks.empty')} text={t('tasks.emptyText')} />
       ) : (
         groups
           .filter(([, tasks]) => tasks.length)
@@ -2026,18 +2094,16 @@ function Tasks({user, tick}: {user: User; tick: number}) {
                       <ClipboardCheck aria-hidden="true" />
                     </div>
                     <div>
-                      <strong>{task.landmark_text || 'Assigned field task'}</strong>
-                      <p>
-                        {text(task.kind)} · due {time(task.due_at)}
-                      </p>
+                      <strong>{task.landmark_text || t('tasks.assigned')}</strong>
+                      <p>{t('tasks.due', {kind: statusText(task.kind), when: time(task.due_at)})}</p>
                       <div className="tags">
-                        <Tag value={task.status} label={taskStatusLabel(task.kind, task.status)} />
+                        <Tag value={task.status} label={taskStatusLabel(task.kind, task.status, statusText)} />
                         {new Date(task.due_at).getTime() < now &&
                           !['submitted', 'accepted'].includes(task.status) && (
-                            <span className="tag attention">Overdue</span>
+                            <span className="tag attention">{t('tasks.overdue')}</span>
                           )}
                       </div>
-                      <small>Refreshed {time(refreshed_at)}</small>
+                      <small>{t('tasks.refreshed', {when: time(refreshed_at)})}</small>
                     </div>
                     <ChevronRight size={18} aria-hidden="true" />
                   </Link>
@@ -2061,7 +2127,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [visitLocation, setVisitLocation] = useState<{longitude: number; latitude: number; accuracy_m: number; source: string} | null>(null);
   const [error, setError] = useState('');
-  const [versionPrompt, setVersionPrompt] = useState('');
+  const [versionPrompt, setVersionPrompt] = useState<{from: number; to: number} | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{at?: string; note?: string; exception?: string}>({});
   const [busy, setBusy] = useState(false);
   const [refreshBusy, setRefreshBusy] = useState(false);
@@ -2087,12 +2153,10 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         setTask(cache.data);
         if (draftLoaded.current) {
           if (draftBaseVersion.current !== null && draftBaseVersion.current !== cache.data.version) {
-            setVersionPrompt(
-              `Task facts updated on the server (v${draftBaseVersion.current} → v${cache.data.version}). Review the current instructions before saving.`,
-            );
+            setVersionPrompt({from: draftBaseVersion.current, to: cache.data.version});
           } else {
             if (draftBaseVersion.current === null) draftBaseVersion.current = cache.data.version;
-            setVersionPrompt('');
+            setVersionPrompt(null);
           }
         }
       }
@@ -2101,12 +2165,10 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         setTask(fetched);
         if (draftLoaded.current) {
           if (draftBaseVersion.current !== null && draftBaseVersion.current !== fetched.version) {
-            setVersionPrompt(
-              `Task facts updated on the server (v${draftBaseVersion.current} → v${fetched.version}). Review the current instructions before saving.`,
-            );
+            setVersionPrompt({from: draftBaseVersion.current, to: fetched.version});
           } else {
             if (draftBaseVersion.current === null) draftBaseVersion.current = fetched.version;
-            setVersionPrompt('');
+            setVersionPrompt(null);
           }
         }
         await db.tasks.put({
@@ -2141,9 +2203,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             draftBaseVersion.current = d.base_version;
           }
           if (d.reconciled_from) {
-            setError(
-              'Your earlier saved version is retained. Check the current task and these values before saving again.',
-            );
+            setError(t('task.retained'));
           }
         }
         draftLoaded.current = true;
@@ -2162,12 +2222,10 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
   useEffect(() => {
     if (!loaded || task?.version === undefined) return;
     if (draftBaseVersion.current !== null && draftBaseVersion.current !== task.version) {
-      setVersionPrompt(
-        `Task facts updated on the server (v${draftBaseVersion.current} → v${task.version}). Review the current instructions before saving.`,
-      );
+      setVersionPrompt({from: draftBaseVersion.current, to: task.version});
     } else {
       if (draftBaseVersion.current === null) draftBaseVersion.current = task.version;
-      setVersionPrompt('');
+      setVersionPrompt(null);
     }
   }, [loaded, task?.version]);
 
@@ -2187,7 +2245,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             if (active) unsaved.current = false;
           })
           .catch(() =>
-            setError('Could not save this task draft. Keep this view open and remove an optional photo.'),
+            setError(t('task.draftError')),
           ),
       350,
     );
@@ -2203,17 +2261,17 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     setFieldErrors({});
     const nextErrors: {at?: string; note?: string; exception?: string} = {};
     if (!form.at || Number.isNaN(new Date(form.at).getTime())) {
-      nextErrors.at = 'Check the entered date and time.';
+      nextErrors.at = t('task.timeError');
     }
     if (!form.note.trim()) {
-      nextErrors.note = 'Enter an observation or action note.';
+      nextErrors.note = t('task.noteError');
     }
     if (task.kind === 'mitigation' && !files.length && !form.exception.trim()) {
-      nextErrors.exception = 'Provide action proof or explain an exception for independent review.';
+      nextErrors.exception = t('task.exceptionError');
     }
     if (nextErrors.at || nextErrors.note || nextErrors.exception) {
       setFieldErrors(nextErrors);
-      setError(nextErrors.at || nextErrors.note || nextErrors.exception || 'Check the highlighted fields.');
+      setError(nextErrors.at || nextErrors.note || nextErrors.exception || t('task.fieldsError'));
       focusInvalid(nextErrors.at ? atRef.current : nextErrors.note ? noteRef.current : exceptionRef.current);
       return;
     }
@@ -2224,7 +2282,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         files.length > 3 ||
         files.some((f) => f.blob.size > 5242880 || !['image/jpeg', 'image/png'].includes(f.mime))
       ) {
-        throw new Error('Use up to three JPEG/PNG images, each at most 5 MB.');
+        throw new Error(t('task.photosError'));
       }
       const payload = {
         expected_version: task.version,
@@ -2255,12 +2313,12 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     }
   }
 
-  if (!loaded) return <p>Recovering saved task edits…</p>;
+  if (!loaded) return <p>{t('task.recovering')}</p>;
   if (!task) {
     return (
       <>
-        <Heading title="Task unavailable" sub="Open a permitted task online once before using its cached facts." />
-        {error && <Notice error>{error}</Notice>}
+        <Heading title={t('task.unavailable')} sub={t('task.unavailableText')} />
+        {error && <Notice error>{localize(error)}</Notice>}
       </>
     );
   }
@@ -2270,53 +2328,51 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     <div className="field-content">
       <Link to="/app/tasks" className="back">
         <ArrowLeft size={16} aria-hidden="true" />
-        My tasks
+        {t('tasks.title')}
       </Link>
       <Heading
-        title={task.kind === 'inspection' ? 'Record inspection' : 'Record approved action'}
-        sub={task.landmark_text || 'Location uncertainty: use the assigned instructions.'}
+        title={task.kind === 'inspection' ? t('task.inspectionTitle') : t('task.actionTitle')}
+        sub={task.landmark_text || t('task.uncertainty')}
       />
-      {error && <Notice error>{error}</Notice>}
+      {error && <Notice error>{localize(error)}</Notice>}
       {versionPrompt && (
         <Notice error>
-          {versionPrompt}{' '}
+          {t('task.versionChanged', versionPrompt)}{' '}
           <button
             type="button"
             onClick={() => {
               draftBaseVersion.current = task.version;
-              setVersionPrompt('');
+              setVersionPrompt(null);
             }}
           >
-            Acknowledge updated task
+            {t('task.acknowledge')}
           </button>
         </Notice>
       )}
       <section className="panel task-facts">
         <div className="row-between">
-          <Tag value={task.status} label={taskStatusLabel(task.kind, task.status)} />
-          <span>
-            Task v{task.version} · case v{task.case_version}
-          </span>
+          <Tag value={task.status} label={taskStatusLabel(task.kind, task.status, statusText)} />
+          <span>{t('task.versions', {task: task.version, case: task.case_version})}</span>
         </div>
         <p>{task.instructions}</p>
         <p>
-          <Clock size={15} aria-hidden="true" /> Due {time(task.due_at)}
+          <Clock size={15} aria-hidden="true" /> {t('task.due', {when: time(task.due_at)})}
         </p>
         {task.action_type && (
           <p>
-            Approved action: <b>{text(task.action_type)}</b>
+            {t('task.approvedAction')} <b>{statusText(task.action_type)}</b>
           </p>
         )}
         <button type="button" className="button" disabled={refreshBusy} onClick={() => void load()}>
           <RefreshCw size={16} aria-hidden="true" />
-          {refreshBusy ? 'Refreshing…' : 'Refresh current task facts'}
+          {refreshBusy ? t('action.refreshing') : t('task.refreshFacts')}
         </button>
       </section>
 
       <form className="panel task-form" onSubmit={submit} noValidate>
         {task.kind === 'inspection' && (
           <label>
-            Visit finding
+            {t('task.finding')}
             <select
               value={form.finding}
               onChange={(e) => setForm({...form, finding: e.target.value})}
@@ -2329,7 +2385,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
                 'referred',
               ].map((f) => (
                 <option key={f} value={f}>
-                  {text(f)}
+                  {statusText(f)}
                 </option>
               ))}
             </select>
@@ -2339,7 +2395,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         <div className="field-group">
           <div className="field-head">
             <label htmlFor="task-time">
-              {task.kind === 'inspection' ? 'Visit time' : 'Action time'}
+              {task.kind === 'inspection' ? t('task.visitTime') : t('task.actionTime')}
             </label>
             <span className="required" aria-hidden="true">{t('report.required')}</span>
           </div>
@@ -2361,7 +2417,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 
         <div className="field-group">
           <div className="field-head">
-            <label htmlFor="task-note">Observation / action note</label>
+            <label htmlFor="task-note">{t('task.note')}</label>
             <span className="required" aria-hidden="true">{t('report.required')}</span>
           </div>
           <textarea
@@ -2385,9 +2441,9 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         <Photos files={files} onChange={setFiles} />
 
         <label>
-          Evidence photos{' '}
+          {t('task.photos')}{' '}
           <span className="optional">
-            JPEG/PNG, max 3 × 5 MB{task.kind === 'mitigation' ? ' · photo or exception required' : ''}
+            {t('task.photoLimits')}{task.kind === 'mitigation' ? t('task.photoOrException') : ''}
           </span>
           <input
             type="file"
@@ -2411,7 +2467,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
         {task.kind === 'mitigation' && (
           <div className="field-group">
             <div className="field-head">
-              <label htmlFor="task-exception">Evidence exception reason</label>
+              <label htmlFor="task-exception">{t('task.exception')}</label>
               <span className="required" aria-hidden="true">{t('report.conditionalProof')}</span>
             </div>
             <textarea
@@ -2432,8 +2488,8 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 
         <div className="location-block">
           <div>
-            <h3>Visit GPS <span className="optional">(optional)</span></h3>
-            <p>Record field proximity relative to the reported site without blocking offline submission.</p>
+            <h3>{t('task.visitGps')} <span className="optional">{t('task.optionalParen')}</span></h3>
+            <p>{t('task.visitGpsText')}</p>
           </div>
           <button
             type="button"
@@ -2464,12 +2520,12 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             }}
           >
             <MapPin size={17} aria-hidden="true" />
-            Capture visit GPS
+            {t('task.captureGps')}
           </button>
         </div>
         {visitLocation && (
           <Notice>
-            Visit location ±{Math.round(visitLocation.accuracy_m)} m recorded.{' '}
+            {t('task.visitLocation', {m: Math.round(visitLocation.accuracy_m)})}{' '}
             <button
               type="button"
               onClick={() => {
@@ -2477,21 +2533,18 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
                 setVisitLocation(null);
               }}
             >
-              Remove visit GPS
+              {t('task.removeGps')}
             </button>
           </Notice>
         )}
 
         <Notice>
-          Saving here creates pending local intent. Only accepted server results are submitted; a
-          separate reviewer decides closure.
-          {task.kind === 'inspection' && ' Not observed during a visit does not invalidate an earlier event.'}
+          {t('task.pendingIntent')}
+          {task.kind === 'inspection' && t('task.notObserved')}
         </Notice>
-        {!actionable && (
-          <p className="small">This task is already submitted or accepted and cannot be overwritten locally.</p>
-        )}
+        {!actionable && <p className="small">{t('task.locked')}</p>}
         <button type="submit" className="button primary" disabled={busy || !actionable || Boolean(versionPrompt)}>
-          {busy ? 'Saving locally…' : 'Save result on this device'}
+          {busy ? t('report.saving') : t('task.save')}
         </button>
       </form>
     </div>
@@ -2501,7 +2554,7 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) => void}) {
   const reviewerMemberships = sitesFor(user, 'case.review');
   const [site, setSite] = useState(reviewerMemberships[0].site_id);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState('active');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [items, setItems] = useState<any[]>([]);
@@ -2513,6 +2566,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
   const priorityTime=useRef('');
   const prioritySnapshot=useRef('');
   const priorityEnabled=Boolean(reviewerMemberships.find(m=>m.site_id===site)?.features?.priority_rules);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   const load = async (cursor?: string, initialError = '') => {
     const request = ++sequence.current;
@@ -2530,6 +2584,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         ...(status ? {status} : {}),
         ...(from ? {received_from: from} : {}),
         ...(to ? {received_to: to} : {}),
+        ...(from || to ? {tz} : {}),
         ...(cursor ? {cursor} : {}),
         ...(cursor&&priorityEnabled&&priorityTime.current?{as_of:priorityTime.current}:{}),
         ...(cursor&&priorityEnabled&&prioritySnapshot.current?{snapshot:prioritySnapshot.current}:{}),
@@ -2591,10 +2646,12 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
         <label>
           Case state
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="">All states</option>
+            <option value="active">Active cases</option>
+            <option value="all">All states</option>
             {[
               'received',
               'under_review',
+              'needs_information',
               'assigned',
               'inspected',
               'mitigation_pending',
@@ -2862,6 +2919,27 @@ function CaseDetail({user, id}: {user: User; id: string}) {
           </section>
 
           <LocationCorrections key={id} caseId={id} version={c.version} onChanged={load}/>
+          {c.information_requests?.length > 0 && (
+            <section className="panel information-requests" aria-labelledby="information-requests-title">
+              <div className="panel-title">
+                <h2 id="information-requests-title">Questions to the reporter</h2>
+                <span>In-app only</span>
+              </div>
+              {c.information_requests.map((q: any) => (
+                <div className="information-request" key={q.id}>
+                  <p><strong>Question</strong> · {time(q.asked_at)} · <Tag value={'information_' + q.status} /></p>
+                  <p>{q.question}</p>
+                  {q.reply ? (
+                    <p><strong>Reporter reply</strong> · {time(q.replied_at)}<br />{q.reply}</p>
+                  ) : q.status === 'open' ? (
+                    <p className="small">Waiting for the reporter. You can still record a review decision; the question will then be closed.</p>
+                  ) : (
+                    <p className="small">Closed without a reply by a later review decision.</p>
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
 
           <section className="panel timeline">
             <div className="panel-title">
@@ -2893,7 +2971,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               <LockKeyhole size={17} aria-hidden="true" />
             </div>
             {c.allowed_actions?.includes('review') && (
-              <ReviewForm busy={busy} onSubmit={(d) => act('review', d)} />
+              <ReviewForm busy={busy} waitingForReporter={c.status === 'needs_information'} onSubmit={(d) => act('review', d)} />
             )}
             {c.allowed_actions?.includes('assign') && (
               <AssignmentForm configuration={c.configuration?.configuration} users={c.assignees} mitigation={false} busy={busy} onSubmit={(d) => act('assign', d)} />
@@ -2976,33 +3054,76 @@ function CaseDetail({user, id}: {user: User; id: string}) {
   );
 }
 
-function ReviewForm({busy, onSubmit}: {busy: boolean; onSubmit: (v: any) => void}) {
+function ReviewForm({busy, waitingForReporter, onSubmit}: {busy: boolean; waitingForReporter: boolean; onSubmit: (v: any) => void}) {
   const [noteError, setNoteError] = useState('');
+  const [questionError, setQuestionError] = useState('');
+  const [decision, setDecision] = useState('accept_for_inspection');
+  useEffect(() => {
+    if (waitingForReporter && decision === 'needs_information') setDecision('accept_for_inspection');
+  }, [waitingForReporter, decision]);
   const noteRef = useRef<HTMLTextAreaElement>(null);
+  const questionRef = useRef<HTMLTextAreaElement>(null);
+  const asking = decision === 'needs_information';
 
   return (
     <form
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        const data = Object.fromEntries(new FormData(e.currentTarget));
+        const data: Record<string, FormDataEntryValue> = Object.fromEntries(new FormData(e.currentTarget));
         if (!String(data.note ?? '').trim()) {
           setNoteError('Enter a review note or location clarification.');
           focusInvalid(noteRef.current);
           return;
         }
         setNoteError('');
+        if (asking) {
+          if (!String(data.question_for_reporter ?? '').trim()) {
+            setQuestionError('Write the question the reporter will see.');
+            focusInvalid(questionRef.current);
+            return;
+          }
+          setQuestionError('');
+        } else delete data.question_for_reporter;
         onSubmit(data);
       }}
     >
       <h3>Review the observation</h3>
       <label>
         Decision
-        <select name="decision">
+        <select name="decision" value={decision} onChange={(e) => setDecision(e.target.value)}>
           <option value="accept_for_inspection">Accept for inspection</option>
           <option value="unsupported">Unsupported (reason required)</option>
+          {!waitingForReporter && <option value="needs_information">Ask the reporter for more information</option>}
         </select>
       </label>
+      {waitingForReporter && (
+        <p className="small">A question is waiting for the reporter. Recording a decision now closes that question.</p>
+      )}
+      {asking && (
+        <div className="field-group">
+          <div className="field-head">
+            <label htmlFor="review-question">Question for the reporter</label>
+            <span className="required" aria-hidden="true">{en('report.required')}</span>
+          </div>
+          <textarea
+            id="review-question"
+            ref={questionRef}
+            name="question_for_reporter"
+            required
+            maxLength={1000}
+            aria-invalid={Boolean(questionError) || undefined}
+            aria-describedby={questionError ? 'review-question-error review-question-help' : 'review-question-help'}
+            onChange={() => {
+              if (questionError) setQuestionError('');
+            }}
+          />
+          <p className="small" id="review-question-help">
+            The reporter sees this text on their own report in SHIELD and can reply there. Do not ask for identity documents or health details.
+          </p>
+          <FieldError id="review-question-error" message={questionError} />
+        </div>
+      )}
       <label>
         Visual relevance
         <select name="visual_relevance">
@@ -3014,7 +3135,7 @@ function ReviewForm({busy, onSubmit}: {busy: boolean; onSubmit: (v: any) => void
       <div className="field-group">
         <div className="field-head">
           <label htmlFor="review-note">Review note / location clarification</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">{en('report.required')}</span>
         </div>
         <textarea
           id="review-note"
@@ -3092,7 +3213,7 @@ function AssignmentForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor={mitigation ? 'mit-assignee' : 'insp-assignee'}>Named assignee</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">{en('report.required')}</span>
         </div>
         <select
           id={mitigation ? 'mit-assignee' : 'insp-assignee'}
@@ -3128,7 +3249,7 @@ function AssignmentForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor={mitigation ? 'mit-due' : 'insp-due'}>Due time</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">{en('report.required')}</span>
         </div>
         <input
           id={mitigation ? 'mit-due' : 'insp-due'}
@@ -3148,7 +3269,7 @@ function AssignmentForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor={mitigation ? 'mit-instructions' : 'insp-instructions'}>Instructions</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">{en('report.required')}</span>
         </div>
         <textarea
           id={mitigation ? 'mit-instructions' : 'insp-instructions'}
@@ -3202,7 +3323,7 @@ function DecisionForm({self, busy, onSubmit}: {self: boolean; busy: boolean; onS
       <div className="field-group">
         <div className="field-head">
           <label htmlFor="closure-reason">Reason</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">{en('report.required')}</span>
         </div>
         <textarea
           id="closure-reason"
@@ -3256,7 +3377,7 @@ function ReopenForm({
       <div className="field-group">
         <div className="field-head">
           <label htmlFor="reopen-reason">Reason to reopen</label>
-          <span className="required" aria-hidden="true">{t('report.required')}</span>
+          <span className="required" aria-hidden="true">{en('report.required')}</span>
         </div>
         <textarea
           id="reopen-reason"

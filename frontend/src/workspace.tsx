@@ -1,6 +1,7 @@
 import {useEffect, useState, type RefObject} from 'react';
 import {Check, CheckCircle2, ClipboardCheck, HardDrive, LockKeyhole, RefreshCw, ShieldCheck} from 'lucide-react';
 import {db, readMeta} from './offline';
+import {t} from './i18n';
 
 const stamp = (value: string) => new Date(value).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'});
 
@@ -56,7 +57,7 @@ export function FieldReadiness({
           setError('');
         }
       } catch {
-        if (active) setError('Device storage could not be checked. Keep unsent work on this device and retry.');
+        if (active) setError(t('ready.storageError'));
       }
     }
     void load();
@@ -71,9 +72,9 @@ export function FieldReadiness({
         <details className="field-checklist">
           <summary>
             <ShieldCheck size={18} aria-hidden="true" />
-            <span>Field readiness</span>
+            <span>{t('ready.title')}</span>
             <span className={'tag ' + (ready ? 'complete' : 'attention')}>
-              {ready ? 'Prepared' : 'Preparation needed'}
+              {ready ? t('ready.prepared') : t('ready.needed')}
             </span>
           </summary>
           <div className="readiness-body">
@@ -82,54 +83,56 @@ export function FieldReadiness({
               <div>
                 <dt>
                   <CheckCircle2 size={16} aria-hidden="true" />
-                  Offline shell &amp; configuration
+                  {t('ready.shell')}
                 </dt>
-                <dd>{ready ? 'Prepared on this device' : 'Connect and prepare before leaving'}</dd>
+                <dd>{ready ? t('ready.shellOk') : t('ready.shellNo')}</dd>
               </div>
               <div>
                 <dt>
                   <LockKeyhole size={16} aria-hidden="true" />
-                  Offline access window
+                  {t('ready.window')}
                 </dt>
                 <dd>
-                  {state.until && state.until > Date.now()
-                    ? 'Until ' + stamp(new Date(state.until).toISOString())
-                    : 'Sign in online to renew'}
-                  . Server sending still requires a valid session.
+                  {t('ready.windowText', {
+                    window:
+                      state.until && state.until > Date.now()
+                        ? t('ready.until', {when: stamp(new Date(state.until).toISOString())})
+                        : t('ready.renew'),
+                  })}
                 </dd>
               </div>
               {showTasks && (
                 <div>
                   <dt>
                     <ClipboardCheck size={16} aria-hidden="true" />
-                    Saved tasks
+                    {t('ready.tasks')}
                   </dt>
-                  <dd>{state.tasks} cached · refresh before your shift</dd>
+                  <dd>{t('ready.tasksCount', {n: state.tasks})}</dd>
                 </div>
               )}
               <div>
                 <dt>
                   <HardDrive size={16} aria-hidden="true" />
-                  Device storage
+                  {t('ready.storage')}
                 </dt>
                 <dd>
                   {state.free !== undefined
-                    ? Math.floor(state.free / 1048576).toLocaleString('en-IN') + ' MB estimated headroom'
-                    : 'Estimate unavailable'}{' '}
+                    ? t('ready.headroom', {mb: Math.floor(state.free / 1048576).toLocaleString('en-IN')})
+                    : t('ready.estimateNo')}{' '}
                   ·{' '}
                   {state.persistent === true
-                    ? 'persistence granted'
+                    ? t('ready.persistYes')
                     : state.persistent === false
-                      ? 'persistence not granted'
-                      : 'persistence unknown'}
+                      ? t('ready.persistNo')
+                      : t('ready.persistUnknown')}
                 </dd>
               </div>
             </dl>
             <div className="sync-freshness">
-              <span>Last successful sync: {state.last ? stamp(state.last) : 'not yet'}</span>
-              <span>Oldest queued: {state.oldest ? stamp(state.oldest) : 'none'}</span>
+              <span>{t('sync.last', {when: state.last ? stamp(state.last) : t('common.notYet')})}</span>
+              <span>{t('sync.oldest', {when: state.oldest ? stamp(state.oldest) : t('common.none')})}</span>
             </div>
-            <p className="small">Clearing browser data or losing this device can remove unsent work.</p>
+            <p className="small">{t('ready.loss')}</p>
           </div>
         </details>
         <button
@@ -146,7 +149,7 @@ export function FieldReadiness({
           }}
         >
           <RefreshCw size={16} aria-hidden="true" />
-          {busy ? 'Preparing…' : 'Prepare for field'}
+          {busy ? t('action.preparing') : t('ready.prepare')}
         </button>
       </div>
     </div>
@@ -157,6 +160,7 @@ const phases = ['Received', 'Human review', 'Inspection', 'Action', 'Closure rev
 const current: Record<string, number> = {
   received: 0,
   under_review: 1,
+  needs_information: 1,
   assigned: 2,
   inspected: 2,
   mitigation_pending: 3,
@@ -208,9 +212,7 @@ export function useUnsavedWork(unsaved: RefObject<boolean>) {
     const navigate = (event: Event) => {
       if (!unsaved.current) return;
       if (
-        !window.confirm(
-          'Your latest edits have not been saved on this device. Stay here to retry saving, or leave and lose those edits.',
-        )
+        !window.confirm(t('confirm.unsaved'))
       )
         event.preventDefault();
     };

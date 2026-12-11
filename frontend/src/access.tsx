@@ -40,6 +40,11 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
   const existing = account?.memberships.find(m => m.role === role);
 
   useEffect(() => {
+    if (!site) {
+      setLoading(false);
+      setData(null);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true); setData(null); setTarget(''); setError('');
     const params = new URLSearchParams({site_id: site, q: search});

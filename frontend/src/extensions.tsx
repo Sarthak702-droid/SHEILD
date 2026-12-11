@@ -3,7 +3,12 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {api,post,ApiError,type User} from './api';import {sitesFor} from './permissions';
 import {polygonsForSvg} from './geofence';
-const today=()=>new Date().toISOString().slice(0,10);
+// Local calendar dates (and the browser time zone sent with them) so IST users do not default to yesterday's UTC date.
+const localTimezone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+const today=()=>{
+  const d=new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+};
 function ErrorNotice({error}:{error:string}){return error?<p className="notice error" role="alert">{error}</p>:null}
 type PriorityInputs = {
   verified_distance_m?: number | null;
@@ -88,7 +93,7 @@ export function Exports({user}:{user:User}){
     const opSeq=++opSeqRef.current;
     const controller=startDetailRequest();
     setBusy(true);setError('');
-    const body={site_id:targetSite,received_from:from,received_to:to,states:state?[state]:[],format:'csv'},serialized=JSON.stringify(body);
+    const body={site_id:targetSite,received_from:from,received_to:to,states:state?[state]:[],format:'csv',tz:localTimezone()},serialized=JSON.stringify(body);
     if(op.current?.body!==serialized)op.current={body:serialized,key:crypto.randomUUID()};
     try{
       const r=await post('/exports',body,op.current.key);
@@ -368,7 +373,7 @@ export function ObservationMap({user}:{user:User}){
   const activeSite=sites.some(s=>s.site_id===site)?site:(sites[0]?.site_id??'');
   const filterKey=`${activeSite}|${from}|${to}|${tick}`;
   useEffect(()=>{if(site!==activeSite)setSite(activeSite)},[site,activeSite]);
-  useEffect(()=>{setMapState({key:'',data:null});setError('');if(!activeSite)return;const controller=new AbortController();const reqKey=`${activeSite}|${from}|${to}|${tick}`;void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setMapState({key:reqKey,data:r.data})}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
+  useEffect(()=>{setMapState({key:'',data:null});setError('');if(!activeSite)return;const controller=new AbortController();const reqKey=`${activeSite}|${from}|${to}|${tick}`;void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to,tz:localTimezone()}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setMapState({key:reqKey,data:r.data})}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
   const activeData=mapState.key===filterKey?mapState.data:null;
   const allPoints=useMemo(()=>activeData?.points||[],[activeData]);
   const points=useMemo(()=>geoFilter?allPoints.filter((p:any)=>p.geofence_status===geoFilter):allPoints,[allPoints,geoFilter]);

@@ -11,7 +11,7 @@ from scripts import supabase_backup as recovery
 def archive(tmp_path,monkeypatch,missing=False,traversal=False,legacy=False):
     monkeypatch.setattr(recovery,'crypt',lambda source,destination,key,decrypt=False:shutil.copyfile(source,destination))
     hashes=recovery.schema_hashes()
-    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_audited_location_corrections.sql'))}
+    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_audited_location_corrections.sql', '_schema_hygiene.sql', '_information_requests.sql'))}
     tables=recovery.archive_tables({'schema_hashes':hashes})
     payload={f'tables/{name}.jsonl':b'' for name in tables}
     original=b'synthetic-original';derivative=b'synthetic-derivative'
@@ -59,10 +59,10 @@ def test_recovery_keeps_membership_audit_in_new_archives_and_supports_prior_sche
     current={'schema_hashes':hashes}
     assert 'membership_changes' in recovery.archive_tables(current)
     assert 'sensitive_places' in recovery.archive_tables(current)
-    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_audited_location_corrections.sql'))}}
+    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_audited_location_corrections.sql', '_schema_hygiene.sql', '_information_requests.sql'))}}
     assert 'membership_changes' not in recovery.archive_tables(previous)
     assert 'sensitive_places' not in recovery.archive_tables(previous)
-    assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+15
+    assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+16
 
 
 def test_recovery_unpacks_archives_from_before_membership_history(tmp_path,monkeypatch):

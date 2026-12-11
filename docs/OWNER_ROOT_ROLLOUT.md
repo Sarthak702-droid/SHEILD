@@ -16,6 +16,7 @@ Phase 1 applies only these files, in order (replay protection and export-expiry 
 - `20261211120400_configuration_governance.sql`
 - `20261211121035_worker_pool_and_priority.sql`
 - `20261211121644_committed_report_sync.sql`
+- `20261211150000_information_requests.sql` (reviewer questions and reporter replies, PR #79; the new runtime reads this table on report and case views)
 
 Explicitly withhold `20261211123723_tenant_identity_enforcement.sql`. Keep the existing SELECT policies during phase 1. Stage and verify the new runtime against that prepared schema, then promote the tested artifact.
 

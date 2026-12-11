@@ -10,7 +10,7 @@ source .runtime/env
 set +a
 if [[ ! -x .venv/bin/python ]]; then
   python3 -m venv .venv
-  .venv/bin/pip install -r backend/requirements.lock
+  .venv/bin/pip install -r backend/requirements-dev.lock
 fi
 container_cli="${SHIELD_CONTAINER_CLI:-}"
 if [[ -z "$container_cli" ]]; then
