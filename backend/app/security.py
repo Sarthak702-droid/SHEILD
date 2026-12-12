@@ -10,9 +10,21 @@ from .permissions import roles, OPERATIONAL_ROLES, assigned_task, permits
 KEY=os.environ['MEDIA_SIGNING_KEY'].encode()
 LOCAL=os.environ.get('SHIELD_LOCAL_DEMO')=='1'
 ORIGINS={o.strip().rstrip('/') for o in os.environ.get('ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180,http://127.0.0.1:5173,http://localhost:5173,http://testserver').split(',') if o.strip()}
+# The Android app serves its shell from inside the APK, so its API calls arrive cross-origin from the
+# fixed origin of that shell. Off unless SHIELD_NATIVE_ORIGINS names it. These callers are never a
+# browser tab on the published site: they authenticate with the bearer token only, never a cookie.
+APP_SHELL_ORIGINS={'https://localhost','capacitor://localhost'}
+def app_shell_origins(value):
+    origins={o.strip().rstrip('/') for o in value.split(',') if o.strip()}
+    # Never a second website: that would reopen the single published origin rule for browsers.
+    if origins-APP_SHELL_ORIGINS:raise RuntimeError('SHIELD_NATIVE_ORIGINS accepts only app shell origins: '+', '.join(sorted(APP_SHELL_ORIGINS))+'.')
+    return origins
+NATIVE_ORIGINS=app_shell_origins(os.environ.get('SHIELD_NATIVE_ORIGINS',''))
+def request_origin(request:Request):return request.headers.get('origin','').strip().rstrip('/')
+def native_origin(request:Request):return request_origin(request) in NATIVE_ORIGINS
 def check_origin(request:Request):
-    origin=request.headers.get('origin','').strip().rstrip('/')
-    if not origin or origin not in ORIGINS:fail(403,'Request origin is not allowed.')
+    origin=request_origin(request)
+    if not origin or (origin not in ORIGINS and origin not in NATIVE_ORIGINS):fail(403,'Request origin is not allowed.')
 def fail(code,detail):raise HTTPException(code,detail)
 def ident():return str(uuid.uuid4())
 def safe(x):return jsonable_encoder(x)

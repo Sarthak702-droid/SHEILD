@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import {api,post,ApiError,type User} from './api';import {sitesFor} from './permissions';
+import {api,post,ApiError,getLiveTelemetry,type User} from './api';import {sitesFor} from './permissions';
 import {polygonsForSvg} from './geofence';
 // Local calendar dates (and the browser time zone sent with them) so IST users do not default to yesterday's UTC date.
 const localTimezone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
@@ -10,6 +10,23 @@ const today=()=>{
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 };
 function ErrorNotice({error}:{error:string}){return error?<p className="notice error" role="alert">{error}</p>:null}
+
+export function LiveCorridorSensors({siteId,onEvent}:{siteId:string;onEvent?:()=>void}){
+  const [state,setState]=useState<{site:string;data:any}|null>(null),[error,setError]=useState('');
+  const callback=useRef(onEvent);callback.current=onEvent;
+  useEffect(()=>{setError('');if(!siteId)return;const controller=new AbortController();let busy=false;let eventIds='';let initialized=false;
+    const load=async()=>{if(busy)return;busy=true;try{const data=await getLiveTelemetry(siteId,controller.signal);if(controller.signal.aborted)return;setState({site:siteId,data});setError('');const ids=data.sensors.map((s:any)=>(s.case_id||'')+':'+s.status).join('|');if(initialized&&ids!==eventIds)callback.current?.();eventIds=ids;initialized=true}catch(e){if(!controller.signal.aborted)setError((e as Error).message)}finally{busy=false}};
+    void load();const timer=setInterval(()=>void load(),5000);return()=>{controller.abort();clearInterval(timer)}},[siteId]);
+  const data=state?.site===siteId?state.data:null;
+  return <section className="panel live-sensors" aria-label="Live Corridor Sensors"><h2>Live Corridor Sensors</h2><p>Green: OK · Red: Dust Spike · Yellow: Needs Cleaning. Model baseline and virtual devices are labeled; concentrations are µg/m³.</p><ErrorNotice error={error}/>{error&&<p>Connection lost; displayed readings may be stale.</p>}{!data&&!error&&<p>Loading sensor status…</p>}{data&&<><div className="sensor-strip">{data.sensors.map((s:any)=><article className={'sensor-card '+(s.stale?'stale':s.status||'stale')} key={s.device_id}><strong>{s.name}</strong><span>{s.stale?'Stale / offline':s.status==='fouled_sensor'?'Needs Cleaning':s.status==='dust_spike'?'Dust Spike':s.status==='ok'?'OK':'Awaiting reading'}</span><small>{s.source==='virtual_open_meteo'?'Virtual · Open-Meteo + simulated variation':'Physical device feed'}</small><p>PM10 {s.pm10??'—'} · PM2.5 {s.pm25??'—'}</p><small>Sample {s.recorded_at||'not received'}{s.simulated_event?' · SIMULATED '+s.simulated_event:''}</small>{s.case_id&&<a href={'/console/cases/'+s.case_id}>Latest case · alert {s.alert_status}</a>}{s.task_id&&<small>Maintenance assigned</small>}{s.status==='fouled_sensor'&&!s.task_id&&<small>Needs a hardware partner assignment</small>}</article>)}</div>{!data.sensors.length&&<p>No active sensors enrolled at this site.</p>}<p>{data.notice}</p>{data.baseline.available?<p>Regional baseline — {data.baseline.locations.map((p:any)=>`${p.name}: PM10 ${p.current.pm10}, PM2.5 ${p.current.pm2_5} (${p.current.time} UTC)`).join(' · ')} · <a href="https://open-meteo.com/en/docs/air-quality-api">Open-Meteo / CAMS</a></p>:<p>Open-Meteo baseline unavailable.</p>}</>}</section>;
+}
+
+export function MaintenanceTask({task,onChanged}:{task:any;onChanged:()=>void}){
+  const [note,setNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const key=useRef(crypto.randomUUID());
+  async function submit(e:FormEvent){e.preventDefault();setBusy(true);setError('');try{await post('/tasks/'+task.id+'/maintenance',{expected_version:task.version,note},key.current);setNote('');key.current=crypto.randomUUID();onChanged()}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+  return <section className="panel"><h1>Sensor maintenance</h1><p>{task.landmark_text}</p><p>{task.instructions}</p><p>Status: {task.status} · due {task.due_at}</p><p>Record the cleaning or inspection performed. Fresh readings must verify recovery; this does not close a pollution case. Online connection required.</p><ErrorNotice error={error}/>{task.allowed_actions?.includes('maintenance')&&<form onSubmit={submit}><label>Maintenance notes<textarea value={note} onChange={e=>{setNote(e.target.value);key.current=crypto.randomUUID()}} required minLength={5} maxLength={2000}/></label><button className="button" disabled={busy||!navigator.onLine}>{busy?'Recording…':'Record maintenance'}</button></form>}<a href="/app/tasks">Back to assigned tasks</a></section>;
+}
 type PriorityInputs = {
   verified_distance_m?: number | null;
   sensitive_place_source?: string | null;
@@ -331,6 +348,13 @@ function LeafletObservationView({data, points, onNavigate}:{data:any; points:any
         .addTo(map);
     }
 
+    for (const reading of data.telemetry || []) {
+      const p = reading.payload;
+      bounds.push([p.latitude, p.longitude]);
+      L.circleMarker([p.latitude, p.longitude], {radius: 9, color: reading.high ? '#B42318' : '#006B64', fillOpacity: 0.9})
+        .bindPopup(`<strong>Virtual road ${escHtml(p.road_id)}</strong><br/>PM10 ${escHtml(p.pm10)} · PM2.5 ${escHtml(p.pm2_5)} µg/m³<br/>Open-Meteo CAMS + simulated offset<br/>Source ${escHtml(p.source_time)}${p.simulated_spike ? '<br/>SIMULATED truck spike +250' : ''}`)
+        .addTo(map);
+    }
     if (bounds.length) {
       const lb = L.latLngBounds(bounds);
       if (lb.isValid()) map.fitBounds(lb, {padding: [28, 28], maxZoom: 14});
@@ -365,6 +389,7 @@ function SvgObservationView({data, points, onNavigate}:{data:any; points:any[]; 
   const allCoords: [number, number][] = [
     ...points.map((p:any)=>[Number(p.longitude), Number(p.latitude)] as [number, number]),
     ...places.map((sp:any)=>[Number(sp.longitude), Number(sp.latitude)] as [number, number]),
+    ...(data.telemetry||[]).map((r:any)=>[r.payload.longitude,r.payload.latitude] as [number,number]),
     ...polygons.flat(2).map((c:number[])=>[Number(c[0]), Number(c[1])] as [number, number]),
   ].filter(([x,y])=>Number.isFinite(x)&&Number.isFinite(y));
   const xs = allCoords.length ? allCoords.map(c=>c[0]) : [85.36, 85.40];
@@ -406,6 +431,7 @@ function SvgObservationView({data, points, onNavigate}:{data:any; points:any[]; 
           <title>Observation {i+1}; {GEOFENCE_LABELS[p.geofence_status] || ''}; uncertainty ≥ {p.uncertainty_m} meters</title>
         </a>
       ))}
+      {(data.telemetry||[]).map((r:any)=><g key={r.payload.road_id}><circle cx={px(r.payload.longitude)} cy={py(r.payload.latitude)} r="8" fill={r.high?'#B42318':'#006B64'}/><title>Virtual {r.payload.road_id}: PM10 {r.payload.pm10}; PM2.5 {r.payload.pm2_5} µg/m³{r.payload.simulated_spike?' · SIMULATED spike':''}</title></g>)}
     </svg>
   );
 }
@@ -415,13 +441,14 @@ export function ObservationMap({user, onNavigate}:{user:User; onNavigate?:(path:
   const activeSite=sites.some(s=>s.site_id===site)?site:(sites[0]?.site_id??'');
   const filterKey=`${activeSite}|${from}|${to}|${tick}`;
   useEffect(()=>{if(site!==activeSite)setSite(activeSite)},[site,activeSite]);
-  useEffect(()=>{setMapState({key:'',data:null});setError('');if(!activeSite)return;const controller=new AbortController();const reqKey=`${activeSite}|${from}|${to}|${tick}`;void api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to,tz:localTimezone()}),{signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setMapState({key:reqKey,data:r.data})}).catch(e=>{if(!controller.signal.aborted)setError(e.message)});return()=>controller.abort()},[activeSite,from,to,tick]);
+  useEffect(()=>{setMapState({key:'',data:null});setError('');if(!activeSite)return;const controller=new AbortController();const reqKey=`${activeSite}|${from}|${to}|${tick}`;let pending=false;const load=async()=>{if(pending)return;pending=true;try{const r=await api('/sites/'+activeSite+'/map?'+new URLSearchParams({received_from:from,received_to:to,tz:localTimezone()}),{signal:controller.signal});if(!controller.signal.aborted){setMapState({key:reqKey,data:r.data});setError('')}}catch(e){if(!controller.signal.aborted)setError((e as Error).message)}finally{pending=false}};void load();const timer=setInterval(()=>void load(),10000);return()=>{controller.abort();clearInterval(timer)}},[activeSite,from,to,tick]);
   const activeData=mapState.key===filterKey?mapState.data:null;
   const allPoints=useMemo(()=>activeData?.points||[],[activeData]);
   const points=useMemo(()=>geoFilter?allPoints.filter((p:any)=>p.geofence_status===geoFilter):allPoints,[allPoints,geoFilter]);
   const summary=activeData?.geofence_summary||{};
   return <>
     <h1>Observation map</h1>
+    <LiveCorridorSensors siteId={activeSite}/>
     <p>Reported observations; not a measured pollution surface</p>
     <div className="panel access-form">
       <label>Map site<select value={activeSite} onChange={e=>setSite(e.target.value)}>{sites.map(s=><option value={s.site_id} key={s.site_id}>{s.site_name}</option>)}</select></label>
@@ -436,6 +463,7 @@ export function ObservationMap({user, onNavigate}:{user:User; onNavigate?:(path:
     <ErrorNotice error={error}/>
     {activeData&&<>
       <p>Last refreshed {activeData.as_of}. {activeData.location_notice}</p>
+      {!!activeData.telemetry?.length&&<section className="panel"><h2>Joda–Barbil virtual road feed</h2><p>Open-Meteo / CAMS model estimates + simulated road offsets. No physical sensors. Values are µg/m³, not an AQI index. Refreshes every 10 seconds. Latest feed is independent of report date/geofence filters.</p><ul>{activeData.telemetry.map((r:any)=><li key={r.payload.road_id}><strong>{r.payload.road_id}</strong>: PM10 {r.payload.pm10} · PM2.5 {r.payload.pm2_5}{r.payload.simulated_spike?' · SIMULATED truck spike +250':''} · {r.high?'High inspection priority (demo)':'Below demo trigger'} · source {r.payload.source_time} · received {r.received_at}{Date.now()-Date.parse(r.received_at)>180000?' · STALE feed':''}{Date.now()-Date.parse(r.payload.source_time)>6*3600000?' · STALE model source':''}{r.case_id&&<> · <a href={'/console/cases/'+r.case_id}>Latest trigger case</a> · Telegram: {r.alert_status}</>}</li>)}</ul></section>}
       <div className="geofence-bar">
         <span className="tag">Corridor: {activeData.boundary_geojson?`Configured (${activeData.buffer_m}m buffer)`:'Not configured'}</span>
         <span className="tag">Sensitive places: {(activeData.sensitive_places||[]).length}</span>
@@ -443,7 +471,7 @@ export function ObservationMap({user, onNavigate}:{user:User; onNavigate?:(path:
         <span className="tag">Buffer: {summary.buffer_zone||0}</span>
         <span className="tag attention">Outside: {summary.outside_site||0}</span>
       </div>
-      {!points.length&&!activeData.boundary_geojson&&!(activeData.sensitive_places||[]).length
+      {!points.length&&!activeData.boundary_geojson&&!(activeData.sensitive_places||[]).length&&!activeData.telemetry?.length
         ?<p>No reports in this view.</p>
         :<>
           {vectorOnly?<SvgObservationView data={activeData} points={points} onNavigate={onNavigate}/>:<LeafletObservationView data={activeData} points={points} onNavigate={onNavigate}/>}

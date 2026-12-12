@@ -2,6 +2,7 @@ import Dexie,{type Table} from 'dexie';
 import {api,post,getSession,ApiError,type User} from './api';
 import {t} from './i18n';
 import {can, sitesFor, mayRecordTask} from './permissions';
+import {nativeApp} from './platform';
 export type LocalFile={id:string;blob:Blob;name:string;mime:string;state?:string;media_id?:string;error?:string};
 export type Draft={id:string;owner:string;site_id:string;category:string;config_revision?:number;category_options?:{code:string;label:string}[];observed_at:string;landmark_text:string;description:string;location?:{longitude:number;latitude:number;accuracy_m:number;source:string};files:LocalFile[];state:string;created_at:string;refreshed_at?:string;receipt?:any;server?:any};
 export type Op={id:string;owner:string;kind:'report'|'result';aggregate:string;payload:any;files:LocalFile[];state:string;attempts:number;server_failures?:number;next_at:number;created_at:string;error?:string;last_status?:number;report_id?:string;task_id?:string;result?:any;closure?:any;closure_id?:string};
@@ -250,10 +251,13 @@ async function prepareOnce(u:User){
  }
 }
 export async function offlineShellReady():Promise<boolean>{
+ // The Android app carries its own shell; there is no service worker cache to wait for.
+ if(nativeApp)return true;
  const worker=navigator.serviceWorker?.controller;if(!worker)return false;
  return new Promise(resolve=>{const channel=new MessageChannel();const timer=setTimeout(()=>{channel.port1.close();resolve(false)},3000);channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data?.ready===true)};worker.postMessage({type:'CHECK_OFFLINE_SHELL'},[channel.port2])});
 }
 async function ensureOfflineShell(){
+ if(nativeApp)return;
  if(!('serviceWorker' in navigator))throw new Error(t('error.shell'));
  await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});
  // Installation and control can complete after sign-in. Bound the wait so a failed cache is visible.

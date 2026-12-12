@@ -189,7 +189,9 @@ def archive_tables(manifest):
     has_corrections=any(name.endswith('_audited_location_corrections.sql') for name in manifest.get('schema_hashes',{}))
     has_info=any(name.endswith('_information_requests.sql') for name in manifest.get('schema_hashes',{}))
     has_geo_governance=any(name.endswith('_geofence_governance.sql') for name in manifest.get('schema_hashes',{}))
-    return [table for table in TABLES if (has_geo_governance or table!='geofence_proposals') and (has_corrections or table!='location_corrections') and (has_info or table!='information_requests') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    has_telemetry=any(name.endswith('_telemetry.sql') for name in manifest.get('schema_hashes',{}))
+    has_sensors=any(name.endswith('_sensor_devices.sql') for name in manifest.get('schema_hashes',{}))
+    return [table for table in TABLES if (has_sensors or table not in {'sensor_devices','sensor_readings','sensor_events'}) and (has_telemetry or table not in {'telemetry_roads','telemetry_incidents'}) and (has_geo_governance or table!='geofence_proposals') and (has_corrections or table!='location_corrections') and (has_info or table!='information_requests') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):
@@ -326,6 +328,8 @@ def verify_local(admin_dsn, archive, key, work, trusted_keyring=None, allow_unsi
             if 'location_corrections' in archive_tables(manifest):expected_rls+=1
             if 'information_requests' in archive_tables(manifest):expected_rls+=1
             if 'geofence_proposals' in archive_tables(manifest):expected_rls+=1
+            if 'telemetry_roads' in archive_tables(manifest):expected_rls+=2
+            if 'sensor_readings' in archive_tables(manifest):expected_rls+=3
             if checks != (expected_rls,True):raise ValueError('Restored RLS controls differ.')
         return {'status':'passed','counts':manifest['counts'],'objects_verified':len([x for x in manifest['files'] if x.startswith('objects/')]),'managed_auth_restored':False,'rls_tables':expected_rls}
     finally:

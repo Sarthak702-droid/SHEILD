@@ -18,6 +18,9 @@ import {Mark} from './brand';
 import {authClient, authConfig, clearProviderSession, type AuthConfig} from './auth';
 import {db, readMeta} from './offline';
 import {publicSession} from './public-auth';
+import {nativeApp} from './platform';
+import {setLoginRole, checkLoginRole} from './login-intent';
+import {roleLabels} from './permissions';
 
 const OTP_LENGTH = 8;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -40,12 +43,16 @@ export function Login({
   links,
   currentUser,
   onContinue,
+  admin = false,
 }: {
   onLogin: (u: User) => Promise<void>;
   links: React.ReactNode;
   currentUser?: User | null;
   onContinue?: () => void;
+  admin?: boolean;
 }) {
+  const [selectedRole, setSelectedRole] = useState(admin ? 'tenant_admin' : '');
+  useEffect(() => {setLoginRole(admin ? 'tenant_admin' : '');}, [admin]);
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState<'google' | 'send' | 'verify' | 'local' | null>(null);
@@ -92,6 +99,7 @@ export function Login({
   }, [resendAt]);
 
   async function checkAuthor(identifier?: string) {
+    setLoginRole(selectedRole);
     const old = await readMeta('actor');
     const count = await db.outbox.count();
     if (count && (!old || (await db.outbox.filter((op) => op.owner !== old.id).count()))) {
@@ -200,6 +208,7 @@ export function Login({
         return;
       }
       setCode('');
+      try {const preview=(await api('/invitations/preview')).data;if(preview.status !== 'accepted'){location.assign('/auth/callback?type=invite');return;}} catch {}
       let sessionUser;
       try{sessionUser=await getSession()}catch(error){
         if(error instanceof ApiError&&error.status===403){let pending=false;try{await api('/invitations/preview');pending=true}catch{}if(pending){location.assign('/auth/callback?type=invite');return;}}
@@ -238,7 +247,16 @@ export function Login({
           const {error: signInError} = await client.auth.signInWithPassword({email: email.trim().toLowerCase(), password});
           if (signInError) throw new Error(signInError.status === 429 ? 'Too many attempts. Try again later.' : 'Could not sign in. Check your email, password and email confirmation.');
           setPassword('');
-          await onLogin(await publicSession());
+          try {const preview=(await api('/invitations/preview')).data;if(preview.status !== 'accepted'){location.assign('/auth/callback?type=invite');return;}} catch {}
+          let sessionUser;
+          try{sessionUser=await getSession()}catch(error){
+            // Mirror the code path: a pending team invitation must win over public signup.
+            if(error instanceof ApiError&&error.status===403){let pending=false;try{await api('/invitations/preview');pending=true}catch{}if(pending){if(mounted.current)location.assign('/auth/callback?type=invite');return;}}
+            if(error instanceof ApiError&&error.status===403) sessionUser=await publicSession();
+            else throw error;
+          }
+          if (!mounted.current) {await clearProviderSession().catch(() => {}); return;}
+          await onLogin(sessionUser);
         } catch (e) {setError((e as Error).message); await clearProviderSession().catch(() => {});}
         finally {setBusy(null);}
       } else if (verifying) await verifyCode();
@@ -351,7 +369,8 @@ export function Login({
           <LockKeyhole size={15} aria-hidden="true" />
           Secure account access
         </span>
-        <h2>{verifying ? 'Check your email' : 'Sign in to SHIELD'}</h2>
+        <h2>{verifying ? 'Check your email' : admin ? 'Administrator sign in' : 'Sign in to SHIELD'}</h2>
+        {admin ? <p>Only accounts with active administrator access can open the admin panel. Public signup does not create an administrator.</p> : <><label>Sign in as<select value={selectedRole} disabled={Boolean(busy) || verifying} onChange={e => {setSelectedRole(e.target.value); setLoginRole(e.target.value); setError('');}}><option value="">My account / personal dashboard</option>{Object.entries(roleLabels).filter(([role]) => role !== 'tenant_admin').map(([role,label]) => <option key={role} value={role}>{label}</option>)}</select></label><p className="small">Choose a role already assigned by your administrator.</p></>}
         <p>
           {verifying ? (
             <>
@@ -369,7 +388,7 @@ export function Login({
               <span>
                 Signed in as <strong>{currentUser.display_name}</strong>.
               </span>
-              <button type="button" className="button" onClick={onContinue}>
+              <button type="button" className="button" onClick={() => {try {setLoginRole(selectedRole); checkLoginRole(currentUser); onContinue();} catch(e) {setError((e as Error).message);}}}>
                 Return to my workspace <ArrowRight size={16} aria-hidden="true" />
               </button>
             </div>
@@ -390,20 +409,32 @@ export function Login({
 
         {config?.mode === 'supabase' && (
           <>
-            <button
-              type="button"
-              className="button google-sign-in"
-              disabled={Boolean(busy) || !config.google_enabled}
-              onClick={() => void google()}
-            >
-              <GoogleIcon />
-              {busy === 'google' ? 'Opening Google…' : 'Sign in with Google'}
-            </button>
-            {!config.google_enabled && (
-              <p className="small">
-                Google sign-in is being configured.
-                {config.email_enabled ? ' You can use an email code below.' : ''}
-              </p>
+            {/* Google refuses sign-in inside an embedded web view, so the Android app offers
+                the email routes only; a code reaches any account, however it was created. */}
+            {nativeApp ? (
+              config.email_enabled ? (
+                config.google_enabled && <p className="small">Use your account's email address here, including one you normally sign in to with Google.</p>
+              ) : (
+                <p className="small" role="alert">This SHIELD server has email sign-in turned off, and the Android app has no other way to sign in. Use the website, or ask your coordinator to enable email sign-in.</p>
+              )
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="button google-sign-in"
+                  disabled={Boolean(busy) || !config.google_enabled}
+                  onClick={() => void google()}
+                >
+                  <GoogleIcon />
+                  {busy === 'google' ? 'Opening Google…' : 'Sign in with Google'}
+                </button>
+                {!config.google_enabled && (
+                  <p className="small">
+                    Google sign-in is being configured.
+                    {config.email_enabled ? ' You can use an email code below.' : ''}
+                  </p>
+                )}
+              </>
             )}
             {config.email_enabled && !verifying && <button type="button" className="button" disabled={Boolean(busy)} onClick={() => {setPasswordMode(value => !value); setError(''); setPassword('');}}>{passwordMode ? 'Use email code' : 'Use password'}</button>}
             {config.email_enabled && passwordMode && (
@@ -415,7 +446,7 @@ export function Login({
             )}
             {config.email_enabled && !passwordMode && (
               <>
-                <p className="auth-divider">or continue with email</p>
+                {!nativeApp && <p className="auth-divider">or continue with email</p>}
                 {verifying ? (
                   <>
                     <label htmlFor="otp-code">
@@ -528,6 +559,18 @@ export function Login({
 
         {config?.mode === 'local' && (
           <>
+            {!nativeApp && <>
+              <button type="button" className="button google-sign-in"
+                disabled={Boolean(busy)||!config.local_google_enabled}
+                onClick={()=>void google()} aria-describedby="local-google-destination">
+                <GoogleIcon />
+                {busy==='google'?'Opening Google…':'Sign in with Google'}
+              </button>
+              <p className="small" id="local-google-destination">
+                {config.local_google_enabled?'Google sign-in returns here to your linked local workspace, live sensors and cases.':'Google sign-in is not configured for this local demo. Your local account is available below.'}
+              </p>
+              <div className="auth-divider"><span>Local demo account</span></div>
+            </>}
             <label htmlFor="local-identifier">
               Identifier
               <input

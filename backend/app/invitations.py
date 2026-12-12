@@ -198,14 +198,12 @@ def accept(body:InvitationAcceptance,request:Request):
             user=one(c,'SELECT id FROM users WHERE id=%s AND auth_user_id=%s',(invite['accepted_user_id'],identity['user_id']))
             if not user:fail(403,'This invitation was already claimed by another identity.')
             return {'data':{'accepted':True},'request_id':request.state.request_id}
-        if one(c,'SELECT 1 FROM users WHERE lower(identifier)=%s OR auth_user_id=%s',(invite['email'],identity['user_id'])):fail(409,'This identity is already configured. Ask your coordinator to manage its existing roles.')
-        uid=ident()
         try:
-            c.execute('INSERT INTO users(id,tenant_id,identifier,display_name,password_hash,auth_user_id) VALUES(%s,%s,%s,%s,%s,%s)',(uid,invite['tenant_id'],invite['email'],invite['display_name'],'supabase-managed',identity['user_id']))
-        except UniqueViolation:fail(409,'This verified identity is already configured. Ask your coordinator to manage its existing access.')
-        c.execute('INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,%s)',(invite['tenant_id'],uid,invite['site_id'],invite['role']))
+            uid=one(c,'SELECT claim_invitation_account(%s,%s) AS id',(identity['user_id'],invite['id']))['id']
+        except UniqueViolation:fail(409,'This account has an existing workspace. Ask an administrator to review its current organization before joining.')
+        membership=one(c,'INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,%s) ON CONFLICT(user_id,site_id,role) DO UPDATE SET active=true,version=memberships.version+1 RETURNING version',(invite['tenant_id'],uid,invite['site_id'],invite['role']))
         c.execute("UPDATE invitations SET status='accepted',accepted_user_id=%s,provider_auth_id=%s,version=version+1 WHERE id=%s",(uid,identity['user_id'],invite['id']))
         invite.update(version=invite['version']+1)
         operator={'id':uid,'tenant_id':invite['tenant_id'],'request':request};record(c,operator,invite,'invitation_accepted')
-        c.execute('INSERT INTO membership_changes(id,tenant_id,site_id,user_id,actor_id,role,active,version,reason) VALUES(%s,%s,%s,%s,%s,%s,true,1,%s)',(ident(),invite['tenant_id'],invite['site_id'],uid,invite.get('authorized_by') or invite['created_by'],invite['role'],'Invitation accepted: '+invite['reason']))
+        c.execute('INSERT INTO membership_changes(id,tenant_id,site_id,user_id,actor_id,role,active,version,reason) VALUES(%s,%s,%s,%s,%s,%s,true,%s,%s)',(ident(),invite['tenant_id'],invite['site_id'],uid,invite.get('authorized_by') or invite['created_by'],invite['role'],membership['version'],'Invitation accepted: '+invite['reason']))
     return {'data':{'accepted':True},'request_id':request.state.request_id}

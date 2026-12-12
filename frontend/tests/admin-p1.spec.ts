@@ -2,8 +2,17 @@ import {publishByIndependentOwner} from './helpers/configuration';
 import {test,expect} from '@playwright/test';
 import {assertDisposableLocalAdminDb,getDemoAccounts,loginDemoUser as login,seedConfigOwner,unseedConfigOwner} from './fixtures';
 test.beforeAll(()=>{getDemoAccounts()});
-test('P1 admin invitation records delivery failures honestly and permits explicit revocation',async({page})=>{
- await login(page,'admin');await page.getByLabel('New user email').fill('browser-p1-'+Date.now()+'@example.invalid');await page.getByLabel('New user name').fill('Synthetic invited browser user');await page.getByLabel('Invitation reason',{exact:true}).fill('Synthetic browser onboarding');await page.getByRole('button',{name:'Invite user',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Email delivery needs attention'})).toBeVisible();await expect(page.getByText('Hosted invitation delivery is not configured.')).toBeVisible();await page.getByLabel('Reason for invitation action').fill('Synthetic invitation no longer needed');await page.getByRole('button',{name:'Revoke invitation',exact:true}).first().click();await expect(page.getByRole('status').filter({hasText:'Invitation revoked'})).toBeVisible();
+test('P1 admin creates a local user with a selected role and audited reason',async({page})=>{
+ await login(page,'admin');
+ const name='Synthetic created browser user';
+ await page.getByLabel('New user email',{exact:true}).fill('browser-p1-'+Date.now()+'@example.invalid');
+ await page.getByLabel('New user name',{exact:true}).fill(name);
+ await page.getByLabel('New user password',{exact:true}).fill('Synthetic-password-2026!');
+ await page.getByLabel('New user role',{exact:true}).selectOption('inspector');
+ await page.getByLabel('Account creation reason',{exact:true}).fill('Synthetic browser onboarding');
+ await page.getByRole('button',{name:'Create user',exact:true}).click();
+ await expect(page.getByRole('status').filter({hasText:'Account created'})).toBeVisible();
+ await expect(page.getByRole('heading',{name,exact:true})).toBeVisible();
 });
 test('P1 owner publishes configuration; offline source retains its earlier revision',async({browser})=>{
  test.skip(!process.env.SHIELD_TEST_URL,'Use the disposable access-check runner.');

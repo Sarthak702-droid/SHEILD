@@ -60,6 +60,53 @@ test('Google uses PKCE and exchanges its callback before opening a permitted wor
  const exchange=calls.find(call=>call.url.includes('grant_type=pkce'));expect(exchange?.body.auth_code).toBe('fixture-single-use-code');expect(exchange?.body.code_verifier).toBeTruthy();
 });
 
+test('Local demo keeps Google in-app and preserves local account access',async({page})=>{
+ const calls=await stubProvider(page);let local=false;let exchanges=0;
+ await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'local',local_google_enabled:true,url:base+'/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true}}}));
+ await page.route('**/api/v1/session/google',async route=>{expect(route.request().headers()['authorization']).toContain('Bearer ');local=true;exchanges++;await route.fulfill({json:{data:{csrf_token:'local-csrf'}}})});
+ await page.route('**/api/v1/session',route=>local?route.fulfill({json:{data:{id:actor,identifier:'reviewer@shield.demo',display_name:'Local reviewer',csrf_token:'local-csrf',memberships:[{site_id:site,site_name:'Sensor corridor',role:'reviewer',features:{priority_rules:true,observation_map:true}}]}}}):route.fulfill({status:401,json:{detail:'Sign in'}}));
+ await page.route('**/api/v1/sites/*/telemetry/live',route=>route.fulfill({json:{data:{sensors:[],baseline:{available:false}}}}));
+ await page.goto('/login');
+ await page.getByRole('combobox',{name:'Sign in as'}).selectOption('reviewer');
+ const google=page.getByRole('button',{name:'Sign in with Google',exact:true});await expect(google).toBeEnabled();
+ await expect(page.getByRole('link',{name:'Sign in with Google',exact:true})).toHaveCount(0);
+ await expect(page.getByLabel('Identifier',{exact:true})).toBeVisible();
+ await page.setViewportSize({width:360,height:800});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await google.click();await expect(page).toHaveURL(/\/_provider\/auth\/v1\/authorize/);
+ expect(new URL(page.url()).searchParams.get('redirect_to')).toBe(base+'/auth/callback');
+ await page.goto('/auth/callback?code=fixture-local-google-code');await expect(page).toHaveURL('/console/review');
+ expect(exchanges).toBe(1);expect(calls.some(c=>c.url.includes('grant_type=pkce'))).toBe(true);
+ await expect(page.getByRole('heading',{name:'Live Corridor Sensors'})).toBeVisible();
+});
+
+test('Local Google MFA waits for a valid authenticator before issuing its local session',async({page})=>{
+ const calls=await stubProvider(page);let local=false;let exchanges=0;
+ const factorId='e5555555-5555-4555-8555-555555555555';
+ const user={id:authUser,aud:'authenticated',email:'invited@example.test',factors:[{id:factorId,status:'verified',factor_type:'totp',friendly_name:'Demo authenticator'}]};
+ await page.route('**/_provider/auth/v1/user',route=>route.fulfill({json:user}));
+ await page.route('**/_provider/auth/v1/factors/**',route=>{if(route.request().url().endsWith('/challenge'))return route.fulfill({json:{id:'mfa-challenge',expires_at:Math.floor(Date.now()/1000)+300}});if(route.request().postDataJSON().code!=='123456')return route.fulfill({status:400,json:{msg:'Invalid code'}});return route.fulfill({json:{access_token:accessToken('aal2'),refresh_token:'mfa-refresh',expires_in:3600,token_type:'bearer',user}})});
+ await page.route('**/api/v1/auth/config',route=>route.fulfill({json:{data:{mode:'local',local_google_enabled:true,url:base+'/_provider',publishable_key:'sb_publishable_fixture',google_enabled:true}}}));
+ await page.route('**/api/v1/session/google',async route=>{expect(route.request().headers()['authorization']).toContain('Bearer ');local=true;exchanges++;await route.fulfill({json:{data:{csrf_token:'local-csrf'}}})});
+ await page.route('**/api/v1/session',route=>local?route.fulfill({json:{data:{id:actor,identifier:'reviewer@shield.demo',display_name:'Local reviewer',csrf_token:'local-csrf',memberships:[{site_id:site,site_name:'Sensor corridor',role:'reviewer',features:{priority_rules:true,observation_map:true}}]}}}):route.fulfill({status:401,json:{detail:'Sign in'}}));
+ await page.route('**/api/v1/sites/*/telemetry/live',route=>route.fulfill({json:{data:{sensors:[],baseline:{available:false}}}}));
+ await page.goto('/login');
+ await page.getByRole('combobox',{name:'Sign in as'}).selectOption('reviewer');
+ const google=page.getByRole('button',{name:'Sign in with Google',exact:true});await expect(google).toBeEnabled();
+ await expect(page.getByRole('link',{name:'Sign in with Google',exact:true})).toHaveCount(0);
+ await expect(page.getByLabel('Identifier',{exact:true})).toBeVisible();
+ await page.setViewportSize({width:360,height:800});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await google.click();await expect(page).toHaveURL(/\/_provider\/auth\/v1\/authorize/);
+ expect(new URL(page.url()).searchParams.get('redirect_to')).toBe(base+'/auth/callback');
+ await page.goto('/auth/callback?code=fixture-local-google-code');
+ await expect(page.getByRole('heading',{name:'Verify your authenticator',exact:true})).toBeVisible();expect(exchanges).toBe(0);
+ await page.getByLabel('Authenticator code',{exact:true}).fill('000000');await page.getByRole('button',{name:'Verify and open workspace',exact:true}).click();
+ await expect(page.getByRole('alert')).toContainText('could not be verified');expect(exchanges).toBe(0);
+ await page.getByLabel('Authenticator code',{exact:true}).fill('123456');await page.getByRole('button',{name:'Verify and open workspace',exact:true}).click();
+ await expect(page).toHaveURL('/console/review');
+ expect(exchanges).toBe(1);expect(calls.some(c=>c.url.includes('grant_type=pkce'))).toBe(true);
+ await expect(page.getByRole('heading',{name:'Live Corridor Sensors'})).toBeVisible();
+});
+
 test('Google callback survives one interrupted application session read without exchanging its code again',async({page})=>{
  const calls=await stubProvider(page);let reads=0;
  await page.route('**/api/v1/session',route=>{

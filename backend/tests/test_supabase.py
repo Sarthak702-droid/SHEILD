@@ -68,9 +68,8 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_information_requests.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_public_signup.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
-            connection.execute(next((ROOT/'supabase/migrations').glob('*_geofence_governance.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
-            connection.execute(next((ROOT/'supabase/migrations').glob('*_case_links_canonical_unique.sql')).read_text(encoding='utf-8'))
-            connection.execute(next((ROOT/'supabase/migrations').glob('*_security_hardening.sql')).read_text(encoding='utf-8'))
+            for suffix in ('*_geofence_governance.sql','*_case_links_canonical_unique.sql','*_security_hardening.sql','*_admin_onboarding.sql','*_telemetry.sql','*_sensor_devices.sql','*_maintenance_results.sql','*_local_google_signin.sql'):
+                connection.execute(next((ROOT/'supabase/migrations').glob(suffix)).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -119,6 +118,28 @@ def test_provider_auth_preserves_rbac_csrf_and_live_revocation(isolated_identity
         assert client.get('/api/v1/reports/'+result.json()['data']['report_id']).status_code==200
         with psycopg.connect(f['url']) as connection:connection.execute('DELETE FROM auth.sessions WHERE id=%s',(f['session'],))
         assert client.get('/api/v1/session').status_code==401
+
+def test_app_shell_origin_sends_reports_by_bearer_and_never_by_cookie(isolated_identity_db,monkeypatch):
+    f=isolated_identity_db;shell='https://localhost'
+    report={'client_report_id':str(uuid.uuid4()),'site_id':str(f['site']),'observed_at':'2026-12-04T00:00:00Z','landmark_text':'Synthetic app shell fixture'}
+    with TestClient(main.app,raise_server_exceptions=False) as client:
+        client.headers.update({'Authorization':'Bearer '+f['token'],'Origin':shell})
+        csrf=client.get('/api/v1/session').json()['data']['csrf_token']
+        client.headers.update({'X-CSRF-Token':csrf,'Idempotency-Key':str(uuid.uuid4())})
+        # Off until the deployment names the app shell origin.
+        assert client.post('/api/v1/reports',json=report).status_code==403
+        monkeypatch.setattr(security,'NATIVE_ORIGINS',{shell})
+        session=client.get('/api/v1/session');assert session.status_code==200,session.text
+        assert session.headers['access-control-allow-origin']==shell and 'access-control-allow-credentials' not in session.headers
+        # The shell holds the bearer token itself; it is never handed a cookie session.
+        assert 'set-cookie' not in session.headers
+        result=client.post('/api/v1/reports',json=report);assert result.status_code==201,result.text
+        assert result.headers['access-control-allow-origin']==shell
+        # A cookie minted for the published site does not authenticate a shell-origin request.
+        client.headers.pop('Authorization');client.cookies.set('shield_supabase_session',f['token'])
+        assert client.get('/api/v1/reports/'+result.json()['data']['report_id'],headers={'Origin':'http://testserver'}).status_code==200
+        denied=client.get('/api/v1/reports/'+result.json()['data']['report_id']);assert denied.status_code==401
+        assert denied.headers['access-control-allow-origin']==shell
 
 def test_unassigned_identity_and_legacy_cookie_cannot_bypass_supabase(isolated_identity_db):
     f=isolated_identity_db
@@ -274,9 +295,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
         leaked=connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'").fetchone()[0]
         assert leaked==0
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==37 and all(row[1] and row[2] for row in checks)
-
-
+        assert len(checks)==42 and all(row[1] and row[2] for row in checks)
         constraints={row[0] for row in connection.execute("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='shield' AND c.contype='c'").fetchall()}
         assert {'jobs_status_check','jobs_kind_check','media_assets_mime_check','results_kind_check'}<=constraints
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
@@ -439,7 +458,8 @@ def test_transfer_preserves_explicit_owner_and_rejects_changed_bootstrap(isolate
     f=isolated_identity_db
     source_url=os.environ['ADMIN_DATABASE_URL']
     with psycopg.connect(source_url) as source:
-        tenant=source.execute('SELECT t.id,t.name FROM tenants t JOIN sites s ON s.tenant_id=t.id ORDER BY t.id LIMIT 1').fetchone()
+        # Pick a tenant that owns a site: public signup creates site-less personal tenants.
+        tenant=source.execute('SELECT t.id,t.name FROM tenants t WHERE EXISTS(SELECT 1 FROM sites s WHERE s.tenant_id=t.id) ORDER BY t.id LIMIT 1').fetchone()
         site=source.execute('SELECT id,tenant_id,name,active FROM sites WHERE tenant_id=%s ORDER BY id LIMIT 1',(tenant[0],)).fetchone()
     with psycopg.connect(f['url']) as c:
         c.execute('TRUNCATE shield.tenants CASCADE')

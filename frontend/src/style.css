@@ -2439,3 +2439,6 @@ html:lang(or) .field-checklist summary {
     padding-right: 12px;
   }
 }
+
+.live-sensors h2{font-size:1.05rem;margin:0 0 .45rem}.live-sensors>p{font-size:.84rem;color:var(--muted,#52616b)}.sensor-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:.75rem}.sensor-card{display:flex;flex-direction:column;gap:.35rem;padding:.85rem;border:1px solid #c9d7d7;border-left:5px solid #24734c;border-radius:8px;background:#f5faf7;overflow-wrap:anywhere}.sensor-card.dust_spike{border-left-color:#b42318;background:#fff3f1}.sensor-card.fouled_sensor{border-left-color:#a36700;background:#fff9df}.sensor-card.stale{border-left-color:#667085;background:#f4f5f6}.sensor-card>span{font-weight:700}.sensor-card p{margin:.15rem 0}.sensor-card small{font-size:.76rem}
+@media(max-width:760px){.console>.app-header{flex-wrap:wrap}.console>.app-header .header-tools{width:100%;min-width:0;flex-wrap:wrap;justify-content:flex-end}.live-sensors{min-width:0;overflow-wrap:anywhere}}

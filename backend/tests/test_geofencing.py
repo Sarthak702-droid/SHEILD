@@ -255,7 +255,7 @@ def test_geofence_rbac_soft_flagging_priority_proximity_and_map(owner, monkeypat
 
         # Observation map returns boundary, sensitive places, fuzzed points (>=1600m) and summary
         day = datetime.now(timezone.utc).date().isoformat()
-        mapped = reviewer.get(f'/api/v1/sites/{SITE}/map?received_from={day}&received_to={day}')
+        mapped = reviewer.get(f'/api/v1/sites/{SITE}/map?received_from={day}&received_to={day}&tz=UTC')
         assert mapped.status_code == 200
         mdata = mapped.json()['data']
         assert mdata['boundary_geojson']['type'] == 'MultiPolygon'

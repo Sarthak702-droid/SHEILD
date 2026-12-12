@@ -8,6 +8,7 @@
   "functions":{"api/index.py":{"maxDuration":120,"excludeFiles":"{.env*,**/.env*,.runtime/**,backend/tests/**,frontend/node_modules/**,frontend/src/**,docs/**,planning/**,scripts/**}"}},
   "rewrites":[
     {"source":"/api/v1/:path*","destination":"/api/index"},
+    {"source":"/admin/:path*","destination":"/index.html"},
     {"source":"/auth/:path*","destination":"/index.html"},
     {"source":"/account/:path*","destination":"/index.html"},
     {"source":"/console","destination":"/index.html"},

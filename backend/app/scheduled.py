@@ -43,12 +43,16 @@ def run_jobs(request:Request):
         if tenants and cursor in tenants:
             start=(tenants.index(cursor)+1)%len(tenants)
             tenants=tenants[start:]+tenants[:start]
-        # Bounded round-robin repair + sweep reserves time for queued jobs across large tenant sets.
+        # Bounded round-robin repair + alerts + sweep reserves time for queued jobs across large tenant sets.
         repair_deadline=min(deadline,time.monotonic()+5)
         for tenant in tenants:
             if time.monotonic()>=repair_deadline:break
             worker.repair(tenant)
             next_cursor=tenant
+        alert_deadline=min(deadline,time.monotonic()+5)
+        for tenant in tenants:
+            if time.monotonic()>=alert_deadline:break
+            worker.process_sensor_alert(tenant)
         maintenance_deadline=min(deadline,time.monotonic()+8)
         for tenant in tenants:
             if time.monotonic()>=maintenance_deadline:break

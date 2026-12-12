@@ -6,7 +6,7 @@ test.beforeAll(() => { getDemoAccounts(); });
 test('admin workspace manages an explicit grant and revocation with an audited reason', async ({page, browser}) => {
   await login(page, 'admin');
   await expect(page).toHaveURL('/console/access');
-  await expect(page.getByRole('heading', {name: 'Site access', exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Admin panel', exact: true})).toBeVisible();
   await expect(page.getByRole('link', {name: 'Review queue', exact: true})).toHaveCount(0);
   const account = page.getByRole('article').filter({has: page.getByRole('heading', {name: 'Reporter2 · demo', exact: true})});
   await account.getByRole('button', {name: /Manage access/}).click();

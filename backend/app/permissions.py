@@ -4,14 +4,15 @@ Capabilities are descriptive grants; resource ownership, assignment, state and i
 review are checked separately. Unknown roles/actions always receive no authority.
 """
 ROLE_CAPABILITIES = {
+    'hardware_partner': frozenset({'field.sync', 'task.assigned', 'sensor.maintain'}),
     'reporter': frozenset({'report.create', 'report.own', 'field.sync'}),
     'inspector': frozenset({'report.create', 'report.own', 'field.sync', 'task.assigned', 'inspection.record', 'mitigation.record'}),
     'contractor': frozenset({'report.own', 'field.sync', 'task.assigned', 'mitigation.record'}),
     'reviewer': frozenset({'report.create', 'report.own', 'field.sync', 'case.review', 'case.assign', 'case.close', 'case.reopen'}),
     'tenant_admin': frozenset({'access.manage', 'settings.read', 'settings.write'}),
 }
-ROLE_LABELS = {'reporter': 'Reporter', 'inspector': 'Inspector', 'contractor': 'Contractor', 'reviewer': 'Reviewer', 'tenant_admin': 'Tenant admin'}
-TASK_ROLES = {'inspection': frozenset({'inspector'}), 'mitigation': frozenset({'inspector', 'contractor'})}
+ROLE_LABELS = {'reporter': 'Reporter', 'inspector': 'Inspector', 'contractor': 'Contractor', 'reviewer': 'Reviewer', 'tenant_admin': 'Tenant admin', 'hardware_partner':'Hardware partner'}
+TASK_ROLES = {'inspection': frozenset({'inspector'}), 'mitigation': frozenset({'inspector', 'contractor'}), 'maintenance':frozenset({'hardware_partner'})}
 OPERATIONAL_ROLES = frozenset({'reporter', 'inspector', 'contractor', 'reviewer'})
 
 def roles(user, site):
@@ -45,6 +46,7 @@ def case_actions(user, case):
 def task_actions(user, task, case):
     if not assigned_task(user, task) or task['status'] not in ('assigned', 'in_progress', 'rework'):
         return []
+    if task['kind']=='maintenance': return ['maintenance']
     if case['status'] != ('assigned' if task['kind'] == 'inspection' else 'mitigation_pending'):
         return []
     return ['inspections' if task['kind'] == 'inspection' else 'actions']
@@ -52,7 +54,7 @@ def task_actions(user, task, case):
 def default_route(user):
     available = {m['role'] for m in user['memberships']}
     if 'reviewer' in available: return '/console/review'
-    if available & {'inspector', 'contractor'}: return '/app/tasks'
+    if available & {'inspector', 'contractor', 'hardware_partner'}: return '/app/tasks'
     if 'reporter' in available: return '/app/report'
     if 'tenant_admin' in available: return '/console/access'
     if user.get('config_owner_sites'): return '/console/settings'

@@ -10,3 +10,12 @@ frontend/dist/
 !.env.example
 supabase/.env
 docs/demo/page@*.webm
+
+# Local agent worktrees (nested checkouts; never track)
+.claude/worktrees/
+
+# Android app: web bundle built for the native shell (rebuilt by npm run build:native)
+frontend/dist-native/
+
+# Local Vercel project link
+.vercel

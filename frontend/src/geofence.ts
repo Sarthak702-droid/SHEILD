@@ -64,8 +64,22 @@ function pointInRing(lon: number, lat: number, ring: number[][]): boolean {
   return inside;
 }
 
+function onRingBoundary(lon: number, lat: number, ring: number[][]): boolean {
+  return ring.slice(1).some((b,i) => {
+    const a=ring[i],dx=b[0]-a[0],dy=b[1]-a[1];
+    const length=Math.hypot(dx,dy);
+    if (!length) return Math.hypot(lon-a[0],lat-a[1]) <= 1e-10;
+    return Math.abs((lon-a[0])*dy-(lat-a[1])*dx)/length <= 1e-10 &&
+      lon >= Math.min(a[0],b[0])-1e-10 && lon <= Math.max(a[0],b[0])+1e-10 &&
+      lat >= Math.min(a[1],b[1])-1e-10 && lat <= Math.max(a[1],b[1])+1e-10;
+  });
+}
+
 function pointInPolyRings(lon: number, lat: number, rings: number[][][]): boolean {
-  if (!validPoly(rings) || !pointInRing(lon, lat, rings[0])) return false;
+  if (!validPoly(rings)) return false;
+  // PostGIS ST_Covers includes outer and hole edges. Match that contract offline.
+  if (rings.some(ring => onRingBoundary(lon,lat,ring))) return true;
+  if (!pointInRing(lon, lat, rings[0])) return false;
   for (let i = 1; i < rings.length; i++) {
     if (pointInRing(lon, lat, rings[i])) return false;
   }
