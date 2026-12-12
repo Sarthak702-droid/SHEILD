@@ -1,11 +1,12 @@
 import {useEffect, useState, useRef, type FormEvent} from 'react';
 import {api, post, type User} from './api';
 import {roleLabels, sitesFor} from './permissions';
-import {InvitationPanel,ConfigurationEditor} from './admin-p1';
+import {ConfigurationEditor} from './admin-p1';
+import {CreateUser} from './create-user';
 
 const permissionLabels: Record<string, string> = {
   'report.create': 'Create observations', 'report.own': 'Read your own receipts', 'field.sync': 'Sync permitted field work',
-  'task.assigned': 'Read your assigned tasks', 'inspection.record': 'Record assigned inspections', 'mitigation.record': 'Record assigned mitigation',
+  'task.assigned': 'Read your assigned tasks', 'inspection.record': 'Record assigned inspections', 'mitigation.record': 'Record assigned mitigation', 'sensor.maintain':'Inspect and clean assigned sensors',
   'case.review': 'Review authorized site cases', 'case.assign': 'Assign inspections and mitigation', 'case.close': 'Review another actor’s closure proof',
   'case.reopen': 'Reopen disposed cases', 'access.manage': 'Manage site memberships', 'settings.read': 'View approved policy', 'settings.write':'Propose site configuration', 'settings.approve':'Approve and publish site configuration',
 };
@@ -72,7 +73,7 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
   }
 
   return <>
-    <div className="page-heading"><div><h1>{settings ? 'Access policy & settings' : 'Site access'}</h1><p>{settings ? 'Current server policy and role responsibilities.' : 'Invite users and manage role/site access in your authorized sites.'}</p></div></div>
+    <div className="page-heading"><div><h1>{settings ? 'Access policy & settings' : 'Admin panel'}</h1><p>{settings ? 'Current server policy and role responsibilities.' : 'Invite users and manage role/site access in your authorized sites.'}</p></div></div>
     <div className="notice"><p>Admin access is separate from operational review. A different site administrator must change your own roles. Revocation blocks new online actions; disconnected device copies follow their offline access window.</p></div>
     <label>Administration site<select value={site} disabled={busy} onChange={e => {setSite(e.target.value); setCursor(''); setMessage('')}}>{sites.map(m => <option key={m.site_id} value={m.site_id}>{m.site_name}</option>)}</select></label>
     {error && <div className="notice error" role="alert">{error} <button className="button secondary" disabled={busy} onClick={() => setRevision(x => x + 1)}>Refresh access</button></div>}
@@ -83,12 +84,12 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
       <ConfigurationEditor key={site} site={site} user={user}/>
     </>}
     {data && !settings && <>
-      <InvitationPanel key={site} site={site} user={user}/>
+      <CreateUser key={site} site={site} user={user} onCreated={() => setRevision(x => x + 1)}/>
       <section className="panel">
-        <h2>Invited accounts</h2><button className="button secondary" disabled={busy} onClick={()=>setRevision(x=>x+1)}>Refresh accounts</button>
-        <form className="access-search" onSubmit={e => {e.preventDefault(); setCursor(''); setSearch(query.trim())}}><label>Find an invited account<input value={query} maxLength={200} onChange={e => setQuery(e.target.value)} placeholder="Name or invited email" /></label><button className="button secondary" disabled={busy}>Search</button></form>
+        <h2>User accounts</h2><button className="button secondary" disabled={busy} onClick={()=>setRevision(x=>x+1)}>Refresh accounts</button>
+        <form className="access-search" onSubmit={e => {e.preventDefault(); setCursor(''); setSearch(query.trim())}}><label>Find a user account<input value={query} maxLength={200} onChange={e => setQuery(e.target.value)} placeholder="Name or email" /></label><button className="button secondary" disabled={busy}>Search</button></form>
         <p className="small">Showing up to 50 organization accounts. Grants and history below are scoped to the selected site.</p>
-        {!data.users.length && <p>No invited accounts match this search.</p>}
+        {!data.users.length && <p>No user accounts match this search.</p>}
         <div className="access-accounts">{data.users.map(u => <article key={u.id} className="panel">
           <h3>{u.display_name}{u.id === user.id ? ' (you)' : ''}</h3><p>{u.identifier}</p>
           <p>{u.memberships.filter(m => m.active).map(m => roleLabels[m.role]).join(' · ') || 'No active role at this site'}</p>

@@ -38,7 +38,7 @@ test('AC10 / E13-E14: quota, denied location, help recovery, own actor boundarie
  await page.evaluate(()=>{const old=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args:any[]){if(this.name==='drafts')throw new DOMException('Quota test: local storage exhausted','QuotaExceededError');return old.apply(this,args as any)}});
  await page.getByRole('button',{name:'Save report on this device'}).click();await expect(page).toHaveURL('/app/report');await expect(page.getByRole('alert').first()).toBeVisible();expect(await page.getByLabel(/What did you observe/).inputValue()).toContain('Recover this meaningful draft');
  await page.setViewportSize({width:360,height:800});for(const route of ['/app/report','/app/reports','/app/sync','/help','/privacy']){await page.goto(route);await expect(page.locator('h1').first()).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy()}
- const adminPage=await context.newPage();await credentials(context,'admin');await adminPage.goto('/app');await expect(adminPage.getByRole('heading',{name:'Site access',exact:true})).toBeVisible();
+ const adminPage=await context.newPage();await credentials(context,'admin');await adminPage.goto('/app');await expect(adminPage.getByRole('heading',{name:'Admin panel',exact:true})).toBeVisible();
 });
 
 test('E09: twenty offline source saves reconcile without duplicate logical reports',async({page,context})=>{

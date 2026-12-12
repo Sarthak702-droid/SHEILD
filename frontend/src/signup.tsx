@@ -5,6 +5,8 @@ import {authClient, authConfig, type AuthConfig} from './auth';
 import {getSession, post, setCsrf, type User} from './api';
 import {db} from './offline';
 import {publicSession} from './public-auth';
+import {webOrigin} from './platform';
+import {setLoginRole} from './login-intent';
 
 export function Signup({onLogin, links}: {onLogin: (user: User) => Promise<void>; links: ReactNode}) {
   const [config, setConfig] = useState<AuthConfig | null>(null);
@@ -32,6 +34,7 @@ export function Signup({onLogin, links}: {onLogin: (user: User) => Promise<void>
     if (!displayName) {setError('Enter your name.'); form.querySelector<HTMLInputElement>('[name="name"]')?.focus(); return;}
     if (password !== data.get('confirm')) {setError('Passwords do not match.'); form.querySelector<HTMLInputElement>('[name="confirm"]')?.focus(); return;}
     setBusy(true);
+    setLoginRole('');
     try {
       if (await db.outbox.count()) throw new Error('This device has unsent evidence. Sign in as its original author and sync before creating another account.');
       if (config.mode === 'local') {
@@ -43,7 +46,7 @@ export function Signup({onLogin, links}: {onLogin: (user: User) => Promise<void>
         const client = await authClient();
         if (!client) throw new Error('Sign-up is unavailable. Please retry.');
         const {data: result, error: signupError} = await client.auth.signUp({email, password, options: {
-          emailRedirectTo: location.origin + '/auth/callback', data: {display_name: displayName},
+          emailRedirectTo: webOrigin + '/auth/callback', data: {display_name: displayName},
         }});
         if (signupError) throw new Error(signupError.status === 429 ? 'Too many requests. Wait a minute before trying again.' : signupError.message);
         form.reset();

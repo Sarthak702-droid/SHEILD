@@ -7,11 +7,39 @@ An administrator cannot change their own operational privileges through this API
 from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from .db import transaction, one, rows
-from .models import MembershipChange
+from .models import MembershipChange, AccountCreate
+from . import supabase_auth
+from argon2 import PasswordHasher
+from psycopg.errors import UniqueViolation
 from .permissions import ROLE_CAPABILITIES, ROLE_LABELS
 from .security import actor, require_capability, fail, ident, safe, command
 
 router = APIRouter(prefix='/api/v1/access')
+
+@router.post('/users', status_code=201)
+def create_user(body:AccountCreate,request:Request,u=Depends(actor)):
+    # Managed identities use verified invitation acceptance, never an admin-chosen
+    # password or a public role claim. Local deployments can provision directly.
+    if supabase_auth.AUTH_MODE != 'local':
+        fail(409,'Use Create user & send invitation for managed accounts. The recipient verifies their own identity.')
+    with authorized_transaction(u) as c:
+        admin_site(c,u,body.site_id)
+    password_hash=PasswordHasher().hash(body.password)
+    try:
+        with authorized_transaction(u) as c:
+            admin_site(c,u,body.site_id)
+            def perform():
+                uid=ident()
+                c.execute('INSERT INTO users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,%s,%s,%s)',(uid,u['tenant_id'],body.email,body.display_name,password_hash))
+                c.execute('INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,%s)',(u['tenant_id'],uid,body.site_id,body.role))
+                change=ident()
+                c.execute('INSERT INTO membership_changes(id,tenant_id,site_id,user_id,actor_id,role,active,version,reason) VALUES(%s,%s,%s,%s,%s,%s,true,1,%s)',(change,u['tenant_id'],body.site_id,uid,u['id'],body.role,body.reason))
+                c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'account_created',uid,request.state.request_id))
+                return {'id':uid,'role':body.role,'site_id':body.site_id}
+            result=command(c,u,request,body.model_dump(mode='json'),perform)
+    except UniqueViolation:
+        fail(409,'This account already exists. Manage its current access instead.')
+    return envelope(result,request)
 
 def envelope(data, request):
     return {'data':safe(data),'request_id':request.state.request_id}
