@@ -88,6 +88,8 @@ def configure(admin_dsn,passwords,seed_demo):
                 c.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO shield_app')
                 c.execute('GRANT SELECT,INSERT ON site_config_owner_changes,site_config_decisions TO shield_app')
                 c.execute('GRANT INSERT,UPDATE ON site_config_owners TO shield_app')
+                c.execute('GRANT SELECT,INSERT ON location_corrections TO shield_app')
+                c.execute('GRANT SELECT ON effective_report_locations TO shield_app')
                 c.execute('GRANT DELETE ON private_exports TO shield_app')
                 c.execute('GRANT SELECT,UPDATE ON worker_trigger_state TO shield_app')
                 c.execute('GRANT SELECT ON users,memberships,tenants,sites,sync_heads TO shield_app')

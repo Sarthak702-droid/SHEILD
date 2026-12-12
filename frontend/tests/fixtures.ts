@@ -54,7 +54,7 @@ export async function loginDemoUser(page:Page,name='reporter'){
  await expect(page).toHaveURL('/dashboard');
  await expect(page.getByRole('heading',{name:'Your dashboard',exact:true})).toBeVisible();
  const workspace=page.getByRole('link',{name:'Open my workspace',exact:true});
- if(await workspace.count()) await workspace.click();
+ if(name!=='unconfigured'){await expect(workspace).toBeVisible();await workspace.click();await expect(page).not.toHaveURL('/dashboard')}
 }
 
 export function resolvePython():string{

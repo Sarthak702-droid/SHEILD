@@ -142,7 +142,7 @@ def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,tz:str
     with authorized_transaction(u) as c:
         enabled(c,u,site_id,'observation_map')
         points=rows(c,"""
-            SELECT c.id,c.status,r.observed_at,r.landmark_text,
+            SELECT c.id,c.status,r.observed_at,r.landmark_text,r.correction_id,
               round(ST_X(r.location::geometry)::numeric,2) longitude,
               round(ST_Y(r.location::geometry)::numeric,2) latitude,
               GREATEST(COALESCE(r.accuracy_m,0),1600) AS uncertainty_m,
@@ -156,7 +156,7 @@ def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,tz:str
                FROM sensitive_places sp WHERE sp.site_id=c.site_id AND ST_DWithin(sp.location, ST_SetSRID(ST_MakePoint(round(ST_X(r.location::geometry)::numeric,2)::float, round(ST_Y(r.location::geometry)::numeric,2)::float), 4326)::geography, 50000)
                ORDER BY ST_Distance(sp.location, ST_SetSRID(ST_MakePoint(round(ST_X(r.location::geometry)::numeric,2)::float, round(ST_Y(r.location::geometry)::numeric,2)::float), 4326)::geography) ASC, sp.id ASC LIMIT 1) AS nearest_sensitive_m
             FROM cases c
-            JOIN reports r ON r.id=c.primary_report_id
+            JOIN effective_report_locations r ON r.id=c.primary_report_id
             JOIN sites s ON s.id=c.site_id
             WHERE c.site_id=%s AND r.location IS NOT NULL AND r.received_at >= %s AND r.received_at < %s
             ORDER BY r.received_at,c.id LIMIT 501
@@ -170,7 +170,7 @@ def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,tz:str
     return {'data':safe({'points':points,'boundary_geojson':geofence['boundary_geojson'],'buffer_m':geofence['buffer_m'],'boundary_source':geofence['boundary_source'],'sensitive_places':places,'geofence_summary':summary,'as_of':datetime.now(timezone.utc),'legend':'Reported observations; not a measured pollution surface','location_notice':'Coordinates rounded to 0.01 degree; uncertainty at least 1.6 km. No resident home pins. Base tiles loaded online from OpenStreetMap when available.'})}
 
 def candidates(c,case):
-    return rows(c,"SELECT x.id,x.status,r.landmark_text,r.observed_at,r.accuracy_m,round(ST_Distance(r.location,s.location)) distance_m,EXISTS(SELECT 1 FROM media_assets a JOIN media_assets b ON b.sha256=a.sha256 AND b.sha256 IS NOT NULL WHERE a.report_id=s.id AND b.report_id=r.id) AS byte_reuse FROM cases x JOIN reports r ON r.id=x.primary_report_id JOIN reports s ON s.id=%s WHERE x.site_id=%s AND x.id<>%s AND r.location IS NOT NULL AND s.location IS NOT NULL AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 ORDER BY distance_m,x.id LIMIT 50",(case['primary_report_id'],case['site_id'],case['id']))
+    return rows(c,"SELECT x.id,x.status,r.landmark_text,r.observed_at,r.accuracy_m,r.correction_id,s.correction_id AS source_correction_id,round(ST_Distance(r.location,s.location)) distance_m,EXISTS(SELECT 1 FROM media_assets a JOIN media_assets b ON b.sha256=a.sha256 AND b.sha256 IS NOT NULL WHERE a.report_id=s.id AND b.report_id=r.id) AS byte_reuse FROM cases x JOIN effective_report_locations r ON r.id=x.primary_report_id JOIN effective_report_locations s ON s.id=%s WHERE x.site_id=%s AND x.id<>%s AND r.location IS NOT NULL AND s.location IS NOT NULL AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 ORDER BY distance_m,x.id LIMIT 50",(case['primary_report_id'],case['site_id'],case['id']))
 class LinkRequest(Explain):
     related_case_id:uuid.UUID
     expected_version:int=Field(ge=1)
@@ -227,16 +227,16 @@ def priority_contexts(c,cases,as_of):
     if not cases:return {}
     ids=[case['id'] for case in cases];report_ids=[case['primary_report_id'] for case in cases]
     site=cases[0]['site_id'];flags=feature_flags(c,site)
-    reports={row['id']:row for row in rows(c,'SELECT id,site_id,location,accuracy_m,received_at,observed_at FROM reports WHERE id=ANY(%s::uuid[])',(report_ids,))}
+    reports={row['id']:row for row in rows(c,'SELECT id,site_id,location,accuracy_m,received_at,observed_at,correction_id FROM effective_report_locations WHERE id=ANY(%s::uuid[])',(report_ids,))}
     history={case_id:[] for case_id in ids}
     for row in rows(c,"SELECT case_id,id,inputs,reason,created_at FROM (SELECT p.*,row_number() OVER(PARTITION BY case_id ORDER BY created_at DESC,id DESC) AS position FROM priority_reviews p WHERE case_id=ANY(%s::uuid[]) AND created_at<=%s) ranked WHERE position<=30 ORDER BY case_id,created_at DESC,id DESC",(ids,as_of)):
         case_id=row.pop('case_id');history[case_id].append(row)
     counts={}
     if flags['related_observations']:
-        counts={row['report_id']:row['n'] for row in rows(c,"SELECT s.id AS report_id,LEAST(count(DISTINCT r.reporter_id),count(DISTINCT COALESCE(bytes.sha,r.reporter_id::text))) AS n FROM reports s JOIN reports r ON r.site_id=s.site_id AND r.received_at<=%s AND r.location IS NOT NULL AND r.accuracy_m<=250 AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 LEFT JOIN LATERAL(SELECT min(m.sha256) AS sha FROM media_assets m WHERE m.report_id=r.id AND m.sha256 IS NOT NULL AND m.purpose='source' AND m.state='ready') bytes ON true WHERE s.id=ANY(%s::uuid[]) AND s.location IS NOT NULL AND s.accuracy_m<=250 GROUP BY s.id",(as_of,report_ids))}
+        counts={row['report_id']:row['n'] for row in rows(c,"SELECT s.id AS report_id,LEAST(count(DISTINCT r.reporter_id),count(DISTINCT COALESCE(bytes.sha,r.reporter_id::text))) AS n FROM effective_report_locations s JOIN effective_report_locations r ON r.site_id=s.site_id AND r.received_at<=%s AND r.location IS NOT NULL AND r.accuracy_m<=250 AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 LEFT JOIN LATERAL(SELECT min(m.sha256) AS sha FROM media_assets m WHERE m.report_id=r.id AND m.sha256 IS NOT NULL AND m.purpose='source' AND m.state='ready') bytes ON true WHERE s.id=ANY(%s::uuid[]) AND s.location IS NOT NULL AND s.accuracy_m<=250 GROUP BY s.id",(as_of,report_ids))}
     suggested={};verified={}
     for only_verified,target in [(False,suggested),(True,verified)]:
-        nearest=rows(c,"SELECT r.id AS report_id,sp.* FROM reports r LEFT JOIN LATERAL(SELECT p.id,p.name,p.kind,p.source,p.verified,p.verified_at,round(ST_Distance(p.location,r.location)::numeric,1)::float AS distance_m FROM sensitive_places p WHERE p.site_id=r.site_id AND (NOT %s OR p.verified) AND ST_DWithin(p.location,r.location,50000) ORDER BY ST_Distance(p.location,r.location),p.id LIMIT 1) sp ON true WHERE r.id=ANY(%s::uuid[]) AND r.location IS NOT NULL",(only_verified,report_ids))
+        nearest=rows(c,"SELECT r.id AS report_id,sp.* FROM effective_report_locations r LEFT JOIN LATERAL(SELECT p.id,p.name,p.kind,p.source,p.verified,p.verified_at,round(ST_Distance(p.location,r.location)::numeric,1)::float AS distance_m FROM sensitive_places p WHERE p.site_id=r.site_id AND (NOT %s OR p.verified) AND ST_DWithin(p.location,r.location,50000) ORDER BY ST_Distance(p.location,r.location),p.id LIMIT 1) sp ON true WHERE r.id=ANY(%s::uuid[]) AND r.location IS NOT NULL",(only_verified,report_ids))
         for row in nearest:
             report_id=row.pop('report_id');target[report_id]=row if row['id'] else None
     contexts={}
@@ -246,7 +246,7 @@ def priority_contexts(c,cases,as_of):
         # distance with provenance populates N even when the raw reporter GPS is missing or imprecise.
         gps_usable=report['location'] is not None and report['accuracy_m'] is not None and report['accuracy_m']<=250
         reviewer_distance=inputs.get('verified_distance_m')
-        reviewer_verified=reviewer_distance is not None and bool(str(inputs.get('sensitive_place_source') or '').strip())
+        reviewer_verified=reviewer_distance is not None and bool(str(inputs.get('sensitive_place_source') or '').strip()) and inputs.get('location_correction_id')==safe(report['correction_id'])
         usable=gps_usable or reviewer_verified
         sensitive=verified.get(report['id'])
         # Reviewer verification wins; a geofenced verified place only counts when the raw GPS is precise enough.
@@ -254,7 +254,7 @@ def priority_contexts(c,cases,as_of):
         elif gps_usable and sensitive:nearby=max(0,1-sensitive['distance_m']/500)
         else:nearby=None
         result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,nearby,counts.get(report['id']) if gps_usable else None,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
-        contexts[case['id']]={**result,'override_band':inputs.get('override_band'),'suggested_sensitive':suggested.get(report['id']),'history':past}
+        contexts[case['id']]={**result,'verified_distance_stale':reviewer_distance is not None and not reviewer_verified,'location_correction_id':report['correction_id'],'override_band':inputs.get('override_band'),'suggested_sensitive':suggested.get(report['id']),'history':past}
     return contexts
 
 def priority_context(c,case,as_of):
@@ -262,7 +262,7 @@ def priority_context(c,case,as_of):
 
 @router.get('/cases/{case_id}/priority')
 def priority(case_id:uuid.UUID,u=Depends(actor)):
-    with authorized_transaction(u) as c:
+    with authorized_transaction(u,repeatable_read=True) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'priority_rules');result=priority_context(c,case,datetime.now(timezone.utc))
     return {'data':safe(result)}
 
@@ -271,7 +271,7 @@ def review_priority(case_id:uuid.UUID,body:PriorityReview,request:Request,u=Depe
     with authorized_transaction(u) as c:
         case=resource(c,'cases',case_id);enabled(c,u,case['site_id'],'priority_rules')
         def perform():
-            current=lock_case(c,case_id,body.expected_version);pid=ident();baseline=priority_context(c,current,datetime.now(timezone.utc));inputs={**body.model_dump(mode='json'),'source_score':safe({k:v for k,v in baseline.items() if k!='history'})};c.execute('INSERT INTO priority_reviews(id,tenant_id,site_id,case_id,actor_id,inputs,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(pid,u['tenant_id'],current['site_id'],case_id,u['id'],Jsonb(inputs),body.reason));current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'priority_context_reviewed',body.model_dump(mode='json'));return {'id':pid,'case_version':current['version']}
+            current=lock_case(c,case_id,body.expected_version);pid=ident();baseline=priority_context(c,current,datetime.now(timezone.utc));inputs={**body.model_dump(mode='json'),'location_correction_id':safe(baseline['location_correction_id']),'source_score':safe({k:v for k,v in baseline.items() if k!='history'})};c.execute('INSERT INTO priority_reviews(id,tenant_id,site_id,case_id,actor_id,inputs,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(pid,u['tenant_id'],current['site_id'],case_id,u['id'],Jsonb(inputs),body.reason));current['version']+=1;c.execute('UPDATE cases SET version=%s WHERE id=%s',(current['version'],case_id));event(c,u,current,'priority_context_reviewed',body.model_dump(mode='json'));return {'id':pid,'case_version':current['version']}
         result=command(c,u,request,body.model_dump(mode='json'),perform)
     return {'data':result}
 @router.get('/cases/{case_id}/visual-cues')

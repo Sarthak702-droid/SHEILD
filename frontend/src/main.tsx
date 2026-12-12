@@ -1,3 +1,4 @@
+import {LocationCorrections} from './location-correction';
 import React, {Component, Suspense, createContext, lazy, type ErrorInfo, type ReactNode, useContext, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
@@ -1711,6 +1712,7 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
           />
         )}
         {d.description ? <p>{d.description}</p> : <p>{t('receipt.noNote')}</p>}
+        {d.server?.location_corrections?.length>0&&<Notice>{t('receipt.locationCorrected')}</Notice>}
         {d.server?.timeline?.length > 0 && (
           <section className="receipt-timeline" aria-label={t('receipt.history')}>
             <h3>{t('receipt.history')}</h3>
@@ -2829,9 +2831,11 @@ function CaseDetail({user, id}: {user: User; id: string}) {
     setError('');
     try {
       const result=await api('/cases/' + id,{signal});
-      if(!signal?.aborted)setC(result.data);
+      if(!signal?.aborted){setC(result.data);return true}
+      return false;
     } catch (e) {
       if(!signal?.aborted)setError((e as Error).message);
+      return false;
     }
   }
 
@@ -2948,6 +2952,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
             </p>
           </section>
 
+          <LocationCorrections key={id} caseId={id} version={c.version} onChanged={load}/>
           {c.information_requests?.length > 0 && (
             <section className="panel information-requests" aria-labelledby="information-requests-title">
               <div className="panel-title">
@@ -3000,7 +3005,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
               <LockKeyhole size={17} aria-hidden="true" />
             </div>
             {c.allowed_actions?.includes('review') && (
-              <ReviewForm busy={busy} waitingForReporter={c.status === 'needs_information'} onSubmit={(d) => act('review', d)} />
+              <ReviewForm busy={busy} informationEnabled={Boolean(c.information_requests_enabled)} waitingForReporter={c.status === 'needs_information'} onSubmit={(d) => act('review', d)} />
             )}
             {c.allowed_actions?.includes('assign') && (
               <AssignmentForm configuration={c.configuration?.configuration} users={c.assignees} mitigation={false} busy={busy} onSubmit={(d) => act('assign', d)} />
@@ -3083,13 +3088,13 @@ function CaseDetail({user, id}: {user: User; id: string}) {
   );
 }
 
-function ReviewForm({busy, waitingForReporter, onSubmit}: {busy: boolean; waitingForReporter: boolean; onSubmit: (v: any) => void}) {
+function ReviewForm({busy, waitingForReporter, informationEnabled, onSubmit}: {busy: boolean; waitingForReporter: boolean; informationEnabled:boolean; onSubmit: (v: any) => void}) {
   const [noteError, setNoteError] = useState('');
   const [questionError, setQuestionError] = useState('');
   const [decision, setDecision] = useState('accept_for_inspection');
   useEffect(() => {
-    if (waitingForReporter && decision === 'needs_information') setDecision('accept_for_inspection');
-  }, [waitingForReporter, decision]);
+    if ((waitingForReporter||!informationEnabled) && decision === 'needs_information') setDecision('accept_for_inspection');
+  }, [waitingForReporter, informationEnabled, decision]);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const questionRef = useRef<HTMLTextAreaElement>(null);
   const asking = decision === 'needs_information';
@@ -3123,7 +3128,7 @@ function ReviewForm({busy, waitingForReporter, onSubmit}: {busy: boolean; waitin
         <select name="decision" value={decision} onChange={(e) => setDecision(e.target.value)}>
           <option value="accept_for_inspection">Accept for inspection</option>
           <option value="unsupported">Unsupported (reason required)</option>
-          {!waitingForReporter && <option value="needs_information">Ask the reporter for more information</option>}
+          {informationEnabled&&!waitingForReporter && <option value="needs_information">Ask the reporter for more information</option>}
         </select>
       </label>
       {waitingForReporter && (

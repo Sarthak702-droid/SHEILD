@@ -8,10 +8,12 @@ import pytest
 from scripts import supabase_backup as recovery
 
 
-def archive(tmp_path,monkeypatch,missing=False,traversal=False,legacy=False):
+def archive(tmp_path,monkeypatch,missing=False,traversal=False,legacy=False,prior_corrections=False,bad_hash=False):
     monkeypatch.setattr(recovery,'crypt',lambda source,destination,key,decrypt=False:shutil.copyfile(source,destination))
     hashes=recovery.schema_hashes()
-    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_schema_hygiene.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_information_requests.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_public_signup.sql'))}
+    if legacy:hashes={name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_audited_location_corrections.sql', '_schema_hygiene.sql', '_information_requests.sql', '_public_signup.sql'))}
+    if prior_corrections:hashes={name:digest for name,digest in hashes.items() if not name.endswith('_audited_location_corrections.sql')}
+    if bad_hash:hashes[next(iter(hashes))]='0'*64
     tables=recovery.archive_tables({'schema_hashes':hashes})
     payload={f'tables/{name}.jsonl':b'' for name in tables}
     original=b'synthetic-original';derivative=b'synthetic-derivative'
@@ -59,10 +61,10 @@ def test_recovery_keeps_membership_audit_in_new_archives_and_supports_prior_sche
     current={'schema_hashes':hashes}
     assert 'membership_changes' in recovery.archive_tables(current)
     assert 'sensitive_places' in recovery.archive_tables(current)
-    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_schema_hygiene.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_information_requests.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_public_signup.sql'))}}
+    previous={'schema_hashes':{name:digest for name,digest in hashes.items() if not name.endswith(('_role_access.sql', '_admin_p1.sql', '_remaining_product.sql', '_geofencing.sql', '_review_extension_indexes.sql', '_worker_trigger_replay_guard.sql', '_private_export_expiry_cleanup.sql', '_device_lifecycle.sql', '_authorization_scope_lock.sql', '_tenant_identity_scope.sql', '_tenant_identity_enforcement.sql', '_configuration_governance.sql', '_worker_pool_and_priority.sql', '_committed_report_sync.sql', '_audited_location_corrections.sql', '_schema_hygiene.sql', '_information_requests.sql', '_public_signup.sql'))}}
     assert 'membership_changes' not in recovery.archive_tables(previous)
     assert 'sensitive_places' not in recovery.archive_tables(previous)
-    assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+15
+    assert len(recovery.archive_tables(current))==len(recovery.archive_tables(previous))+16
 
 
 def test_recovery_unpacks_archives_from_before_membership_history(tmp_path,monkeypatch):
@@ -109,3 +111,15 @@ def test_signed_manifest_roundtrip_and_tamper_rejection(tmp_path,monkeypatch):
     source=tmp_path/'source'
     with pytest.raises(ValueError,match='modified'):
         recovery.verify_manifest((source/'manifest.json').read_bytes()+b' ',(source/'manifest.sig').read_bytes(),public,tmp_path)
+
+
+@pytest.mark.parametrize('bad_hash',[False,True])
+def test_recovery_accepts_previous_information_schema_only_with_exact_hashes(tmp_path,monkeypatch,bad_hash):
+    path=archive(tmp_path,monkeypatch,prior_corrections=True,bad_hash=bad_hash)
+    if bad_hash:
+        with pytest.raises(ValueError,match='Recovery schema/version'):
+            recovery.unpack(path,tmp_path/'unpacked',b'fixture',allow_unsigned=True)
+    else:
+        manifest=recovery.unpack(path,tmp_path/'unpacked',b'fixture',allow_unsigned=True)
+        assert 'information_requests' in manifest['counts']
+        assert 'location_corrections' not in manifest['counts']

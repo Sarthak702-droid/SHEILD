@@ -62,6 +62,8 @@ def isolated_identity_db(monkeypatch,configured):
 
             connection.execute(next((ROOT/'supabase/migrations').glob('*_worker_pool_and_priority.sql')).read_text(encoding='utf-8'))
 
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_audited_location_corrections.sql')).read_text().replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+
             connection.execute(next((ROOT/'supabase/migrations').glob('*_committed_report_sync.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_information_requests.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
@@ -269,7 +271,9 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
         leaked=connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'").fetchone()[0]
         assert leaked==0
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==35 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==36 and all(row[1] and row[2] for row in checks)
+
+
         constraints={row[0] for row in connection.execute("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='shield' AND c.contype='c'").fetchall()}
         assert {'jobs_status_check','jobs_kind_check','media_assets_mime_check','results_kind_check'}<=constraints
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
@@ -397,7 +401,8 @@ def test_malformed_jwt_rejected_without_provider_call(configured,monkeypatch):
         with pytest.raises(HTTPException) as exc:supabase_auth.verified_identity(bad)
         assert exc.value.status_code==401
 
-def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db):
+@pytest.mark.parametrize('prior_corrections',[False,True])
+def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db,prior_corrections):
     from scripts.supabase_transfer import transfer
     f=isolated_identity_db
     src='shield_src_test_'+uuid.uuid4().hex[:12]
@@ -406,6 +411,9 @@ def test_transfer_reports_and_clears_bound_auth_user_id(isolated_identity_db):
     try:
         with psycopg.connect(src_url) as conn:
             for m in sorted((ROOT/'migrations').glob('*.sql')):conn.execute(m.read_text(encoding='utf-8'))
+            if prior_corrections:
+                conn.execute('DROP VIEW effective_report_locations')
+                conn.execute('DROP TABLE location_corrections')
             t,s,u,a=[uuid.uuid4() for _ in range(4)]
             conn.execute("INSERT INTO tenants VALUES(%s,'Src')",(t,))
             conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')",(s,t))
@@ -817,3 +825,19 @@ def test_public_signup_managed_identity_gets_private_dashboard_without_grants(is
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             connection.execute('SELECT shield.register_public_account(%s,%s)',(f['auth'],'Spoofed'))
+
+
+def test_current_application_archive_restores_all_forced_rls_tables(isolated_identity_db,tmp_path,monkeypatch):
+    import shutil,tarfile
+    from scripts import supabase_backup as recovery
+    from backend.app.object_store import LocalObjects
+    source=tmp_path/'snapshot'
+    manifest=recovery.capture(isolated_identity_db['url'],LocalObjects(tmp_path/'source-media'),source)
+    archive=tmp_path/'synthetic-unsigned.tar'
+    with tarfile.open(archive,'w') as out:
+        for name in ['manifest.json',*manifest['files']]:out.add(source/name,arcname=name,recursive=False)
+    monkeypatch.setattr(recovery,'crypt',lambda src,dst,key,decrypt=False:shutil.copyfile(src,dst))
+    work=tmp_path/'drill';work.mkdir()
+    result=recovery.verify_local(os.environ['ADMIN_DATABASE_URL'],archive,b'synthetic-fixture',work,allow_unsigned=True)
+    assert result['status']=='passed' and result['rls_tables']==36
+    assert result['counts']['information_requests']==0 and result['counts']['location_corrections']==0

@@ -2,11 +2,11 @@ import {test,expect} from '@playwright/test';
 import {getDemoAccounts,getTestPhotoPath,loginDemoUser as login} from './fixtures';
 test.beforeAll(()=>{getDemoAccounts()});
 test('E01: server-resolved routes and denied URL access for every seeded role',async({browser})=>{
- for(const [actor,route] of [['reporter','/app/report'],['inspector','/app/tasks'],['contractor','/app/tasks'],['reviewer','/console/review'],['admin','/console/access'],['unconfigured','/app']]){
+ for(const [actor,route] of [['reporter','/app/report'],['inspector','/app/tasks'],['contractor','/app/tasks'],['reviewer','/console/review'],['admin','/console/access'],['unconfigured','/dashboard']]){
   const ctx=await browser.newContext();const page=await ctx.newPage();try{
    await login(page,actor);await expect(page).toHaveURL(route);
    if(actor==='admin')await expect(page.getByRole('heading',{name:'Site access',exact:true})).toBeVisible();
-   else if(actor==='unconfigured')await expect(page.getByRole('heading',{name:'Access not configured'})).toBeVisible();
+   else if(actor==='unconfigured'){await expect(page.getByRole('heading',{name:'Your dashboard',exact:true})).toBeVisible();await expect(page.getByRole('link',{name:'Open my workspace',exact:true})).toHaveCount(0);await page.goto('/console/review');await expect(page.getByRole('heading',{name:'Access not configured',exact:true})).toBeVisible();expect((await page.request.get('/api/v1/cases?site_id='+crypto.randomUUID())).status()).toBe(403)}
    else if(actor!=='reviewer'){await page.goto('/console/review');await expect(page.getByRole('heading',{name:'This page is not available'})).toBeVisible()}
   }finally{await ctx.close()}
  }

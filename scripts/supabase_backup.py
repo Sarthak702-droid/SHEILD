@@ -186,8 +186,9 @@ def archive_tables(manifest):
     has_geo=any(name.endswith('_geofencing.sql') for name in manifest.get('schema_hashes',{}))
     has_governance=any(name.endswith('_configuration_governance.sql') for name in manifest.get('schema_hashes',{}))
     has_sync=any(name.endswith('_committed_report_sync.sql') for name in manifest.get('schema_hashes',{}))
+    has_corrections=any(name.endswith('_audited_location_corrections.sql') for name in manifest.get('schema_hashes',{}))
     has_info=any(name.endswith('_information_requests.sql') for name in manifest.get('schema_hashes',{}))
-    return [table for table in TABLES if (has_info or table!='information_requests') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
+    return [table for table in TABLES if (has_corrections or table!='location_corrections') and (has_info or table!='information_requests') and (has_sync or table!='sync_heads') and (has_governance or table not in {'site_config_owner_changes','site_config_decisions'}) and (has_geo or table!='sensitive_places') and (has_extra or table not in extra) and (has_access or table!='membership_changes') and (has_p1 or table not in p1)]
 
 
 def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=False):
@@ -218,8 +219,12 @@ def unpack(archive_path, directory, key, trusted_keyring=None, allow_unsigned=Fa
         current=schema_hashes()
         # Older snapshots remain restorable with their exact reviewed migration
         # prefix; never silently reinterpret old rows against a newer schema.
-        prefix=list(current)[:len(recorded)]
-        compatible=len(recorded)>=3 and list(recorded)==prefix and all(recorded[name]==current[name] for name in recorded)
+        prior=[name for name in current if not name.endswith('_audited_location_corrections.sql')]
+        # The correction migration was inserted before information_requests;
+        # accept that known previous history as well as current-history prefixes.
+        compatible=(len(recorded)>=3
+                    and any(list(recorded)==history[:len(recorded)] for history in (list(current),prior))
+                    and all(name in current and recorded[name]==current[name] for name in recorded))
         tables=archive_tables(manifest)
         if manifest.get('format') != 1 or not compatible or set(manifest.get('counts', {})) != set(tables):
             raise ValueError('Recovery schema/version does not match this reviewed checkout.')
@@ -317,6 +322,8 @@ def verify_local(admin_dsn, archive, key, work, trusted_keyring=None, allow_unsi
             if any(name.endswith('_worker_trigger_replay_guard.sql') for name in manifest['schema_hashes']):expected_rls+=1
             if 'site_config_decisions' in archive_tables(manifest):expected_rls+=2
             if any(name.endswith('_committed_report_sync.sql') for name in manifest['schema_hashes']):expected_rls+=1
+            if 'location_corrections' in archive_tables(manifest):expected_rls+=1
+            if 'information_requests' in archive_tables(manifest):expected_rls+=1
             if checks != (expected_rls,True):raise ValueError('Restored RLS controls differ.')
         return {'status':'passed','counts':manifest['counts'],'objects_verified':len([x for x in manifest['files'] if x.startswith('objects/')]),'managed_auth_restored':False,'rls_tables':expected_rls}
     finally:

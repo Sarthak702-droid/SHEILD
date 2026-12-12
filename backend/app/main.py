@@ -17,6 +17,9 @@ from .models import Signup,PublicProfile,Login,Report,Review,InformationReply,As
 from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL,require_capability,require_task,authorize_upload
 from .permissions import OPERATIONAL_ROLES,ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
 PRODUCTION=os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'
+def information_requests_enabled():
+    return LOCAL or os.environ.get('SHIELD_PILOT_INFORMATION_APPROVED')=='1'
+
 app=FastAPI(title='SHIELD',version='0.1.0',docs_url=None if PRODUCTION else '/docs',redoc_url=None if PRODUCTION else '/redoc',openapi_url=None if PRODUCTION else '/openapi.json')
 from .access import router as access_router
 app.include_router(access_router)
@@ -26,6 +29,8 @@ app.include_router(invitation_router)
 app.include_router(configuration_router)
 from .sync import router as sync_router
 app.include_router(sync_router)
+from .corrections import router as correction_router,history as location_history
+app.include_router(correction_router)
 MEDIA=Path(os.environ.get('MEDIA_ROOT',ROOT/'.runtime/media'));MEDIA.mkdir(parents=True,exist_ok=True)
 OBJECTS=configured_store(MEDIA)
 ph=PasswordHasher();dummy=ph.hash(secrets.token_hex(16))
@@ -256,7 +261,7 @@ def report_view(c,u,r):
     hidden={'payload_hash','tenant_id','reporter_id'}
     if not is_reviewer:
         hidden.update({'nearest_sensitive_id','nearest_sensitive_m'})
-    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled','information_request':information_request_view(c,u,r,case,is_reviewer)}
+    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled','location_corrections':location_history(c,r['id'],10,include_reason=is_reviewer),'information_request':information_request_view(c,u,r,case,is_reviewer)}
 def information_request_view(c,u,r,case,is_reviewer):
     # Only the original reporter and site reviewers see the question/reply. Staff identities stay hidden.
     if not is_reviewer and r['reporter_id']!=u['id']:return None
@@ -354,6 +359,7 @@ def case_get(case_id:uuid.UUID,request:Request,u=Depends(actor)):
         x['report']=report_view(c,u,r);x['events']=rows(c,'SELECT event_type,payload,version,occurred_at FROM case_events WHERE case_id=%s ORDER BY version',(case_id,))
         x['tasks']=rows(c,'SELECT t.*,u.display_name AS assignee_name FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.case_id=%s ORDER BY t.created_at',(case_id,));x['results']=rows(c,'SELECT id,kind,payload,actor_id,task_id,visit_accuracy_m,visit_distance_m,ST_X(visit_location::geometry) AS visit_longitude,ST_Y(visit_location::geometry) AS visit_latitude FROM results WHERE case_id=%s ORDER BY created_at',(case_id,))
         x['assignees']=rows(c,"SELECT u.id,u.display_name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.site_id=%s AND m.active AND u.active AND m.role IN ('inspector','contractor')",(x['site_id'],))
+        x['information_requests_enabled']=information_requests_enabled()
         x['information_requests']=rows(c,'SELECT id,question,asked_at,status,reply,replied_at,closed_at FROM information_requests WHERE case_id=%s ORDER BY asked_at,id',(case_id,))
         x['reply_awaiting_review']=x['status']=='under_review' and reply_awaiting_review(c,x['id'])
         x['allowed_actions']=case_actions(u,x)
@@ -379,6 +385,7 @@ def review(case_id:uuid.UUID,body:Review,request:Request,u=Depends(actor)):
     def run(c,x):
         if x['status'] not in ['received','under_review','needs_information'] or (x['status']=='under_review' and not reply_awaiting_review(c,x['id'])):fail(409,'Case is not awaiting review.')
         if body.decision=='needs_information':
+            if not information_requests_enabled():fail(403,'Pilot policy approval is required before requesting reporter information.')
             if x['status']=='needs_information':fail(409,'A question is already waiting for the reporter. Record a review decision or wait for the reply.')
             reporter=one(c,'SELECT u.id FROM reports r JOIN users u ON u.id=r.reporter_id JOIN memberships m ON m.user_id=u.id AND m.site_id=r.site_id WHERE r.id=%s AND u.active AND m.active AND m.role=ANY(%s) LIMIT 1',(x['primary_report_id'],list(OPERATIONAL_ROLES)))
             if not reporter:fail(422,'The original reporter no longer has active access, so nobody can answer. Record a review decision instead.')
