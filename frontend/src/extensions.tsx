@@ -461,7 +461,6 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   }
 
   function markPriorityDirty(...fields:(keyof PriorityInputs)[]){
-    if(fields.includes('verified_distance_m')&&distance==='')distanceRevisionRef.current=priority?.location_correction_id??null;
     if(fields.includes('verified_distance_m')||fields.includes('sensitive_place_source'))setDistanceRechecked(false);
     priorityEditSeqRef.current += 1;
     for (const f of fields) priorityEditedRef.current.set(f, priorityEditSeqRef.current);
