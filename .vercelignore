@@ -14,3 +14,5 @@ supabase/migrations
 **/__pycache__
 
 !scripts/check_deployment.py
+frontend/android
+frontend/dist-native
