@@ -19,24 +19,29 @@ import {
   Shield,
 } from 'lucide-react';
 import {ApiError, api, getSession, getSessionStatus, originalPhotoURL, post, type User, setCsrf} from './api';
-import {authClient, authConfig, authorization, clearProviderSession} from './auth';
+import {authClient, authConfig, authorization, clearProviderSession, exchangeLocalGoogleSession} from './auth';
 import {en, english, englishStatus, odia, isOdia, localize, setLanguage, statusText, t, useLanguage, type Language, type MessageKey} from './i18n';
 import {Login} from './login';
+import {checkLoginRole, loginDestination, setLoginRole} from './login-intent';
+import {locationFailure, locationOptions} from './location';
 import {Signup} from './signup';
 import {publicSession} from './public-auth';
 import {AccountSecurity} from './account-security';
 import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
 import {AccessWorkspace} from './access';
-import {Exports,ObservationMap,ReviewExtensions} from './extensions';
+import {Exports,ObservationMap,ReviewExtensions,LiveCorridorSensors,MaintenanceTask} from './extensions';
 import {Mark} from './brand';
+import {nativeApp, webOrigin} from './platform';
+import {NativeAppBar, NativeHome, NativeMenu, NativeTabs, PhotoSources} from './native-shell';
 import heroImage from './landing/media/review-desktop.webp';
 import heroImageSmall from './landing/media/review-desktop-720.webp';
 
-const Landing = lazy(() => import('./landing/Landing'));
+// The Android app opens on sign-in, so its bundle leaves the public landing page out.
+const Landing = import.meta.env.MODE === 'native' ? null : lazy(() => import('./landing/Landing'));
 
 // Visitors on the public landing route: start the landing chunk and its hero image
 // immediately so they load alongside the cached-session check instead of after it.
-if (location.pathname === '/' || location.pathname === '/about') {
+if (import.meta.env.MODE !== 'native' && (location.pathname === '/' || location.pathname === '/about')) {
   void import('./landing/Landing');
   const link = document.createElement('link');
   link.rel = 'preload';
@@ -98,7 +103,7 @@ const useLocalized = () => useContext(Localized);
 const text = englishStatus;
 
 const taskStatusLabel = (kind: string, status: string, label: (v: string) => string = text) =>
-  kind === 'mitigation' && status === 'assigned' ? label('mitigation_assigned') : label(status);
+  kind === 'maintenance' && status === 'assigned' ? label('maintenance_assigned') : kind === 'mitigation' && status === 'assigned' ? label('mitigation_assigned') : label(status);
 
 const time = (v: string) =>
   v ? new Date(v).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'}) : english['common.notAvailable'];
@@ -199,8 +204,8 @@ function focusInvalid(el: HTMLElement | null) {
 }
 
 function App() {
-  const [publicLanding,setPublicLanding]=useState<boolean|null>(null);
-  useEffect(()=>{const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(r.data?.public_landing!==false)).catch(()=>setPublicLanding(true));return()=>controller.abort()},[]);
+  const [publicLanding,setPublicLanding]=useState<boolean|null>(nativeApp?false:null);
+  useEffect(()=>{if(nativeApp)return;const controller=new AbortController();fetch('/api/v1/public/config',{signal:controller.signal}).then(r=>r.json()).then(r=>setPublicLanding(r.data?.public_landing!==false)).catch(()=>setPublicLanding(true));return()=>controller.abort()},[]);
   const path = usePath();
   const language = useLanguage();
   const [user, setUser] = useState<User | null>(null);
@@ -219,6 +224,7 @@ function App() {
   const [ready, setReady] = useState(false);
   const [tick, setTick] = useState(0);
   const [activeSiteName, setActiveSiteName] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
   const reload = () => setTick((x) => x + 1);
   useEffect(() => {
     if (!user) return;
@@ -425,6 +431,12 @@ function App() {
   }, [path, user, loading, publicLanding]);
 
   const signIn = async (u: User) => {
+    let requestedRole = '';
+    try {requestedRole = checkLoginRole(u);} catch (error) {
+      await post('/session/logout', {}).catch(() => {});
+      await clearProviderSession().catch(() => {});
+      throw error;
+    }
     // Queued evidence must be sent by its author. Unsent drafts and task work of another actor
     // are kept by cacheUser() and stay invisible to this one.
     if (await db.outbox.filter((op) => op.owner !== u.id).count()) {
@@ -447,7 +459,8 @@ function App() {
       setNotice({text: t('shell.prepareFailed'), error: false}),
     );
     reload();
-    go('/dashboard');
+    setLoginRole('');
+    go(nativeApp ? '/dashboard' : loginDestination(requestedRole));
   };
 
   const signingOut = useRef(false);
@@ -566,7 +579,8 @@ function App() {
   const isAdmin = can(user, 'access.manage');
   const canSettings = can(user,'settings.read');
   const publicPage = path === '/help' || path === '/privacy';
-  const consoleView = Boolean((isReviewer || isAdmin) && path.startsWith('/console'));
+  // Review and access consoles stay on the web; the Android app carries the field workspaces.
+  const consoleView = Boolean(!nativeApp && (isReviewer || isAdmin) && path.startsWith('/console'));
   const fieldShell = Boolean(user && isField && !consoleView && path !== '/login');
   // Field shell and cached Help/Privacy follow the chosen language; everything else stays English.
   const localized = fieldShell || publicPage;
@@ -589,7 +603,7 @@ function App() {
   // the public config is still loading or unreachable. Only an explicit public_landing:false
   // redirects to sign-in once the config resolves.
   const landingPage = !user && (path === '/' || path === '/about') && publicLanding !== false;
-  if (landingPage) {
+  if (landingPage && Landing) {
     return (
       <Suspense
         fallback={
@@ -615,8 +629,9 @@ function App() {
 
   const loginLinks = (
     <>
-      <Link to="/">Back to home</Link>
+      {!nativeApp && <Link to="/">Back to home</Link>}
       <Link to="/signup">New to SHIELD? Sign up</Link>
+      {!nativeApp && <Link to="/admin/login">Administrator sign in</Link>}
       <Link to="/help">Need help?</Link>
       <Link to="/privacy">Privacy &amp; demo notice</Link>
     </>
@@ -627,20 +642,24 @@ function App() {
     content = <InfoPage privacy={path === '/privacy'} />;
   } else if (path === '/auth/callback') {
     content = <AuthCallback onLogin={signIn} />;
+  } else if (path === '/admin/signup') {
+    content = <section className="panel"><h1>Administrator access</h1><p>Administrator accounts are created by an existing authorized administrator. Public registration creates a personal account without team or admin permissions.</p><Link to="/admin/login">Administrator sign in</Link><p><Link to="/signup">Create a personal account</Link></p></section>;
   } else if (path === '/signup') {
     content = (
       <Signup
         onLogin={signIn}
-        links={<><Link to="/">Back to home</Link><Link to="/login">Already have an account? Sign in</Link><Link to="/help">Need help?</Link><Link to="/privacy">Privacy &amp; demo notice</Link></>}
+        links={<>{!nativeApp && <Link to="/">Back to home</Link>}<Link to="/login">Already have an account? Sign in</Link><Link to="/help">Need help?</Link><Link to="/privacy">Privacy &amp; demo notice</Link></>}
       />
     );
-  } else if (path === '/login' || !user) {
+  } else if (path === '/login' || path === '/admin/login' || !user) {
     content = (
       <Login
+        key={path === '/admin/login' ? 'admin' : 'team'}
+        admin={path === '/admin/login'}
         onLogin={signIn}
-        links={loginLinks}
+        links={path === '/admin/login' ? <><Link to="/login">User sign in</Link><Link to="/admin/signup">How to get administrator access</Link></> : loginLinks}
         currentUser={user}
-        onContinue={user ? () => go(defaultRoute(user)) : undefined}
+        onContinue={user ? () => go(path === '/admin/login' ? '/console/access' : defaultRoute(user)) : undefined}
       />
     );
   } else if (path === '/account/security' && user) {
@@ -667,6 +686,19 @@ function App() {
         }}
       />
     );
+  } else if (path === '/dashboard' && nativeApp && isField) {
+    content = (
+      <NativeHome
+        user={user}
+        go={go}
+        pending={pending}
+        online={online}
+        tick={tick}
+        canReport={canReport}
+        hasTasks={Boolean(hasTasks)}
+        readiness={<FieldReadiness owner={user.id} ready={ready} tick={tick} showTasks={Boolean(hasTasks)} onPrepare={doPrepare} />}
+      />
+    );
   } else if (path === '/dashboard') {
     content = (
       <div className="reading">
@@ -674,13 +706,24 @@ function App() {
         <section className="panel">
           <h2>Your SHIELD account</h2>
           <p>{user.identifier}</p>
-          {user.memberships.length ? <p>Open your assigned workspace to continue your work.</p> : <p>Your account is ready. Your personal dashboard is private. Site workspaces appear here when you join an authorized team.</p>}
+          {!user.memberships.length ? <p>Your account is ready. Your personal dashboard is private. Site workspaces appear here when you join an authorized team.</p> : defaultRoute(user) === '/dashboard' ? <WebConsoleNote /> : <p>Open your assigned workspace to continue your work.</p>}
           <div className="form-links">
-            {user.memberships.length > 0 && <Link to={defaultRoute(user)} className="button primary">Open my workspace</Link>}
+            {user.memberships.length > 0 && defaultRoute(user) !== '/dashboard' && <Link to={defaultRoute(user)} className="button primary">Open my workspace</Link>}
             <Link to="/account/security" className="button">Manage account security</Link>
+            <Link to="/auth/callback?type=invite" className="button">Accept a team invitation</Link>
             <Link to="/help" className="button">Help and safe capture</Link>
           </div>
         </section>
+      </div>
+    );
+  } else if (nativeApp && path.startsWith('/console')) {
+    content = (
+      <div className="reading">
+        <Heading title="Open this on the web" sub="The Android app carries the field workspaces." />
+        <WebConsoleNote />
+        <Link to={defaultRoute(user)} className="button">
+          {defaultRoute(user) === '/dashboard' ? 'Open my dashboard' : 'Open my workspace'}
+        </Link>
       </div>
     );
   } else if (!isField && !isReviewer && !isAdmin && !canSettings) {
@@ -741,7 +784,7 @@ function App() {
   const showFooter = publicPage || (!user && path !== '/login');
 
   return (
-    <div className={consoleView ? 'layout console' : fieldShell ? 'layout field-shell' : 'layout'}>
+    <div className={(consoleView ? 'layout console' : fieldShell ? 'layout field-shell' : 'layout') + (nativeApp ? ' native-app' : '')}>
       <a
         className="skip-link"
         href="#main"
@@ -757,7 +800,10 @@ function App() {
         {tr('shell.skip')}
       </a>
       <div className="demo-strip">{tr('shell.demo')}</div>
-      <header className="app-header">
+      {nativeApp && user && path !== '/login' && (
+        <NativeAppBar site={scopeSite} user={user} online={online} pending={pending} go={go} onMenu={() => setMenuOpen(true)} />
+      )}
+      {!nativeApp && <header className="app-header">
         <Link to={user ? defaultRoute(user) : '/'} className="logo">
           <Mark size={30} />
           <span>
@@ -785,12 +831,12 @@ function App() {
             </>
           )}
         </div>
-      </header>
-      {user && (
+      </header>}
+      {!nativeApp && user && (
         <div className="scope-bar">
           <span>{scopeSite}</span>
           <span>{user.display_name} · {[...new Set(user.memberships.map(m => roleLabels[m.role] || m.role))].join(', ')}</span>
-          {(isReviewer || isAdmin) && isField && <Link to={consoleView ? (hasTasks ? '/app/tasks' : '/app/report') : isReviewer ? '/console/review' : '/console/access'}>{consoleView ? 'Open field workspace' : tr('shell.openConsole')}</Link>}
+          {!nativeApp && (isReviewer || isAdmin) && isField && <Link to={consoleView ? (hasTasks ? '/app/tasks' : '/app/report') : isReviewer ? '/console/review' : '/console/access'}>{consoleView ? 'Open field workspace' : tr('shell.openConsole')}</Link>}
         </div>
       )}
       {consoleView && (
@@ -822,7 +868,18 @@ function App() {
           </div>
         </aside>
       )}
-      {fieldShell && (
+      {nativeApp && fieldShell && <NativeTabs path={path} go={go} pending={pending} canReport={canReport} hasTasks={hasTasks} />}
+      {nativeApp && menuOpen && user && (
+        <NativeMenu
+          user={user}
+          site={scopeSite}
+          go={go}
+          language={<LanguageSwitch language={language} />}
+          onSignOut={() => void signOut()}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
+      {!nativeApp && fieldShell && (
         <nav className="field-nav" aria-label={tr('nav.field')}>
           <p className="field-nav-heading">{tr('nav.field')}</p>
           {hasTasks && (
@@ -881,7 +938,14 @@ function App() {
           </Notice>
         )}
         {!online && <Notice>{tr('shell.offlineNotice')}</Notice>}
-        {fieldShell && !publicPage && (
+        {nativeApp && fieldShell && !ready && path !== '/dashboard' && path !== '/app/sync' && !publicPage && (
+          <button type="button" className="nready-banner" onClick={() => go('/dashboard')}>
+            <AlertCircle size={18} aria-hidden="true" />
+            <span>{t('home.notReady')}</span>
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+        )}
+        {fieldShell && !publicPage && (!nativeApp || path === '/app/sync') && (
           <FieldReadiness
             owner={user!.id}
             ready={ready}
@@ -954,8 +1018,39 @@ function Heading({title, sub, children}: {title: string; sub?: string; children?
   );
 }
 
+/** Android app only: its embedded file chooser has no camera entry, so capture gets its own control. */
+function CameraInput({onFiles, disabled}: {onFiles: (files: FileList | null) => void; disabled?: boolean}) {
+  if (!nativeApp) return null;
+  return (
+    <label className="upload-target">
+      {t('capture.camera')}
+      <input
+        type="file"
+        accept="image/*"
+        capture="environment"
+        disabled={disabled}
+        onChange={(e) => {
+          onFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+    </label>
+  );
+}
+
+function WebConsoleNote() {
+  return (
+    <Notice>
+      Review, access and settings consoles are used in a browser. Sign in at {webOrigin.replace(/^https?:\/\//, '')} on a computer to continue there.
+    </Notice>
+  );
+}
+
 function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
   const [error, setError] = useState('');
+  const [mfaFactors,setMfaFactors]=useState<{id:string;friendly_name?:string}[]>([]);
+  const [mfaFactor,setMfaFactor]=useState(''),[mfaCode,setMfaCode]=useState(''),[mfaError,setMfaError]=useState('');
+  const [mfaBusy,setMfaBusy]=useState(false),[mfaVerified,setMfaVerified]=useState(false);
   const [invitation,setInvitation]=useState<{email:string;role:string;site_name:string;invitation_reference:string;csrf_token:string}|null>(null);
   const [accepting,setAccepting]=useState(false);
   useEffect(() => {
@@ -986,7 +1081,22 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
           await clearProviderSession().catch(() => {});
           return;
         }
+        if((await authConfig()).local_google_enabled){
+          const {data:factors,error:factorError}=await client.auth.mfa.listFactors();
+          if(factorError)throw new Error('Could not check your authenticator. Start sign-in again.');
+          const verified=factors.totp.filter(f=>f.status==='verified');
+          const {data:assurance,error:assuranceError}=await client.auth.mfa.getAuthenticatorAssuranceLevel();
+          if(assuranceError)throw new Error('Could not check session assurance. Start sign-in again.');
+          if(verified.length&&assurance.currentLevel!=='aal2'){
+            setMfaFactors(verified);setMfaFactor(verified[0].id);return;
+          }
+          await exchangeLocalGoogleSession();
+          const localUser=await getSession();
+          if(active)await onLogin(localUser);
+          return;
+        }
         if(isInvite){const preview=(await api('/invitations/preview')).data;if(!active){await clearProviderSession().catch(()=>{});return;}setInvitation(preview);return;}
+        try {const preview=(await api('/invitations/preview')).data;if(preview.status !== 'accepted'){if(active)setInvitation(preview);return;}} catch {}
         let sessionUser;
         try{sessionUser=await getSession()}catch(error){
           if(error instanceof ApiError&&error.status===403){let preview;try{preview=(await api('/invitations/preview')).data}catch{}if(preview){if(active)setInvitation(preview);return;}}
@@ -1007,13 +1117,33 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
       active = false;
     };
   }, []);
+  async function verifyGoogleAuthenticator(event:React.FormEvent){
+    event.preventDefault();if(mfaBusy)return;setMfaBusy(true);setMfaError('');
+    try{
+      if(!mfaVerified){
+        const client=await authClient();if(!client)throw new Error('Google session expired. Start sign-in again.');
+        const {error}=await client.auth.mfa.challengeAndVerify({factorId:mfaFactor,code:mfaCode});
+        if(error)throw new Error('Authenticator code could not be verified. Enter a fresh six-digit code and retry.');
+        setMfaVerified(true);setMfaCode('');
+      }
+      await exchangeLocalGoogleSession();
+      await onLogin(await getSession());
+    }catch(e){setMfaError((e as Error).message)}finally{setMfaBusy(false)}
+  }
   return (
     <div className="reading">
       <Heading
-        title={error ? 'Sign-in needs attention' : invitation ? 'Accept site invitation' : 'Completing sign-in'}
+        title={error ? 'Sign-in needs attention' : mfaFactors.length ? 'Verify your authenticator' : invitation ? 'Accept site invitation' : 'Completing sign-in'}
         sub="Your saved observations remain on this device."
       />
-      {error ? (
+      {mfaFactors.length ? <form className="panel access-form" onSubmit={e=>void verifyGoogleAuthenticator(e)}>
+        <p>Google sign-in succeeded. Your account has two-step verification enabled. Verify your authenticator to open the local reviewer workspace.</p>
+        {mfaError&&<Notice error>{mfaError}</Notice>}
+        {!mfaVerified&&<><label>Authenticator<select value={mfaFactor} disabled={mfaBusy} onChange={e=>setMfaFactor(e.target.value)}>{mfaFactors.map(f=><option key={f.id} value={f.id}>{f.friendly_name||'Authenticator'}</option>)}</select></label>
+        <label>Authenticator code<input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required value={mfaCode} disabled={mfaBusy} onChange={e=>setMfaCode(e.target.value.replace(/\D/g,''))}/></label></>}
+        {mfaVerified&&<p role="status">Authenticator verified. Retry opening the workspace without entering another code.</p>}
+        <button className="button" disabled={mfaBusy||(!mfaVerified&&mfaCode.length!==6)}>{mfaBusy?'Verifying…':mfaVerified?'Retry opening workspace':'Verify and open workspace'}</button>
+      </form> : error ? (
         <>
           <Notice error>{error}</Notice>
           <Link to="/login" className="button">
@@ -1180,8 +1310,8 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
   const gps = () => {
     setError('');
     setFieldErrors((prev) => ({...prev, landmark: undefined}));
-    if (!navigator.geolocation) {
-      setError(t('error.location'));
+    if (!window.isSecureContext || !navigator.geolocation) {
+      setError(locationFailure());
       return;
     }
     const gen = ++gpsGen.current;
@@ -1195,15 +1325,15 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
           source: 'device_gps',
         };
         if (!usableLocation(location)) {
-          setError(t('error.location'));
+          setError(locationFailure());
           return;
         }
         change({location});
       },
-      () => {
-        if (gen === gpsGen.current) setError(t('error.location'));
+      (error) => {
+        if (gen === gpsGen.current) setError(locationFailure(error.code));
       },
-      {timeout: 8000, enableHighAccuracy: false},
+      locationOptions,
     );
   };
 
@@ -1323,18 +1453,22 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
               <p>{t('capture.limits')}</p>
             </div>
             <Photos files={draft.files} onChange={(files) => change({files})} />
-            <label className="upload-target">
-              {t('capture.choose')}
-              <input
-                type="file"
-                accept="image/jpeg,image/png"
-                multiple
-                onChange={(e) => {
-                  choosePhotos(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-            </label>
+            {nativeApp ? (
+              <PhotoSources onCamera={choosePhotos} onGallery={choosePhotos} />
+            ) : (
+              <label className="upload-target">
+                {t('capture.choose')}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  multiple
+                  onChange={(e) => {
+                    choosePhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            )}
             <div className="form-actions">
               <button type="button" className="button primary" onClick={() => setStep(2)}>
                 {t('action.continue')}
@@ -1418,6 +1552,7 @@ function Capture({user, onSaved}: {user: User; onSaved: () => void}) {
                       {t('action.removeLocation')}
                     </button>
                   </Notice>
+                  {clientGeo.status === 'unconfigured' && <Notice>Geofencing is unavailable because this site has no usable boundary on this device. Ask your administrator to configure a boundary in Settings and refresh site data. Your location can still be recorded.</Notice>}
                   {clientGeo.status !== 'unconfigured' && (
                     <Notice>
                       {clientGeo.status === 'inside_site'
@@ -1733,6 +1868,19 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
           </div>
         ))}
         {!d.files.length && !d.server?.media?.length && <p>{t('receipt.noPhoto')}</p>}
+        {nativeApp && d.files.some((f) => ['rejected', 'expired'].includes(f.state || '')) && (
+          <CameraInput
+            disabled={photoBusy}
+            onFiles={(list) => {
+              if (!list?.length) return;
+              setPhotoBusy(true);
+              void replacePhotos(d, toFiles(list))
+                .then(load)
+                .catch((err) => setError(err.message))
+                .finally(() => setPhotoBusy(false));
+            }}
+          />
+        )}
         {d.files.some((f) => ['rejected', 'expired'].includes(f.state || '')) && (
           <label>
             {t('receipt.replacePhotos')}
@@ -1969,23 +2117,36 @@ function Sync({
             !op.result &&
             op.state === 'blocked' &&
             op.files.some((f: LocalFile) => ['rejected', 'expired'].includes(f.state || '')) && (
-              <label>
-                {t('sync.replaceProof')}
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png"
-                  multiple
+              <>
+                <CameraInput
                   disabled={photoBusy}
-                  onChange={(e) => {
-                    if (!e.target.files?.length) return;
+                  onFiles={(list) => {
+                    if (!list?.length) return;
                     setPhotoBusy(true);
-                    void replaceResultPhotos(user.id, op.id, toFiles(e.target.files))
+                    void replaceResultPhotos(user.id, op.id, toFiles(list))
                       .then(() => setError(''))
                       .catch((err) => setError(err.message))
                       .finally(() => setPhotoBusy(false));
                   }}
                 />
-              </label>
+                <label>
+                  {t('sync.replaceProof')}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    multiple
+                    disabled={photoBusy}
+                    onChange={(e) => {
+                      if (!e.target.files?.length) return;
+                      setPhotoBusy(true);
+                      void replaceResultPhotos(user.id, op.id, toFiles(e.target.files))
+                        .then(() => setError(''))
+                        .catch((err) => setError(err.message))
+                        .finally(() => setPhotoBusy(false));
+                    }}
+                  />
+                </label>
+              </>
             )}
           {op.kind === 'result' && !op.result && op.state === 'blocked' && typeof op.last_status === 'number' && [409, 422].includes(op.last_status) && (
             <button
@@ -2353,7 +2514,20 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
     );
   }
 
+  if(task.kind==='maintenance')return <MaintenanceTask task={task} onChanged={()=>void load()}/>;
   const actionable = mayRecordTask(user, task) && (task.allowed_actions ? task.allowed_actions.includes(task.kind === 'inspection' ? 'inspections' : 'actions') : ['assigned', 'rework', 'in_progress'].includes(task.status));
+  const addTaskPhotos = (list: FileList | null) => {
+    try {
+      const next = [...files, ...toFiles(list)];
+      validatePhotos(next);
+      setFiles(next);
+      setError('');
+      if (fieldErrors.exception) setFieldErrors((prev) => ({...prev, exception: undefined}));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   return (
     <div className="field-content">
       <Link to="/app/tasks" className="back">
@@ -2470,29 +2644,41 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
 
         <Photos files={files} onChange={setFiles} />
 
-        <label>
-          {t('task.photos')}{' '}
-          <span className="optional">
-            {t('task.photoLimits')}{task.kind === 'mitigation' ? t('task.photoOrException') : ''}
-          </span>
-          <input
-            type="file"
-            accept="image/jpeg,image/png"
-            multiple
-            onChange={(e) => {
-              try {
-                const next = [...files, ...toFiles(e.target.files)];
-                validatePhotos(next);
-                setFiles(next);
-                setError('');
-                if (fieldErrors.exception) setFieldErrors((prev) => ({...prev, exception: undefined}));
-              } catch (err) {
-                setError((err as Error).message);
-              }
-              e.target.value = '';
-            }}
-          />
-        </label>
+        {nativeApp ? (
+          <div className="field-group">
+            <span className="field-label">
+              {t('task.photos')}{' '}
+              <span className="optional">
+                {t('task.photoLimits')}{task.kind === 'mitigation' ? t('task.photoOrException') : ''}
+              </span>
+            </span>
+            <PhotoSources onCamera={addTaskPhotos} onGallery={addTaskPhotos} />
+          </div>
+        ) : (
+          <label>
+            {t('task.photos')}{' '}
+            <span className="optional">
+              {t('task.photoLimits')}{task.kind === 'mitigation' ? t('task.photoOrException') : ''}
+            </span>
+            <input
+              type="file"
+              accept="image/jpeg,image/png"
+              multiple
+              onChange={(e) => {
+                try {
+                  const next = [...files, ...toFiles(e.target.files)];
+                  validatePhotos(next);
+                  setFiles(next);
+                  setError('');
+                  if (fieldErrors.exception) setFieldErrors((prev) => ({...prev, exception: undefined}));
+                } catch (err) {
+                  setError((err as Error).message);
+                }
+                e.target.value = '';
+              }}
+            />
+          </label>
+        )}
 
         {task.kind === 'mitigation' && (
           <div className="field-group">
@@ -2525,8 +2711,8 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
             type="button"
             className="button secondary"
             onClick={() => {
-              if (!navigator.geolocation) {
-                setError(t('error.location'));
+              if (!window.isSecureContext || !navigator.geolocation) {
+                setError(locationFailure());
                 return;
               }
               const gen = ++visitGpsGen.current;
@@ -2540,12 +2726,12 @@ function TaskDetail({user, id, onSaved}: {user: User; id: string; onSaved: () =>
                     source: 'device_gps',
                   };
                   if (usableLocation(loc)) setVisitLocation(loc);
-                  else setError(t('error.location'));
+                  else setError(locationFailure());
                 },
-                () => {
-                  if (gen === visitGpsGen.current) setError(t('error.location'));
+                (error) => {
+                  if (gen === visitGpsGen.current) setError(locationFailure(error.code));
                 },
-                {timeout: 8000, enableHighAccuracy: false},
+                locationOptions,
               );
             }}
           >
@@ -2660,6 +2846,7 @@ function Queue({user, onSiteChange}: {user: User; onSiteChange?: (name: string) 
           {busy ? 'Refreshing…' : 'Refresh'}
         </button>
       </Heading>
+      <LiveCorridorSensors siteId={site} onEvent={()=>void load()}/>
       <div className="queue-tools">
         {reviewerMemberships.length > 1 && (
           <label>
@@ -3500,13 +3687,18 @@ window.addEventListener(
   true,
 );
 
+// The Android app's own chrome is styled before first paint; the website never loads this sheet.
+if (import.meta.env.MODE === 'native') await import('./native.css');
+
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>
     <App />
   </AppErrorBoundary>,
 );
 
-if ('serviceWorker' in navigator) {
+if (import.meta.env.MODE === 'native') {
+  void import('./native').then((shell) => shell.startNativeShell());
+} else if ('serviceWorker' in navigator) {
   // A new worker now waits instead of evicting the shell under open tabs; the user chooses
   // when to switch, and only that explicit switch reloads the page.
   navigator.serviceWorker

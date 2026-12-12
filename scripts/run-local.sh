@@ -23,6 +23,8 @@ npm_without_secrets --prefix frontend ci
 npm_without_secrets --prefix frontend run build
 set -a
 source .runtime/env
+if [[ -f .runtime/local-google.env ]]; then source .runtime/local-google.env; fi
+if [[ -f .runtime/telegram.env ]]; then source .runtime/telegram.env; fi
 set +a
 container_cli="${SHIELD_CONTAINER_CLI:-}"
 if [[ -z "$container_cli" ]]; then

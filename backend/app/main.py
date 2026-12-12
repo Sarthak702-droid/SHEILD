@@ -14,7 +14,7 @@ from .db import transaction,one,rows,ROOT
 from . import supabase_auth
 from .object_store import configured_store
 from .models import Signup,PublicProfile,Login,Report,Review,InformationReply,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media,Explain
-from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL,require_capability,require_task,authorize_upload
+from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,native_origin,request_origin,LOCAL,require_capability,require_task,authorize_upload
 from .permissions import OPERATIONAL_ROLES,ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
 PRODUCTION=os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'
 app=FastAPI(title='SHIELD',version='0.1.0',docs_url=None if PRODUCTION else '/docs',redoc_url=None if PRODUCTION else '/redoc',openapi_url=None if PRODUCTION else '/openapi.json')
@@ -35,17 +35,27 @@ def envelope(x,request=None):return {'data':safe(x),'request_id':request.state.r
 @app.middleware('http')
 async def security(request,call_next):
     request.state.request_id=ident()
-    response=await call_next(request)
+    # App shell callers authenticate with the bearer token only: a cookie never counts for them.
+    native=native_origin(request)
+    if native:request.scope['headers']=[h for h in request.scope['headers'] if h[0]!=b'cookie']
+    # Cross-origin access exists for the app shell alone and never with credentials; every other
+    # origin gets no CORS answer, so the published site's cookies stay same-origin.
+    if native and request.method=='OPTIONS' and request.headers.get('access-control-request-method'):
+        response=Response(status_code=204,headers={'Access-Control-Allow-Methods':'GET, POST, PUT, DELETE','Access-Control-Allow-Headers':'Authorization, Content-Type, X-CSRF-Token, Idempotency-Key','Access-Control-Max-Age':'600'})
+    else:response=await call_next(request)
+    if native:
+        response.headers['Access-Control-Allow-Origin']=request_origin(request)
+        response.headers.add_vary_header('Origin')
     response.headers.update({'X-Request-ID':request.state.request_id,'X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Permissions-Policy':'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()'})
     if PRODUCTION:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
     # Intentional for Bearer callers: the SPA authenticates API calls with Authorization, but browser-initiated
     # <img>/navigation loads of signed /media/*/bytes URLs cannot send headers and rely on this HttpOnly cookie.
     # Minting is limited to the session bootstrap and media download-URL responses.
-    if getattr(request.state,'supabase_token',None) and response.status_code==200 and (request.url.path=='/api/v1/session' or (request.url.path.startswith('/api/v1/media/') and request.url.path.endswith('/download'))):
+    if not native and getattr(request.state,'supabase_token',None) and response.status_code==200 and (request.url.path=='/api/v1/session' or (request.url.path.startswith('/api/v1/media/') and request.url.path.endswith('/download'))):
         response.set_cookie('shield_supabase_session',request.state.supabase_token,httponly=True,secure=not LOCAL,samesite='strict',max_age=max(0,request.state.supabase_expires-int(time.time())),path='/')
     if request.url.path not in ['/docs','/redoc']:
-        response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://a.tile.openstreetmap.org https://b.tile.openstreetmap.org https://c.tile.openstreetmap.org; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        response.headers['Content-Security-Policy']=f"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://a.tile.openstreetmap.org https://b.tile.openstreetmap.org https://c.tile.openstreetmap.org; connect-src 'self' {supabase_auth.SUPABASE_URL if supabase_auth.AUTH_MODE=='supabase' or supabase_auth.LOCAL_GOOGLE_ENABLED else ''}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     print(json.dumps({'request_id':request.state.request_id,'method':request.method,'path':request.url.path,'status':response.status_code}),flush=True)
     return response
 @app.exception_handler(HTTPException)
@@ -59,6 +69,10 @@ from .extensions import router as extensions_router,feature_flags,date_bounds
 from .geofencing import router as geofencing_router,evaluate_report_geofence,nearest_sensitive_for_report,site_geofence_summary
 app.include_router(extensions_router)
 app.include_router(geofencing_router)
+from .telemetry import router as telemetry_router
+app.include_router(telemetry_router)
+from .local_google import router as local_google_router
+app.include_router(local_google_router)
 @app.get('/api/v1/health/live')
 def live():return {'status':'alive'}
 @app.get('/api/v1/health/ready')

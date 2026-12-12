@@ -17,6 +17,7 @@ AUTH_MODE = os.environ.get('AUTH_MODE', 'local')
 SUPABASE_URL = os.environ.get('SUPABASE_URL', '').rstrip('/')
 PUBLISHABLE_KEY = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '')
 GOOGLE_ENABLED = os.environ.get('SUPABASE_GOOGLE_ENABLED', 'false').lower() == 'true'
+LOCAL_GOOGLE_ENABLED = os.environ.get('SHIELD_LOCAL_GOOGLE_ENABLED') == '1'
 EMAIL_ENABLED = os.environ.get('SUPABASE_EMAIL_ENABLED', 'true').lower() == 'true'
 # Enable only after a code template and real sender delivery have been verified.
 EMAIL_OTP_ENABLED = os.environ.get('SUPABASE_EMAIL_OTP_ENABLED', 'false').lower() == 'true'
@@ -30,11 +31,13 @@ def validate_signing_key(value):
     return value
 
 def validate_configuration():
+    if LOCAL_GOOGLE_ENABLED and (AUTH_MODE!='local' or os.environ.get('SHIELD_LOCAL_DEMO')!='1'):
+        raise RuntimeError('Local Google sign-in requires local demo mode.')
     if AUTH_MODE not in {'local', 'supabase'}:
         raise RuntimeError('AUTH_MODE must be local or supabase.')
     if os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production' and AUTH_MODE!='supabase':
         raise RuntimeError('Production requires managed Supabase authentication.')
-    if AUTH_MODE != 'supabase':
+    if AUTH_MODE != 'supabase' and not LOCAL_GOOGLE_ENABLED:
         return
     validate_signing_key(os.environ.get('MEDIA_SIGNING_KEY',''))
     parsed = urlsplit(SUPABASE_URL)
@@ -57,6 +60,9 @@ validate_configuration()
 
 def public_config():
     if AUTH_MODE != 'supabase':
+        if LOCAL_GOOGLE_ENABLED:
+            return {'mode':'local','local_google_enabled':True,'google_enabled':True,
+                    'url':SUPABASE_URL,'publishable_key':PUBLISHABLE_KEY}
         return {'mode': 'local'}
     return {'mode': 'supabase', 'url': SUPABASE_URL, 'publishable_key': PUBLISHABLE_KEY,
             'google_enabled': GOOGLE_ENABLED, 'email_enabled': EMAIL_ENABLED,
@@ -94,7 +100,11 @@ def verified_identity(token):
             raise ValueError('Expired access token.')
     except (KeyError, ValueError, TypeError, IndexError):
         raise HTTPException(401, 'A verified, active Supabase session is required.') from None
-    return {'user_id': user_id, 'session_id': session_id, 'expires': expires, 'email':(user.get('email') or '').strip().lower(),'aal':claims.get('aal','aal1'),'mfa_enrolled':any(f.get('status')=='verified' for f in (user.get('factors') or []))}
+    email=(user.get('email') or '').strip().lower()
+    google_verified=any(i.get('provider')=='google' and (i.get('identity_data',{}).get('email') or '').lower()==email
+        and i.get('identity_data',{}).get('email_verified') is True for i in user.get('identities',[]))
+    return {'user_id': user_id, 'session_id': session_id, 'expires': expires, 'email':email,
+            'google_verified':google_verified,'aal':claims.get('aal','aal1'),'mfa_enrolled':any(f.get('status')=='verified' for f in (user.get('factors') or []))}
 
 def csrf_for(session_id, key):
     return hmac.new(key, ('supabase-csrf:' + str(session_id)).encode(), hashlib.sha256).hexdigest()
