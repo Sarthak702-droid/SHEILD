@@ -8,7 +8,8 @@ test('sensor demo: dust spike, fouling, maintenance and mobile strip',async({bro
   execFileSync(path.join(root,'.venv/bin/python'),['scripts/enable_demo_features.py'],{cwd:root});
   execFileSync(path.join(root,'.venv/bin/python'),['-c',`import os,psycopg
 with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
- c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) SELECT tenant_id,user_id,site_id,'hardware_partner' FROM memberships WHERE role='contractor' ON CONFLICT DO NOTHING")`],{cwd:root});
+ c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) SELECT tenant_id,user_id,site_id,'hardware_partner' FROM memberships WHERE role='contractor' ON CONFLICT DO NOTHING")
+ c.execute("INSERT INTO hardware_partners(tenant_id,site_id,user_id,amc_active,amc_reference,updated_by) SELECT tenant_id,site_id,user_id,true,'BROWSER TEST AMC',user_id FROM memberships WHERE role='contractor' ON CONFLICT DO NOTHING")`],{cwd:root});
   const adminContext=await browser.newContext(),reviewContext=await browser.newContext(),partnerContext=await browser.newContext();
   const admin=await adminContext.newPage(),review=await reviewContext.newPage(),partner=await partnerContext.newPage();
   try{
@@ -30,7 +31,7 @@ with psycopg.connect(os.environ['ADMIN_DATABASE_URL']) as c:
     await expect(strip.getByText('Dust Spike',{exact:true})).toBeVisible();
     await review.screenshot({path:path.join(root,'.runtime/sensor-demo-desktop.png'),fullPage:true});
     for(let i=1;i<4;i++)await reading(i);
-    const fault=await reading(4);expect(fault.event.task_id).toBeTruthy();
+    const fault=await reading(4);expect(fault.event.task_id).toBeTruthy();expect(fault.event.case_id).toBeNull();
     await expect(strip.getByText('Needs Cleaning',{exact:true})).toBeVisible({timeout:20000});
     await review.setViewportSize({width:360,height:800});
     expect(await review.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

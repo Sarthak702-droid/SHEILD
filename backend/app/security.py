@@ -83,7 +83,7 @@ def authorized_transaction(u,**options):
         sites=sorted({str(m['site_id']) for m in u['memberships']})
         request=u.get('request')
         path=request.url.path if request else ''
-        administer=bool(request and request.method not in ('GET','HEAD','OPTIONS') and any(part in path for part in ('/access','/configuration','/invitations','/geofence','/sensitive-places')))
+        administer=bool(request and request.method not in ('GET','HEAD','OPTIONS') and any(part in path for part in ('/access','/configuration','/invitations','/geofence','/sensitive-places','/hardware-partners','/maintenance-tasks','/sensors')))
         lock='pg_advisory_xact_lock' if administer else 'pg_advisory_xact_lock_shared'
         for site in sites:
             c.execute('SELECT '+lock+'(hashtextextended(%s,0))',('access:'+site,))
@@ -130,7 +130,7 @@ def can_case(c,u,case):
     if 'reviewer' in roles(u,case['site_id']):return
     r=resource(c,'reports',case['primary_report_id'])
     if r['reporter_id']==u['id'] and operational(u,case['site_id']):return
-    if any(assigned_task(u,t) for t in rows(c,'SELECT * FROM tasks WHERE case_id=%s AND assignee_id=%s',(case['id'],u['id']))):return
+    if any(t['kind']!='maintenance' and assigned_task(u,t) for t in rows(c,'SELECT * FROM tasks WHERE case_id=%s AND assignee_id=%s',(case['id'],u['id']))):return
     fail(404,'This record is not available in your scope.')
 def can_report(c,u,r):
     if r['reporter_id']==u['id'] and operational(u,r['site_id']):return

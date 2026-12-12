@@ -1,7 +1,7 @@
 import {useEffect, useState, useRef, type FormEvent} from 'react';
 import {api, post, type User} from './api';
 import {roleLabels, sitesFor} from './permissions';
-import {ConfigurationEditor} from './admin-p1';
+import {ConfigurationEditor,HardwarePartnerPanel} from './admin-p1';
 import {CreateUser} from './create-user';
 
 const permissionLabels: Record<string, string> = {
@@ -85,7 +85,7 @@ export function AccessWorkspace({user, settings, onSiteChange}: {user: User; set
       <ConfigurationEditor key={site} site={site} user={user}/>
     </>}
     {data && !settings && <>
-      <CreateUser key={site} site={site} user={user} onCreated={() => setRevision(x => x + 1)}/>
+      <HardwarePartnerPanel key={'hardware-'+site} site={site}/><CreateUser key={site} site={site} user={user} onCreated={() => setRevision(x => x + 1)}/>
       <section className="panel">
         <h2>User accounts</h2><button className="button secondary" disabled={busy} onClick={()=>setRevision(x=>x+1)}>Refresh accounts</button>
         <form className="access-search" onSubmit={e => {e.preventDefault(); setCursor(''); setSearch(query.trim())}}><label>Find a user account<input value={query} maxLength={200} onChange={e => setQuery(e.target.value)} placeholder="Name or email" /></label><button className="button secondary" disabled={busy}>Search</button></form>

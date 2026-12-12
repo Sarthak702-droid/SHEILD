@@ -198,14 +198,20 @@ def sensor_case(c,u,device,body,status):
          geo['geofence_status'],geo['boundary_distance_m'],geo['nearest_sensitive_id'],geo['nearest_sensitive_m']))
     c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) VALUES(%s,%s,%s,%s)',(cid,u['tenant_id'],body.site_id,rid))
     event(c,u,resource(c,'cases',cid),status,{'device_id':str(body.device_id),'reading_id':str(body.id),'source':device['source'],'simulated_event':body.simulated_event})
-    tid=None
-    if status=='fouled_sensor':
-        partner=one(c,"SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.site_id=%s AND m.role='hardware_partner' AND m.active AND u.active ORDER BY m.user_id LIMIT 1",(body.site_id,))
-        if partner:
-            tid=ident()
-            c.execute("INSERT INTO tasks(id,tenant_id,site_id,case_id,assignee_id,kind,due_at,instructions) VALUES(%s,%s,%s,%s,%s,'maintenance',now()+interval '2 hours',%s)",
-                (tid,u['tenant_id'],body.site_id,cid,partner['user_id'],'Inspect and clean sensor '+device['name']+'. Verify fresh varied readings after servicing; do not treat a stuck reading as pollution evidence.'))
-    return cid,tid
+    return cid,None
+
+
+def maintenance_ticket(c,u,device,body):
+    partner=one(c,"""SELECT p.user_id FROM hardware_partners p JOIN memberships m ON m.user_id=p.user_id AND m.site_id=p.site_id
+        JOIN users u ON u.id=p.user_id WHERE p.site_id=%s AND p.amc_active AND m.active AND m.role='hardware_partner' AND u.active ORDER BY p.user_id LIMIT 1""",(body.site_id,))
+    tid=ident()
+    c.execute("""INSERT INTO tasks(id,tenant_id,site_id,sensor_device_id,assignee_id,kind,due_at,instructions)
+        VALUES(%s,%s,%s,%s,%s,'maintenance',now()+interval '2 hours',%s)""",
+        (tid,u['tenant_id'],body.site_id,body.device_id,partner['user_id'] if partner else None,
+         'Inspect and clean sensor '+device['name']+'. Verify fresh varied readings after servicing. Sensor fault only; no pollution case.'))
+    c.execute("INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,'sensor_maintenance_created',%s,%s)",
+        (ident(),u['tenant_id'],u['id'],tid,u['request'].state.request_id))
+    return None,tid
 
 @router.post('/ingest/telemetry')
 def ingest_device(body: SensorReading, request:Request):
@@ -233,7 +239,7 @@ def ingest_device(body: SensorReading, request:Request):
             (body.id,u['tenant_id'],body.site_id,body.device_id,body.longitude,body.latitude,body.pm25,body.pm10,status,body.recorded_at,body.source_time,body.simulated_event,hash_))
         incident=None
         if status!='ok' and (not recent or recent[0]['status']!=status):
-            cid,tid=sensor_case(c,u,device,body,status);eid=ident()
+            cid,tid=(maintenance_ticket(c,u,device,body) if status=='fouled_sensor' else sensor_case(c,u,device,body,status));eid=ident()
             c.execute('INSERT INTO sensor_events(id,tenant_id,site_id,device_id,reading_id,case_id,task_id,kind) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(eid,u['tenant_id'],body.site_id,body.device_id,body.id,cid,tid,status))
             incident={'id':eid,'case_id':cid,'task_id':tid,'alert_status':'pending'}
     return {'data':safe({'id':body.id,'status':status,'event':incident})}
@@ -277,13 +283,75 @@ def complete_maintenance(task_id:uuid.UUID,body:MaintenanceResult,request:Reques
     with authorized_transaction(u) as c:
         task=resource(c,'tasks',task_id);require_task(u,task)
         require_capability(u,task['site_id'],'sensor.maintain')
+        if not one(c,'SELECT 1 FROM hardware_partners WHERE site_id=%s AND user_id=%s AND amc_active',(task['site_id'],u['id'])):fail(403,'An active site AMC is required for sensor maintenance.')
         def perform():
             current=one(c,'SELECT * FROM tasks WHERE id=%s FOR UPDATE',(task_id,))
             if current['kind']!='maintenance' or current['version']!=body.expected_version or current['status'] not in ('assigned','in_progress','rework'):fail(409,'Maintenance task changed; refresh before sending.')
-            case=resource(c,'cases',current['case_id']);case=lock_case(c,case['id'],case['version'])
             c.execute("UPDATE tasks SET status='accepted',version=version+1 WHERE id=%s",(task_id,))
-            c.execute("INSERT INTO results(id,tenant_id,case_id,task_id,actor_id,kind,payload) VALUES(%s,%s,%s,%s,%s,'maintenance',%s)",(ident(),u['tenant_id'],case['id'],task_id,u['id'],Jsonb(body.model_dump(mode='json'))))
-            advance(c,case,case['status']);event(c,u,case,'sensor_maintenance_recorded',{'task_id':str(task_id),'note':body.note,'notice':'Fresh readings required to verify sensor recovery.'})
+            c.execute('INSERT INTO sensor_maintenance_results(id,tenant_id,site_id,task_id,actor_id,payload) VALUES(%s,%s,%s,%s,%s,%s)',
+                (ident(),u['tenant_id'],current['site_id'],task_id,u['id'],Jsonb(body.model_dump(mode='json'))))
+            c.execute("INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,'sensor_maintenance_recorded',%s,%s)",
+                (ident(),u['tenant_id'],u['id'],task_id,request.state.request_id))
             return {'task_id':str(task_id),'status':'accepted','version':current['version']+1}
+        result=command(c,u,request,body.model_dump(mode='json'),perform)
+    return {'data':result}
+
+class HardwarePartnerChange(Strict):
+    user_id:uuid.UUID
+    expected_version:int=Field(ge=0)
+    amc_active:bool
+    amc_reference:str=Field(max_length=200)
+    reason:str=Field(min_length=5,max_length=2000)
+
+@router.get('/sites/{site_id}/hardware-partners')
+def hardware_partners(site_id:uuid.UUID,u=Depends(actor)):
+    require_capability(u,site_id,'access.manage')
+    with authorized_transaction(u) as c:
+        candidates=rows(c,"""SELECT u.id,u.display_name,u.identifier,COALESCE(p.version,0) version,
+            COALESCE(p.amc_active,false) amc_active,COALESCE(p.amc_reference,'') amc_reference
+            FROM memberships m JOIN users u ON u.id=m.user_id LEFT JOIN hardware_partners p ON p.user_id=u.id AND p.site_id=m.site_id
+            WHERE m.site_id=%s AND m.role='hardware_partner' AND m.active AND u.active ORDER BY u.display_name LIMIT 100""",(site_id,))
+        tasks=rows(c,"""SELECT t.id,t.version,t.status,t.assignee_id,d.name FROM tasks t JOIN sensor_devices d ON d.id=t.sensor_device_id
+            WHERE t.site_id=%s AND t.kind='maintenance' AND t.status IN ('assigned','in_progress','rework') ORDER BY t.due_at LIMIT 100""",(site_id,))
+    return {'data':safe({'partners':[p for p in candidates if p['amc_active']],'candidates':candidates,'tasks':tasks})}
+
+@router.post('/sites/{site_id}/hardware-partners')
+def update_hardware_partner(site_id:uuid.UUID,body:HardwarePartnerChange,request:Request,u=Depends(actor)):
+    require_capability(u,site_id,'access.manage')
+    if not body.reason.strip() or (body.amc_active and not body.amc_reference.strip()):fail(422,'An active AMC requires a reference and a nonblank reason.')
+    with authorized_transaction(u) as c:
+        def perform():
+            if not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.site_id=%s AND m.user_id=%s AND m.role='hardware_partner' AND m.active AND u.active",(site_id,body.user_id)):
+                fail(422,'Assign an active hardware-partner site membership first.')
+            old=one(c,'SELECT version FROM hardware_partners WHERE site_id=%s AND user_id=%s FOR UPDATE',(site_id,body.user_id))
+            if (old['version'] if old else 0)!=body.expected_version:fail(409,'Partner record changed. Refresh before saving.')
+            version=body.expected_version+1
+            c.execute('''INSERT INTO hardware_partners(tenant_id,site_id,user_id,amc_active,amc_reference,updated_by,version)
+                VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(tenant_id,site_id,user_id) DO UPDATE SET
+                amc_active=excluded.amc_active,amc_reference=excluded.amc_reference,updated_by=excluded.updated_by,version=excluded.version,updated_at=now()''',
+                (u['tenant_id'],site_id,body.user_id,body.amc_active,body.amc_reference.strip(),u['id'],version))
+            c.execute("INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,'hardware_partner_amc_changed',%s,%s)",(ident(),u['tenant_id'],u['id'],body.user_id,request.state.request_id))
+            return {'version':version}
+        result=command(c,u,request,body.model_dump(mode='json'),perform)
+    return {'data':result}
+
+class MaintenanceAssignment(Version):
+    assignee_id:uuid.UUID
+    reason:str=Field(min_length=5,max_length=2000)
+
+@router.post('/sites/{site_id}/maintenance-tasks/{task_id}/assign')
+def assign_maintenance(site_id:uuid.UUID,task_id:uuid.UUID,body:MaintenanceAssignment,request:Request,u=Depends(actor)):
+    require_capability(u,site_id,'access.manage')
+    with authorized_transaction(u) as c:
+        def perform():
+            t=one(c,'SELECT * FROM tasks WHERE id=%s AND site_id=%s FOR UPDATE',(task_id,site_id))
+            if not t or t['kind']!='maintenance':fail(404,'Maintenance ticket not available.')
+            if t['version']!=body.expected_version or t['status'] not in ('assigned','rework','in_progress'):fail(409,'Ticket changed. Refresh before assignment.')
+            if not one(c,"""SELECT 1 FROM hardware_partners p JOIN memberships m ON m.user_id=p.user_id AND m.site_id=p.site_id
+                JOIN users u ON u.id=p.user_id WHERE p.site_id=%s AND p.user_id=%s AND p.amc_active AND m.role='hardware_partner' AND m.active AND u.active""",(site_id,body.assignee_id)):
+                fail(422,'Select an active AMC hardware partner at this site.')
+            c.execute('UPDATE tasks SET assignee_id=%s,version=version+1 WHERE id=%s',(body.assignee_id,task_id))
+            c.execute("INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,'sensor_maintenance_assigned',%s,%s)",(ident(),u['tenant_id'],u['id'],task_id,request.state.request_id))
+            return {'task_id':str(task_id),'version':t['version']+1}
         result=command(c,u,request,body.model_dump(mode='json'),perform)
     return {'data':result}

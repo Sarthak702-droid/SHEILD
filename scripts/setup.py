@@ -115,7 +115,8 @@ def configure(admin_dsn,passwords,seed_demo):
                 c.execute('GRANT SELECT,INSERT,UPDATE ON sessions,login_attempts,devices,cases,tasks,media_assets,jobs TO shield_app')
                 c.execute('GRANT SELECT,INSERT,UPDATE ON telemetry_roads,telemetry_incidents TO shield_app')
                 c.execute('GRANT SELECT,INSERT,UPDATE ON sensor_devices,sensor_events TO shield_app')
-                c.execute('GRANT SELECT,INSERT ON sensor_readings TO shield_app')
+                c.execute('GRANT SELECT,INSERT ON sensor_readings,sensor_maintenance_results TO shield_app')
+                c.execute('GRANT SELECT,INSERT,UPDATE ON hardware_partners TO shield_app')
                 c.execute('GRANT SELECT,INSERT ON reports,results,evidence_links,case_events,audit_events,sync_operations,change_log TO shield_app')
         tables=['sites','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log']
         for table in tables:

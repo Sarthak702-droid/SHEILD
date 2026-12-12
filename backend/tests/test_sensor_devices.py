@@ -15,11 +15,15 @@ def sensor(monkeypatch):
     device=uuid.uuid4();key='test-device-key-'+uuid.uuid4().hex
     with admin() as c:
         c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'hardware_partner') ON CONFLICT DO NOTHING",(TENANT,USER['contractor']['id'],SITE))
+        c.execute("INSERT INTO hardware_partners(tenant_id,site_id,user_id,amc_active,amc_reference,updated_by) VALUES(%s,%s,%s,true,'TEST AMC',%s) ON CONFLICT(tenant_id,site_id,user_id) DO UPDATE SET amc_active=true",(TENANT,SITE,USER['contractor']['id'],USER['admin']['id']))
         c.execute("INSERT INTO sensor_devices(id,tenant_id,site_id,name,key_hash,reporter_id,source) VALUES(%s,%s,%s,'Test virtual sensor',%s,%s,'virtual_open_meteo')",(device,TENANT,SITE,hashlib.sha256(key.encode()).hexdigest(),USER['reporter']['id']))
     monkeypatch.setattr(telemetry,'corridor_baseline',lambda:{'available':False,'locations':[]})
     yield device,key
     with admin() as c:
         c.execute('DELETE FROM sensor_events WHERE device_id=%s',(device,))
+        c.execute('DELETE FROM sensor_maintenance_results WHERE task_id IN (SELECT id FROM tasks WHERE sensor_device_id=%s)',(device,))
+        c.execute('DELETE FROM tasks WHERE sensor_device_id=%s',(device,))
+        c.execute('DELETE FROM hardware_partners WHERE user_id=%s',(USER['contractor']['id'],))
         c.execute('DELETE FROM sensor_readings WHERE device_id=%s',(device,))
         c.execute('DELETE FROM sensor_devices WHERE id=%s',(device,))
         c.execute("DELETE FROM memberships WHERE user_id=%s AND role='hardware_partner'",(USER['contractor']['id'],))
@@ -54,11 +58,15 @@ def test_spike_to_fouling_maintenance_and_recovery(sensor,monkeypatch):
         records.append(response.json()['data'])
     assert [r['status'] for r in records]==['dust_spike']*4+['fouled_sensor']
     assert records[0]['event']['case_id'] and records[4]['event']['task_id']
+    assert records[4]['event']['case_id'] is None
     assert all(r['event'] is None for r in records[1:4])
     assert send(sensor,payload(sensor[0],330,5)).json()['data']['event'] is None
     partner=login('contractor');tid=records[4]['event']['task_id']
     detail=partner.get('/api/v1/tasks/'+tid);assert detail.status_code==200,detail.text
     assert detail.json()['data']['allowed_actions']==['maintenance']
+    assert detail.json()['data']['case_id'] is None
+    assert partner.get('/api/v1/cases/'+records[0]['event']['case_id']).status_code==404
+    assert login('reviewer').get('/api/v1/tasks/'+tid).status_code==404
     result=post(partner,'/tasks/'+tid+'/maintenance',{'expected_version':1,'note':'Cleaned inlet; awaiting varied readings.'})
     assert result['status']=='accepted'
     assert login('reporter').get('/api/v1/tasks/'+tid).status_code==404

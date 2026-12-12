@@ -131,19 +131,23 @@ def tenant_ids():
 def process_sensor_alert(tenant):
     """Commit a single-delivery claim before contacting Telegram; never hold a DB lease across HTTP."""
     token=os.environ.get('SHIELD_TELEGRAM_BOT_TOKEN','')
-    chat=os.environ.get('SHIELD_TELEGRAM_CHAT_ID','')
-    if not token or not chat:return False
+    reviewer_chat=os.environ.get('SHIELD_TELEGRAM_REVIEWER_CHAT_ID',os.environ.get('SHIELD_TELEGRAM_CHAT_ID',''))
+    hardware_chat=os.environ.get('SHIELD_TELEGRAM_HARDWARE_CHAT_ID','')
+    if not token or not (reviewer_chat or hardware_chat):return False
     with transaction(tenant) as c:
         item=one(c,"""SELECT e.*,d.name,d.source FROM sensor_events e JOIN sensor_devices d ON d.id=e.device_id
-            WHERE e.alert_status='pending' ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1""")
+            WHERE e.alert_status='pending' AND ((e.kind='dust_spike' AND %s<>'') OR (e.kind='fouled_sensor' AND %s<>''))
+            ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1""",(reviewer_chat,hardware_chat))
         if not item:return False
         c.execute("UPDATE sensor_events SET alert_status='sending' WHERE id=%s",(item['id'],))
     status='failed'
     try:
+        maintenance=item['kind']=='fouled_sensor'
+        chat=hardware_chat if maintenance else reviewer_chat
         warning='DEMO / VIRTUAL MODEL FEED' if item['source']=='virtual_open_meteo' else 'DEVICE ALERT — VERIFY ON SITE'
-        message=(f'SHIELD · {warning}\n'+('Needs Cleaning: fouled_sensor' if item['kind']=='fouled_sensor' else 'Dust Spike: high inspection priority')+
-            f'\nSensor: {item["name"]}\nCase: {item["case_id"]}\n'+
-            (f'Maintenance task: {item["task_id"]}' if item['task_id'] else 'Awaiting human review / assignment.'))
+        message=(f'SHIELD · {warning}\nRecipient role: '+('Hardware partner' if maintenance else 'Reviewer')+'\n'+
+            ('Needs Cleaning: fouled_sensor' if maintenance else 'Dust Spike: high inspection priority')+
+            f'\nSensor: {item["name"]}\n'+(f'Maintenance ticket: {item["task_id"]}' if maintenance else f'Case: {item["case_id"]}'))
         response=httpx.post(f'https://api.telegram.org/bot{token}/sendMessage',json={'chat_id':chat,'text':message},timeout=8)
         response.raise_for_status()
         if response.json().get('ok') is True:status='sent'

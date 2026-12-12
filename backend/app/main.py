@@ -469,13 +469,18 @@ def mitigation(case_id:uuid.UUID,body:Mitigation,request:Request,u=Depends(actor
 def tasks(request:Request,mine:bool=True,u=Depends(actor)):
     if not mine:fail(403,'Only your assigned tasks are available here.')
     with authorized_transaction(u) as c:
-        rs=rows(c,"SELECT t.*,r.landmark_text,r.category,c.version AS case_version,c.primary_report_id FROM tasks t JOIN cases c ON c.id=t.case_id JOIN reports r ON r.id=c.primary_report_id WHERE t.assignee_id=%s AND t.status!='blocked' ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
+        rs=rows(c,"SELECT t.*,COALESCE(d.name,r.landmark_text) landmark_text,COALESCE(r.category,'sensor_maintenance') category,c.version AS case_version,c.primary_report_id FROM tasks t LEFT JOIN cases c ON c.id=t.case_id LEFT JOIN reports r ON r.id=c.primary_report_id LEFT JOIN sensor_devices d ON d.id=t.sensor_device_id WHERE t.assignee_id=%s AND t.status!='blocked' ORDER BY CASE WHEN t.status IN ('submitted','accepted') THEN 1 ELSE 0 END,t.due_at,t.id LIMIT 100",(u['id'],))
         rs=[x for x in rs if assigned_task(u,x)]
     return envelope(rs,request)
 @app.get('/api/v1/tasks/{task_id}')
 def task_get(task_id:uuid.UUID,request:Request,u=Depends(actor)):
     with authorized_transaction(u) as c:
         t=resource(c,'tasks',task_id)
+        if t['kind']=='maintenance':
+            if not assigned_task(u,t) and not permits(u,t['site_id'],'access.manage'):fail(404,'Task not available.')
+            sensor=resource(c,'sensor_devices',t['sensor_device_id'])
+            t.update(landmark_text=sensor['name'],media=[],allowed_actions=task_actions(u,t,None))
+            return envelope(t,request)
         if not assigned_task(u,t) and not permits(u,t['site_id'],'case.review'):fail(404,'Task not available.')
         ca=resource(c,'cases',t['case_id']);r=resource(c,'reports',ca['primary_report_id'])
         t.update(case_version=ca['version'],case_status=ca['status'],primary_report_id=r['id'],landmark_text=r['landmark_text'])

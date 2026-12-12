@@ -68,7 +68,7 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_information_requests.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_public_signup.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
-            for suffix in ('*_geofence_governance.sql','*_case_links_canonical_unique.sql','*_security_hardening.sql','*_admin_onboarding.sql','*_telemetry.sql','*_sensor_devices.sql','*_maintenance_results.sql','*_local_google_signin.sql'):
+            for suffix in ('*_geofence_governance.sql','*_case_links_canonical_unique.sql','*_security_hardening.sql','*_admin_onboarding.sql','*_telemetry.sql','*_sensor_devices.sql','*_maintenance_results.sql','*_local_google_signin.sql','*_sensor_maintenance_rbac.sql'):
                 connection.execute(next((ROOT/'supabase/migrations').glob(suffix)).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
@@ -295,7 +295,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
         leaked=connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'").fetchone()[0]
         assert leaked==0
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==42 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==44 and all(row[1] and row[2] for row in checks)
         constraints={row[0] for row in connection.execute("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='shield' AND c.contype='c'").fetchall()}
         assert {'jobs_status_check','jobs_kind_check','media_assets_mime_check','results_kind_check'}<=constraints
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
@@ -899,7 +899,7 @@ def test_current_application_archive_restores_all_forced_rls_tables(isolated_ide
     monkeypatch.setattr(recovery,'crypt',lambda src,dst,key,decrypt=False:shutil.copyfile(src,dst))
     work=tmp_path/'drill';work.mkdir()
     result=recovery.verify_local(os.environ['ADMIN_DATABASE_URL'],archive,b'synthetic-fixture',work,allow_unsigned=True)
-    assert result['status']=='passed' and result['rls_tables']==37
+    assert result['status']=='passed' and result['rls_tables']==44
     assert result['counts']['information_requests']==0 and result['counts']['location_corrections']==0 and result['counts']['geofence_proposals']==0
 
 
