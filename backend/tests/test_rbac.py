@@ -8,7 +8,7 @@ from test_m0 import login, report, post, admin, USER, SITE, TENANT, reviewed_ass
 def actor(*memberships, id='actor'):
     return {'id':id,'memberships':[{'site_id':site,'role':role} for site,role in memberships]}
 
-@pytest.mark.parametrize('role,route', [('reporter','/app/report'),('inspector','/app/tasks'),('contractor','/app/tasks'),('reviewer','/console/review'),('tenant_admin','/console/access'),('unknown','/app')])
+@pytest.mark.parametrize('role,route', [('reporter','/app/report'),('inspector','/app/tasks'),('contractor','/app/tasks'),('reviewer','/console/review'),('tenant_admin','/console/access'),('unknown','/dashboard')])
 def test_role_destinations_and_no_implicit_admin_authority(role,route):
     user=actor(('A',role))
     assert default_route(user)==route

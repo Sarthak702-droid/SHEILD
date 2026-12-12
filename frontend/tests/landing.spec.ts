@@ -5,6 +5,37 @@ const landingOn = (page: Page) =>
   page.route('**/api/v1/public/config', (r) => r.fulfill({json: {data: {public_landing: true}}}));
 
 test.describe('Public landing page', () => {
+  test.beforeEach(async ({page}) => {
+    await page.route('**/api/v1/auth/config', r => r.fulfill({json: {data: {mode: 'local'}}}));
+    await page.route('**/api/v1/session/status', r => r.fulfill({json: {data: {authenticated: false}}}));
+  });
+
+  test('landing, sign-in and public signup stay connected on desktop and mobile', async ({page}) => {
+    await landingOn(page);
+    for (const width of [1440, 1024, 375]) {
+      await page.setViewportSize({width, height: 900});
+      await page.goto('/');
+      if (width < 1024) await page.getByRole('button', {name: 'Menu', exact: true}).click();
+      await page.getByRole('banner').getByRole('link', {name: 'Sign up', exact: true}).click();
+      await expect(page).toHaveURL('/signup');
+      await expect(page.getByRole('heading', {name: 'Sign up for SHIELD'})).toBeVisible();
+      await expect(page.getByLabel('Full name', {exact: true})).toBeVisible();
+      await page.reload();
+      await expect(page.getByRole('heading', {name: 'Sign up for SHIELD'})).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+      await page.getByRole('link', {name: 'Already have an account? Sign in', exact: true}).click();
+      await expect(page).toHaveURL('/login');
+      await expect(page.getByRole('heading', {name: 'Sign in to SHIELD', exact: true})).toBeVisible();
+      await page.getByRole('link', {name: 'New to SHIELD? Sign up', exact: true}).click();
+      await expect(page).toHaveURL('/signup');
+      await page.goBack();
+      await expect(page).toHaveURL('/login');
+      await page.getByRole('link', {name: 'Back to home', exact: true}).click();
+      await expect(page).toHaveURL('/');
+      await expect(page.getByRole('heading', {level: 1})).toContainText('Prove what happened next.');
+    }
+  });
+
   test('L01 renders at / with product-grounded sections and working primary routes', async ({page}) => {
     await landingOn(page);
     await page.goto('/');

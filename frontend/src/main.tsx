@@ -23,6 +23,8 @@ import {ApiError, api, getSession, getSessionStatus, originalPhotoURL, post, typ
 import {authClient, authConfig, authorization, clearProviderSession} from './auth';
 import {en, english, englishStatus, odia, isOdia, localize, setLanguage, statusText, t, useLanguage, type Language, type MessageKey} from './i18n';
 import {Login} from './login';
+import {Signup} from './signup';
+import {publicSession} from './public-auth';
 import {AccountSecurity} from './account-security';
 import {can, defaultRoute, sitesFor, roleLabels, mayRecordTask} from './permissions';
 import {AccessWorkspace} from './access';
@@ -415,7 +417,7 @@ function App() {
   }, [user]);
   useEffect(() => {
     if (loading) return;
-    if (user && (path === '/' || path === '/about' || path === '/app' || path === '/dashboard')) {
+    if (user && (path === '/' || path === '/about' || path === '/app' || path === '/signup')) {
       go(defaultRoute(user));
       return;
     }
@@ -446,7 +448,7 @@ function App() {
       setNotice({text: t('shell.prepareFailed'), error: false}),
     );
     reload();
-    go(defaultRoute(u));
+    go('/dashboard');
   };
 
   const signingOut = useRef(false);
@@ -614,6 +616,8 @@ function App() {
 
   const loginLinks = (
     <>
+      <Link to="/">Back to home</Link>
+      <Link to="/signup">New to SHIELD? Sign up</Link>
       <Link to="/help">Need help?</Link>
       <Link to="/privacy">Privacy &amp; demo notice</Link>
     </>
@@ -624,6 +628,13 @@ function App() {
     content = <InfoPage privacy={path === '/privacy'} />;
   } else if (path === '/auth/callback') {
     content = <AuthCallback onLogin={signIn} />;
+  } else if (path === '/signup') {
+    content = (
+      <Signup
+        onLogin={signIn}
+        links={<><Link to="/">Back to home</Link><Link to="/login">Already have an account? Sign in</Link><Link to="/help">Need help?</Link><Link to="/privacy">Privacy &amp; demo notice</Link></>}
+      />
+    );
   } else if (path === '/login' || !user) {
     content = (
       <Login
@@ -656,6 +667,22 @@ function App() {
           setUser(u);
         }}
       />
+    );
+  } else if (path === '/dashboard') {
+    content = (
+      <div className="reading">
+        <Heading title="Your dashboard" sub={`Welcome, ${user.display_name}.`} />
+        <section className="panel">
+          <h2>Your SHIELD account</h2>
+          <p>{user.identifier}</p>
+          {user.memberships.length ? <p>Open your assigned workspace to continue your work.</p> : <p>Your account is ready. Your personal dashboard is private. Site workspaces appear here when you join an authorized team.</p>}
+          <div className="form-links">
+            {user.memberships.length > 0 && <Link to={defaultRoute(user)} className="button primary">Open my workspace</Link>}
+            <Link to="/account/security" className="button">Manage account security</Link>
+            <Link to="/help" className="button">Help and safe capture</Link>
+          </div>
+        </section>
+      </div>
     );
   } else if (!isField && !isReviewer && !isAdmin && !canSettings) {
     content = (
@@ -748,6 +775,7 @@ function App() {
           )}
           {user && (
             <>
+              <Link to="/dashboard">Dashboard</Link>
               <Link to="/account/security">{tr('shell.accountSecurity')}</Link>
               <span className={'connection ' + (!online ? 'offline' : '')}>
                 {online ? tr('shell.connected') : tr('shell.offline')} · {tr('shell.pending', {n: pending})}
@@ -938,12 +966,15 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
       try {
         const params=new URLSearchParams(location.search),fragment=new URLSearchParams(location.hash.slice(1));
         const code=params.get('code');const isInvite=params.get('type')==='invite'||fragment.get('type')==='invite';
+        const emailToken=params.get('token_hash');
+        const isEmailConfirmation=params.get('type')==='email' && Boolean(emailToken);
         history.replaceState({}, '', location.pathname);
-        if (!code && !isInvite) throw new Error('The sign-in link is missing or expired. Start sign-in again in this browser.');
+        if (!code && !isInvite && !isEmailConfirmation) throw new Error('The sign-in link is missing or expired. Start sign-in again in this browser.');
         const client = await authClient();
         if (!client) throw new Error('Hosted sign-in is not configured.');
         let result;
         if(code)result=await client.auth.exchangeCodeForSession(code);
+        else if(isEmailConfirmation)result=await client.auth.verifyOtp({token_hash:emailToken!,type:'email'});
         else if(params.get('token_hash'))result=await client.auth.verifyOtp({token_hash:params.get('token_hash')!,type:'invite'});
         else if(fragment.get('access_token')&&fragment.get('refresh_token'))result=await client.auth.setSession({access_token:fragment.get('access_token')!,refresh_token:fragment.get('refresh_token')!});
         else if(isInvite&&(await client.auth.getSession()).data.session)result={error:null};
@@ -960,7 +991,8 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
         let sessionUser;
         try{sessionUser=await getSession()}catch(error){
           if(error instanceof ApiError&&error.status===403){let preview;try{preview=(await api('/invitations/preview')).data}catch{}if(preview){if(active)setInvitation(preview);return;}}
-          throw error;
+          if(error instanceof ApiError&&error.status===403) sessionUser=await publicSession();
+          else throw error;
         }
         if (!active) {
           await clearProviderSession().catch(() => {});

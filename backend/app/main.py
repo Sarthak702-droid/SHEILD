@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from .db import transaction,one,rows,ROOT
 from . import supabase_auth
 from .object_store import configured_store
-from .models import Login,Report,Review,InformationReply,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media,Explain
+from .models import Signup,PublicProfile,Login,Report,Review,InformationReply,Assign,Mitigation,Inspection,Action,Closure,Decision,Reopen,Media,Explain
 from .security import actor,fail,ident,safe,digest,roles,operational,require,resource,can_case,can_report,can_media,event,lock_case,advance,command,command_replay,signed_url,verify_url,check_origin,LOCAL,require_capability,require_task,authorize_upload
 from .permissions import OPERATIONAL_ROLES,ROLE_CAPABILITIES, ROLE_LABELS, TASK_ROLES, capabilities, permits, assigned_task, case_actions, task_actions, default_route
 PRODUCTION=os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'
@@ -132,6 +132,46 @@ def login(body:Login,request:Request,response:Response):
         c.execute('INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES(%s,%s,%s,%s)',(hashlib.sha256(token.encode()).hexdigest(),u['id'],csrf,datetime.now(timezone.utc)+timedelta(hours=12)))
     response.set_cookie('shield_session',token,httponly=True,secure=not LOCAL,samesite='strict',max_age=43200,path='/')
     return envelope({'id':u['id'],'display_name':u['display_name'],'csrf_token':csrf},request)
+def signup_limit(request):
+    host=request.client.host if request.client else 'unknown'
+    key=hashlib.sha256(('signup:'+host).encode()).hexdigest()
+    with transaction() as c:
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))
+        if one(c,"SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s AND occurred_at>now()-interval '10 minutes'",(key,))['n']>=10:
+            fail(429,'Too many signup attempts. Wait ten minutes before trying again.')
+        c.execute('INSERT INTO login_attempts(key_hash) VALUES(%s)',(key,))
+
+@app.post('/api/v1/session/signup',status_code=201)
+def signup(body:Signup,request:Request,response:Response):
+    if supabase_auth.AUTH_MODE=='supabase':fail(404,'Use the configured sign-up provider.')
+    check_origin(request)
+    signup_limit(request)
+    from psycopg.errors import UniqueViolation
+    password_hash=ph.hash(body.password)
+    token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(32)
+    try:
+        with transaction() as c:
+            account=one(c,'SELECT register_public_account(%s,%s,%s) AS id',(body.identifier,body.display_name,password_hash))['id']
+            c.execute('INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES(%s,%s,%s,%s)',(hashlib.sha256(token.encode()).hexdigest(),account,csrf,datetime.now(timezone.utc)+timedelta(hours=12)))
+    except UniqueViolation:fail(409,'An account could not be created with this email. Try signing in instead.')
+    response.set_cookie('shield_session',token,httponly=True,secure=not LOCAL,samesite='strict',max_age=43200,path='/')
+    return envelope({'id':account,'csrf_token':csrf},request)
+
+@app.post('/api/v1/session/register')
+def register_public_profile(body:PublicProfile,request:Request):
+    if supabase_auth.AUTH_MODE!='supabase':fail(404,'Use local sign-up.')
+    check_origin(request)
+    header=request.headers.get('authorization','')
+    identity=supabase_auth.verified_identity(header[7:] if header.startswith('Bearer ') else '')
+    from psycopg.errors import UniqueViolation,InsufficientPrivilege
+    try:
+        with transaction() as c:
+            c.execute("SELECT set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':str(identity['user_id']),'session_id':str(identity['session_id'])}),))
+            account=one(c,'SELECT shield.register_public_account(%s,%s) AS id',(identity['user_id'],body.display_name.strip()))['id']
+    except UniqueViolation:fail(409,'This account already exists or has a pending invitation. Sign in or accept your invitation.')
+    except InsufficientPrivilege:fail(403,'Verify your email and sign in again before creating your dashboard.')
+    return envelope({'id':account},request)
+
 @app.get('/api/v1/session')
 def session(request:Request,u=Depends(actor)):
     with authorized_transaction(u) as c:

@@ -202,6 +202,9 @@ function Header({navigate}: {navigate: Navigate}) {
             <a href="/login" className="btn btn-nav" onClick={onRoute}>
               Sign in
             </a>
+            <a href="/signup" className="nav-text" onClick={onRoute}>
+              Sign up
+            </a>
           </div>
         </nav>
       </div>

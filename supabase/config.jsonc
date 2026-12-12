@@ -205,7 +205,7 @@
     // Requires enable_refresh_token_rotation = true.
     "refresh_token_reuse_interval": 10,
     // Allow/disallow new user signups to your project. Existing users can still sign in.
-    "enable_signup": false,
+    "enable_signup": true,
     // Allow/disallow anonymous sign-ins to your project.
     "enable_anonymous_sign_ins": false,
     // Allow/disallow testing manual linking of accounts
@@ -260,7 +260,7 @@
       // addresses. If disabled, only the new email is required to confirm.
       "double_confirm_changes": true,
       // If enabled, users need to confirm their email address before signing in.
-      "enable_confirmations": false,
+      "enable_confirmations": true,
       // If enabled, users will need to reauthenticate or have logged in recently to change their password.
       "secure_password_change": false,
       // If enabled, users will need to provide their current password to change their password, unless
@@ -285,6 +285,10 @@
       // },
 
       "template": {
+        "confirmation": {
+          "subject": "Confirm your SHIELD account",
+          "content_path": "./supabase/templates/confirm-signup.html"
+        },
         "magic_link": {
           "subject": "Your SHIELD sign-in code",
           "content_path": "./supabase/templates/sign-in-code.html"

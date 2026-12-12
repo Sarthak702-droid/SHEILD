@@ -27,7 +27,7 @@ export function defaultRoute(user: User) {
   if (can(user, 'report.create')) return '/app/report';
   if (can(user, 'access.manage')) return '/console/access';
   if (can(user, 'settings.read')) return '/console/settings';
-  return '/app';
+  return '/dashboard';
 }
 export function mayRecordTask(user: User, task: {assignee_id: string; site_id: string; kind: string}) {
   return task.assignee_id === user.id && can(user, task.kind === 'inspection' ? 'inspection.record' : task.kind === 'mitigation' ? 'mitigation.record' : '', task.site_id);

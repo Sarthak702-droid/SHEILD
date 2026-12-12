@@ -51,7 +51,10 @@ export async function loginDemoUser(page:Page,name='reporter'){
  await page.getByLabel('Identifier',{exact:true}).fill(name+'@shield.demo');
  await page.getByLabel('Password',{exact:true}).fill(creds.password);
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await expect(page).not.toHaveURL(/\/login$/);
+ await expect(page).toHaveURL('/dashboard');
+ await expect(page.getByRole('heading',{name:'Your dashboard',exact:true})).toBeVisible();
+ const workspace=page.getByRole('link',{name:'Open my workspace',exact:true});
+ if(await workspace.count()) await workspace.click();
 }
 
 export function resolvePython():string{
