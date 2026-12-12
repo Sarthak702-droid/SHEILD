@@ -123,7 +123,7 @@ class Media(Strict):
         if (self.purpose=='source')!=(self.task_id is None):raise ValueError('Proof media requires the matching task.')
         return self
 
-Role = Literal['reporter','inspector','contractor','reviewer','tenant_admin']
+Role = Literal['reporter','inspector','contractor','reviewer','tenant_admin','hardware_partner']
 class MembershipChange(Strict):
     site_id:UUID
     user_id:UUID
@@ -161,6 +161,8 @@ class InvitationCreate(Explain):
     def name(cls,value):
         if not value.strip():raise ValueError('A name is required.')
         return value.strip()
+class AccountCreate(InvitationCreate):
+    password:str=Field(min_length=12,max_length=200)
 class InvitationVersion(Explain):expected_version:int=Field(ge=1)
 class Choice(Strict):
     code:str=Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')

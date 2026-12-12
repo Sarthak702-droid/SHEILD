@@ -164,10 +164,12 @@ def observation_map(site_id:uuid.UUID,received_from:date,received_to:date,tz:str
         if len(points)>500:fail(422,'Narrow the map window to 500 located observations or fewer.')
         geofence=site_geofence_summary(c,site_id)
         places=list_sensitive_places(c,site_id)
+        from .telemetry import latest_roads
+        telemetry=latest_roads(c,site_id)
         summary={k:0 for k in ('inside_site','buffer_zone','outside_site','unconfigured')}
         for p in points:
             summary[p['geofence_status']]=summary.get(p['geofence_status'],0)+1
-    return {'data':safe({'points':points,'boundary_geojson':geofence['boundary_geojson'],'buffer_m':geofence['buffer_m'],'boundary_source':geofence['boundary_source'],'sensitive_places':places,'geofence_summary':summary,'as_of':datetime.now(timezone.utc),'legend':'Reported observations; not a measured pollution surface','location_notice':'Coordinates rounded to 0.01 degree; uncertainty at least 1.6 km. No resident home pins. Base tiles loaded online from OpenStreetMap when available.'})}
+    return {'data':safe({'points':points,'telemetry':telemetry,'boundary_geojson':geofence['boundary_geojson'],'buffer_m':geofence['buffer_m'],'boundary_source':geofence['boundary_source'],'sensitive_places':places,'geofence_summary':summary,'as_of':datetime.now(timezone.utc),'legend':'Reported observations; not a measured pollution surface','location_notice':'Report coordinates rounded to 0.01 degree; uncertainty at least 1.6 km. Virtual road markers are demonstration coordinates. No resident home pins. Base tiles loaded online from OpenStreetMap when available.'})}
 
 def candidates(c,case):
     return rows(c,"SELECT x.id,x.status,r.landmark_text,r.observed_at,r.accuracy_m,round(ST_Distance(r.location,s.location)) distance_m,EXISTS(SELECT 1 FROM media_assets a JOIN media_assets b ON b.sha256=a.sha256 AND b.sha256 IS NOT NULL WHERE a.report_id=s.id AND b.report_id=r.id) AS byte_reuse FROM cases x JOIN reports r ON r.id=x.primary_report_id JOIN reports s ON s.id=%s WHERE x.site_id=%s AND x.id<>%s AND r.location IS NOT NULL AND s.location IS NOT NULL AND ST_DWithin(r.location,s.location,250) AND abs(extract(epoch FROM r.observed_at-s.observed_at))<=86400 ORDER BY distance_m,x.id LIMIT 50",(case['primary_report_id'],case['site_id'],case['id']))
@@ -239,6 +241,15 @@ def priority_contexts(c,cases,as_of):
         nearest=rows(c,"SELECT r.id AS report_id,sp.* FROM reports r LEFT JOIN LATERAL(SELECT p.id,p.name,p.kind,p.source,p.verified,p.verified_at,round(ST_Distance(p.location,r.location)::numeric,1)::float AS distance_m FROM sensitive_places p WHERE p.site_id=r.site_id AND (NOT %s OR p.verified) AND ST_DWithin(p.location,r.location,50000) ORDER BY ST_Distance(p.location,r.location),p.id LIMIT 1) sp ON true WHERE r.id=ANY(%s::uuid[]) AND r.location IS NOT NULL",(only_verified,report_ids))
         for row in nearest:
             report_id=row.pop('report_id');target[report_id]=row if row['id'] else None
+    telemetry_cases={r['case_id'] for r in rows(c,'SELECT case_id FROM telemetry_incidents WHERE case_id=ANY(%s::uuid[]) AND created_at<=%s',(ids,as_of))}
+    sensor_trigger_cases={r['case_id'] for r in rows(c,"SELECT case_id FROM sensor_events WHERE case_id=ANY(%s::uuid[]) AND kind='dust_spike' AND created_at<=%s",(ids,as_of))}
+    sensor_evidence={r['report_id']:r for r in rows(c,'''WITH latest AS (
+        SELECT DISTINCT ON(s.device_id) s.*,d.source FROM sensor_readings s JOIN sensor_devices d ON d.id=s.device_id AND d.active
+        WHERE s.site_id=%s AND s.received_at<=%s AND s.recorded_at<=%s
+        AND s.recorded_at>=%s::timestamptz-interval '5 minutes' ORDER BY s.device_id,s.recorded_at DESC)
+        SELECT r.id report_id,max(s.pm10) pm10,bool_or(s.source='virtual_open_meteo') virtual
+        FROM reports r JOIN latest s ON s.site_id=r.site_id AND ST_DWithin(s.location,r.location,500)
+        WHERE r.id=ANY(%s::uuid[]) AND s.status IN ('ok','dust_spike') GROUP BY r.id''',(site,as_of,as_of,as_of,report_ids))}
     contexts={}
     for case in cases:
         report=reports[case['primary_report_id']];past=history[case['id']];inputs=past[0]['inputs'] if past else {}
@@ -253,7 +264,16 @@ def priority_contexts(c,cases,as_of):
         if reviewer_verified:nearby=max(0,1-reviewer_distance/500)
         elif gps_usable and sensitive:nearby=max(0,1-sensitive['distance_m']/500)
         else:nearby=None
-        result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,nearby,counts.get(report['id']) if gps_usable else None,(as_of-report['received_at']).total_seconds()/3600,inputs.get('corroboration'),as_of)
+        sensor=sensor_evidence.get(report['id'])
+        corroboration=min(1.0,sensor['pm10']/350.0) if sensor else inputs.get('corroboration')
+        result=priority_score({'relevant':1,'uncertain':.5,'not_relevant':0}.get(case['visual_relevance']),usable,nearby,counts.get(report['id']) if gps_usable else None,(as_of-report['received_at']).total_seconds()/3600,corroboration,as_of)
+        if sensor:
+            result={**result,'sensor_corroboration':safe(sensor),'limitations':result['limitations']+(' Nearby virtual model feed; simulated corroboration, not independent measured evidence.' if sensor['virtual'] else ' Nearby healthy physical sensor within 500 m; verify calibration.')}
+            if sensor['pm10']>=300:result['band']='inspect_first'
+        if case['id'] in telemetry_cases:
+            result={**result,'band':'inspect_first','limitations':result['limitations']+' Virtual telemetry demo trigger (PM10 ≥250 µg/m³); requires human inspection, not a regulatory AQI classification.'}
+        if case['id'] in sensor_trigger_cases:
+            result={**result,'band':'inspect_first','limitations':result['limitations']+' Recorded sensor dust-spike incident: inspection priority persists after baseline recovery. Current corroboration still excludes fouled or stale readings; human review is required.'}
         contexts[case['id']]={**result,'override_band':inputs.get('override_band'),'suggested_sensitive':suggested.get(report['id']),'history':past}
     return contexts
 
@@ -310,7 +330,7 @@ def priority_queue(site_id:uuid.UUID,status:str|None=None,received_from:date|Non
                 " OR EXISTS(SELECT 1 FROM audit_events ae WHERE ae.resource_id=%s AND ae.action IN ('site_sensitive_places_changed','sensitive_places_osm_imported','site_geofence_demo_seeded') AND ae.created_at>%s) AS changed",
                 (site_id,as_of,as_of,site_id,as_of,site_id,as_of,as_of,site_id,as_of,as_of,as_of,site_id,as_of,site_id,as_of,site_id,as_of),
             )['changed']
-            if changed:fail(409,'Priority queue changed. Refresh its first page.')
+            if changed or one(c,'SELECT EXISTS(SELECT 1 FROM sensor_readings WHERE site_id=%s AND received_at>%s) AS changed',(site_id,as_of))['changed']:fail(409,'Priority queue changed. Refresh its first page.')
         data=rows(c,"SELECT c.*,r.landmark_text,r.category,r.observed_at,r.received_at,r.config_revision FROM cases c JOIN reports r ON r.id=c.primary_report_id WHERE c.site_id=%s AND "+status_clause+" AND (%s::timestamptz IS NULL OR r.received_at>=%s) AND (%s::timestamptz IS NULL OR r.received_at<%s) AND r.received_at<=%s "+order_and_limit,(site_id,*status_args,start_at,start_at,end_at,end_at,as_of))
         if not bounded_default and len(data)>200:fail(422,'Priority calculation is bounded to 200 cases. Narrow the dates or case state.')
         ids=[item['id'] for item in data];report_ids=[item['primary_report_id'] for item in data]

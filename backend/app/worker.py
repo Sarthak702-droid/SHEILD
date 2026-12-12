@@ -1,5 +1,6 @@
 """Bounded private-media jobs. Lease ownership fences both authoritative rows and object pointers."""
 import hashlib,json,os,struct,time,uuid,warnings,zlib
+import httpx
 from io import BytesIO
 from pathlib import Path
 from PIL import Image,ImageOps,UnidentifiedImageError
@@ -127,10 +128,36 @@ def tenant_ids():
     if os.environ.get('AUTH_MODE')!='supabase' and os.environ.get('SHIELD_LOCAL_DEMO')=='1':return TENANTS
     with transaction() as c:return [row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
 
+def process_sensor_alert(tenant):
+    """Commit a single-delivery claim before contacting Telegram; never hold a DB lease across HTTP."""
+    token=os.environ.get('SHIELD_TELEGRAM_BOT_TOKEN','')
+    chat=os.environ.get('SHIELD_TELEGRAM_CHAT_ID','')
+    if not token or not chat:return False
+    with transaction(tenant) as c:
+        item=one(c,"""SELECT e.*,d.name,d.source FROM sensor_events e JOIN sensor_devices d ON d.id=e.device_id
+            WHERE e.alert_status='pending' ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1""")
+        if not item:return False
+        c.execute("UPDATE sensor_events SET alert_status='sending' WHERE id=%s",(item['id'],))
+    status='failed'
+    try:
+        warning='DEMO / VIRTUAL MODEL FEED' if item['source']=='virtual_open_meteo' else 'DEVICE ALERT — VERIFY ON SITE'
+        message=(f'SHIELD · {warning}\n'+('Needs Cleaning: fouled_sensor' if item['kind']=='fouled_sensor' else 'Dust Spike: high inspection priority')+
+            f'\nSensor: {item["name"]}\nCase: {item["case_id"]}\n'+
+            (f'Maintenance task: {item["task_id"]}' if item['task_id'] else 'Awaiting human review / assignment.'))
+        response=httpx.post(f'https://api.telegram.org/bot{token}/sendMessage',json={'chat_id':chat,'text':message},timeout=8)
+        response.raise_for_status()
+        if response.json().get('ok') is True:status='sent'
+    except (httpx.HTTPError,ValueError):
+        pass  # Provider URLs contain secrets; never print exceptions or response bodies.
+    with transaction(tenant) as c:
+        c.execute('UPDATE sensor_events SET alert_status=%s WHERE id=%s',(status,item['id']))
+    return True
+
 def once():
     did=False
     tenants=tenant_ids()
     for t in tenants:
+        if process_sensor_alert(t):did=True
         j=claim(t)
         if j:
             did=True

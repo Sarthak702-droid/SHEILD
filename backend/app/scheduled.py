@@ -37,6 +37,8 @@ def run_jobs(request:Request):
         tenants=worker.tenant_ids()
         # State repair always precedes processing; sustained load cannot starve it.
         for tenant in tenants:worker.repair(tenant)
+        for tenant in tenants:
+            if time.monotonic()<deadline:worker.process_sensor_alert(tenant)
         maintenance_deadline=min(deadline,time.monotonic()+8)
         for tenant in tenants:
             if time.monotonic()>=maintenance_deadline:break

@@ -83,6 +83,8 @@ def configure(admin_dsn,passwords,seed_demo):
             c.execute(sql.SQL('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}').format(sql.Identifier(role)))
             c.execute(sql.SQL('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(role)))
             if role=='shield_worker':
+                c.execute('GRANT SELECT,UPDATE ON sensor_events TO shield_worker')
+                c.execute('GRANT SELECT ON sensor_devices TO shield_worker')
                 c.execute('GRANT SELECT,DELETE ON private_exports TO shield_worker')
                 c.execute('GRANT SELECT, UPDATE ON media_assets,jobs TO shield_worker')
                 c.execute('GRANT SELECT ON tasks,cases,tenants TO shield_worker')
@@ -105,6 +107,9 @@ def configure(admin_dsn,passwords,seed_demo):
                 c.execute('GRANT SELECT,INSERT ON information_requests TO shield_app')
                 c.execute('GRANT UPDATE (status,reply,replied_by,replied_at,closed_at) ON information_requests TO shield_app')
                 c.execute('GRANT SELECT,INSERT,UPDATE ON sessions,login_attempts,devices,cases,tasks,media_assets,jobs TO shield_app')
+                c.execute('GRANT SELECT,INSERT,UPDATE ON telemetry_roads,telemetry_incidents TO shield_app')
+                c.execute('GRANT SELECT,INSERT,UPDATE ON sensor_devices,sensor_events TO shield_app')
+                c.execute('GRANT SELECT,INSERT ON sensor_readings TO shield_app')
                 c.execute('GRANT SELECT,INSERT ON reports,results,evidence_links,case_events,audit_events,sync_operations,change_log TO shield_app')
         tables=['sites','devices','reports','cases','tasks','results','media_assets','evidence_links','case_events','audit_events','sync_operations','jobs','change_log']
         for table in tables:
