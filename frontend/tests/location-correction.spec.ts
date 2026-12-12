@@ -29,8 +29,8 @@ test('A stale correction keeps edits and retries with the refreshed case version
   const rs=(await (await reviews.request.get('/api/v1/session')).json()).data;
   const concurrent=await reviews.request.post('/api/v1/cases/'+receipt.case_id+'/location-correction',{headers:{Origin:new URL(reviewer.url()).origin,'X-CSRF-Token':rs.csrf_token,'Idempotency-Key':crypto.randomUUID()},data:{expected_version:1,longitude:85.01,latitude:21.01,reason:'Synthetic second reviewer correction'}});expect(concurrent.status()).toBe(201);
   const attempts:{key:string,version:number}[]=[];await reviews.route('**/api/v1/cases/'+receipt.case_id+'/location-correction',route=>{attempts.push({key:route.request().headers()['idempotency-key'],version:route.request().postDataJSON().expected_version});return route.continue()});
-  await reviewer.getByRole('button',{name:'Record location correction',exact:true}).click();await expect(reviewer.getByRole('alert')).toContainText('changed');
-  await reviewer.getByRole('button',{name:'Refresh current facts',exact:true}).click();await expect(reviewer.getByText(/case version 2/)).toBeVisible();await expect(reviewer.getByRole('textbox',{name:'Reason and location source',exact:true})).toHaveValue('Preserve this reviewed explanation');
+  await reviewer.getByRole('button',{name:'Record location correction',exact:true}).click();await expect(reviewer.getByRole('alert')).toContainText('newer case version');
+  await reviewer.getByRole('button',{name:'Refresh case version',exact:true}).click();await expect(reviewer.getByText(/case version 2/)).toBeVisible();await expect(reviewer.getByRole('textbox',{name:'Reason and location source',exact:true})).toHaveValue('Preserve this reviewed explanation');
   await reviewer.getByRole('button',{name:'Record location correction',exact:true}).click();await expect(reviewer.getByText('Correction recorded. The original report is unchanged.',{exact:true})).toBeVisible();expect(attempts.map(a=>a.version)).toEqual([1,2]);expect(attempts[0].key).not.toBe(attempts[1].key);
  }finally{await reports.close();await reviews.close()}
 });
