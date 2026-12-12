@@ -46,6 +46,7 @@ def create_invitation(body:InvitationCreate,request:Request,u=Depends(actor)):
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('invite-email:'+str(u['tenant_id'])+':'+body.email,))
         def perform():
             if one(c,'SELECT 1 FROM users WHERE tenant_id=%s AND lower(identifier)=%s',(u['tenant_id'],body.email)):fail(409,'This account already exists. Manage its current memberships instead.')
+            c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('invite-quota:'+str(u['tenant_id']),))
             expired=rows(c,"UPDATE invitations SET status='revoked',version=version+1,last_error=NULL WHERE tenant_id=%s AND lower(email)=%s AND expires_at<=now() AND status NOT IN ('accepted','revoked') RETURNING *",(u['tenant_id'],body.email))
             for old_invite in expired:record(c,u,old_invite,'invitation_expired','Expired invitation superseded by a new request.')
             if one(c,"SELECT 1 FROM invitations WHERE tenant_id=%s AND lower(email)=%s AND status NOT IN ('accepted','revoked')",(u['tenant_id'],body.email)):fail(409,'A pending invitation already exists for this address. Refresh or revoke it before creating another.')
@@ -78,9 +79,10 @@ def send(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depend
             if invite['status'] in ('accepted','revoked'):fail(409,'This invitation cannot be sent again.')
             if invite['expires_at']<=datetime.now(timezone.utc):fail(409,'This invitation expired. Revoke it and create a new invitation.')
             if invite['last_sent_at'] and invite['last_sent_at']>datetime.now(timezone.utc)-timedelta(seconds=60):fail(429,'Wait one minute before another explicit send attempt.')
+            if one(c,"SELECT count(*) AS n FROM invitation_events WHERE invitation_id=%s AND action='invitation_send_requested' AND occurred_at>now()-interval '1 day'",(invitation_id,))['n']>=10:fail(429,'Daily delivery attempts reached for this invitation.')
             if invite['status']=='sending' and invite['last_sent_at']>datetime.now(timezone.utc)-timedelta(minutes=2):fail(409,'A delivery attempt is still in progress.')
             attempt=ident()
-            c.execute("UPDATE invitations SET status='sending',attempt_id=%s,version=version+1,last_sent_at=now(),last_error=NULL WHERE id=%s",(attempt,invitation_id))
+            c.execute("UPDATE invitations SET status='sending',attempt_id=%s,authorized_by=%s,version=version+1,last_sent_at=now(),last_error=NULL WHERE id=%s",(attempt,u['id'],invitation_id))
             invite.update(version=invite['version']+1);record(c,u,invite,'invitation_send_requested',body.reason)
             return {'attempt_id':attempt}
         claim_result=command(c,u,request,body.model_dump(mode='json'),claim)
@@ -101,6 +103,21 @@ def send(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depend
             c.execute('UPDATE invitations SET status=%s,provider_auth_id=%s,last_error=%s,version=version+1 WHERE id=%s',(status,provider_id,error,invitation_id))
             current=one(c,'SELECT * FROM invitations WHERE id=%s',(invitation_id,));record(c,u,current,'invitation_'+status,body.reason)
     return {'data':safe(visible(current)),'request_id':request.state.request_id}
+
+@router.post('/access/invitations/{invitation_id}/reauthorize')
+def reauthorize(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depends(actor)):
+    with authorized_transaction(u) as c:
+        invite=one(c,'SELECT * FROM invitations WHERE id=%s AND tenant_id=%s FOR UPDATE',(invitation_id,u['tenant_id']))
+        if not invite:fail(404,'Invitation not available.')
+        authorized(c,u,invite['site_id'])
+        def perform():
+            if invite['version']!=body.expected_version:fail(409,'Invitation changed. Refresh its current state.')
+            if invite['status'] in ('accepted','revoked'):fail(409,'This invitation cannot be reauthorized.')
+            if invite['expires_at']<=datetime.now(timezone.utc):fail(409,'This invitation expired. Revoke it and create a new invitation.')
+            c.execute('UPDATE invitations SET authorized_by=%s,version=version+1 WHERE id=%s',(u['id'],invitation_id))
+            current=one(c,'SELECT * FROM invitations WHERE id=%s',(invitation_id,));record(c,u,current,'invitation_reauthorized',body.reason);return visible(current)
+        result=command(c,u,request,body.model_dump(mode='json'),perform)
+    return {'data':safe(result),'request_id':request.state.request_id}
 
 @router.post('/access/invitations/{invitation_id}/revoke')
 def revoke(invitation_id:uuid.UUID,body:InvitationVersion,request:Request,u=Depends(actor)):
@@ -160,7 +177,8 @@ def pending(c,identity,preview=None):
     c.execute("SELECT set_config('app.tenant_id',%s,true)",(str(invite['tenant_id']),))
     if invite['status']!='accepted' and invite['expires_at']<=datetime.now(timezone.utc):fail(403,'This invitation expired. Ask your coordinator for a new one.')
     if invite['provider_auth_id'] and str(invite['provider_auth_id'])!=str(identity['user_id']):fail(403,'This invitation belongs to another verified identity.')
-    if not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN sites s ON s.id=m.site_id WHERE m.site_id=%s AND m.role='tenant_admin' AND m.active AND u.active AND s.active",(invite['site_id'],)):fail(403,'The invitation site has no active administrator.')
+    authority=invite.get('authorized_by') or invite['created_by']
+    if not one(c,"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id JOIN sites s ON s.id=m.site_id WHERE m.site_id=%s AND m.user_id=%s AND m.role='tenant_admin' AND m.active AND u.active AND s.active",(invite['site_id'],authority)):fail(403,'The inviter for this invitation is no longer authorized. Ask a current administrator to reauthorize it.')
     return invite
 
 @router.get('/invitations/preview')
@@ -189,5 +207,5 @@ def accept(body:InvitationAcceptance,request:Request):
         c.execute("UPDATE invitations SET status='accepted',accepted_user_id=%s,provider_auth_id=%s,version=version+1 WHERE id=%s",(uid,identity['user_id'],invite['id']))
         invite.update(version=invite['version']+1)
         operator={'id':uid,'tenant_id':invite['tenant_id'],'request':request};record(c,operator,invite,'invitation_accepted')
-        c.execute('INSERT INTO membership_changes(id,tenant_id,site_id,user_id,actor_id,role,active,version,reason) VALUES(%s,%s,%s,%s,%s,%s,true,1,%s)',(ident(),invite['tenant_id'],invite['site_id'],uid,invite['created_by'],invite['role'],'Invitation accepted: '+invite['reason']))
+        c.execute('INSERT INTO membership_changes(id,tenant_id,site_id,user_id,actor_id,role,active,version,reason) VALUES(%s,%s,%s,%s,%s,%s,true,1,%s)',(ident(),invite['tenant_id'],invite['site_id'],uid,invite.get('authorized_by') or invite['created_by'],invite['role'],'Invitation accepted: '+invite['reason']))
     return {'data':{'accepted':True},'request_id':request.state.request_id}

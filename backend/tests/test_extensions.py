@@ -1,5 +1,6 @@
 import copy,threading,uuid
 from datetime import datetime,timezone,timedelta
+import psycopg
 import pytest
 from backend.app.db import transaction
 from backend.app.extensions import priority_score,cell
@@ -248,3 +249,61 @@ def test_expired_exports_are_purged_in_bounded_tenant_batches(monkeypatch):
         assert c.execute('SELECT count(*) AS n FROM private_exports WHERE tenant_id=%s AND expires_at<=now()',(TENANT,)).fetchone()['n']>=1
     worker.sweep(TENANT,deadline=time.monotonic()-1)
     with admin() as c:assert c.execute('SELECT count(*) AS n FROM private_exports WHERE tenant_id=%s AND expires_at<=now()',(TENANT,)).fetchone()['n']==0
+
+
+def test_extensions_include_request_id_and_canonical_case_link_constraint(owner):
+    reviewer=login('reviewer');reporter=login('reporter')
+    assert 'request_id' in reviewer.get('/api/v1/public/config').json()
+    ids=[]
+    for idx in range(2):
+        res=post(reporter,'/reports',{'client_report_id':str(uuid.uuid4()),'site_id':str(SITE),'observed_at':datetime.now(timezone.utc).isoformat(),'location':{'longitude':85.38,'latitude':22.10,'accuracy_m':10,'source':'device_gps'},'landmark_text':f'SYNTHETIC canonical link {idx}'},status=201)
+        ids.append(res['case_id'])
+    detail=reviewer.get('/api/v1/cases/'+ids[0]).json()['data']
+    # Enable related_observations and verify request_id + DB canonical uniqueness
+    route=f'/sites/{SITE}/configuration'
+    cur=owner.get('/api/v1'+route).json()['data']
+    cfg=copy.deepcopy(cur['configuration']);cfg['features']['related_observations']=True
+    prop=post(owner,route+'/proposals',{'expected_version':cur['version'],'configuration':cfg,'reason':'Canonical link test'})
+    post(owner.configuration_approver,route+'/'+str(prop['version'])+'/publish',{'expected_version':cur['version'],'reason':'Approve canonical link test'})
+    try:
+        rel_res=reviewer.get('/api/v1/cases/'+ids[0]+'/related')
+        assert rel_res.status_code==200 and rel_res.json().get('request_id')
+        link_res=reviewer.post('/api/v1/cases/'+ids[0]+'/related',json={'related_case_id':ids[1],'expected_version':detail['version'],'reason':'Canonical link test'},headers={'Idempotency-Key':str(uuid.uuid4())})
+        assert link_res.status_code==200 and link_res.json().get('request_id')
+        with admin() as c:
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                with c.transaction():
+                    c.execute('INSERT INTO case_links(id,tenant_id,site_id,case_id,related_case_id,actor_id,reason) VALUES(%s,%s,%s,%s,%s,%s,%s)',(str(uuid.uuid4()),TENANT,SITE,ids[1],ids[0],USER['reviewer']['id'],'Reverse duplicate'))
+    finally:
+        cur2=owner.get('/api/v1'+route).json()['data']
+        restore=post(owner,route+'/proposals',{'expected_version':cur2['version'],'configuration':DEFAULT,'reason':'Restore defaults'})
+        post(owner.configuration_approver,route+'/'+str(restore['version'])+'/publish',{'expected_version':cur2['version'],'reason':'Approve restore'})
+
+
+def test_export_quota_blocks_repeated_and_concurrent_snapshots(sandbox):
+    manager=login('admin');reviewer=login('reviewer')
+    with admin() as c:
+        c.execute('DELETE FROM private_exports WHERE tenant_id=%s',(TENANT,))
+        row=c.execute('SELECT COALESCE(max(version),0) AS v FROM site_export_grants WHERE site_id=%s AND user_id=%s',(SITE,USER['reviewer']['id'])).fetchone()
+        v=row['v']
+        cur=c.execute('SELECT active FROM site_export_grants WHERE site_id=%s AND user_id=%s AND version=%s',(SITE,USER['reviewer']['id'],v)).fetchone()
+    if not cur or not cur['active']:
+        post(manager,'/access/export-grants',{'site_id':str(SITE),'user_id':str(USER['reviewer']['id']),'active':True,'expected_version':v,'reason':'Quota check grant'})
+        v+=1
+    day=datetime.now(timezone.utc).date().isoformat();body={'site_id':str(SITE),'received_from':day,'received_to':day}
+    try:
+        with admin() as c:
+            for _ in range(9):
+                c.execute("INSERT INTO private_exports(id,tenant_id,site_id,actor_id,filters,snapshot,expires_at) VALUES(%s,%s,%s,%s,'{}','[]',now()+interval '15 minutes')",(uuid.uuid4(),TENANT,SITE,USER['reviewer']['id']))
+        from concurrent.futures import ThreadPoolExecutor
+        def make_export(_):
+            return login('reviewer').post('/api/v1/exports',json=body,headers={'Idempotency-Key':str(uuid.uuid4())}).status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses=list(pool.map(make_export,range(2)))
+        assert sorted(statuses)==[201,429]
+        with admin() as c:
+            c.execute("UPDATE private_exports SET expires_at=now()-interval '1 second' WHERE tenant_id=%s AND actor_id=%s",(TENANT,USER['reviewer']['id']))
+        post(reviewer,'/exports',body,status=201)
+    finally:
+        with admin() as c:c.execute('DELETE FROM private_exports WHERE tenant_id=%s',(TENANT,))
+        post(manager,'/access/export-grants',{'site_id':str(SITE),'user_id':str(USER['reviewer']['id']),'active':False,'expected_version':v,'reason':'Cleanup quota check'})

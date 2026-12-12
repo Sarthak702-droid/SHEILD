@@ -358,6 +358,28 @@ def test_e03_own_lookup_is_bounded_and_cannot_be_widened():
   assert owner.get('/api/v1/reports',params={'cursor':cursor}).status_code==400
  assert len(owner.get('/api/v1/reports').json()['data'])<=20
 
+def test_own_reports_pagination_excludes_non_operational_sites_before_limit():
+ # Insert 21 newer reports at a site where the actor is not operational (wrongsite),
+ # plus 1 older report at SITE; page 1 must return the permitted SITE report, not data=[] with next_cursor.
+ c,_,receipt=report()
+ other_site=uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/Demo corridor B')
+ inserted=[]
+ try:
+  with admin() as d:
+   for i in range(21):
+    rid=uuid.uuid4();cid=uuid.uuid4()
+    inserted.append((rid,cid))
+    d.execute("INSERT INTO reports(id,tenant_id,site_id,reporter_id,client_report_id,payload_hash,category,landmark_text,location_source,observed_at,received_at,schema_version,privacy_notice_version) VALUES(%s,%s,%s,%s,%s,'nonop','dust_event','Non-operational site report','landmark',now()+interval '1 hour',now()+interval '1 hour',1,'demo-1')",(rid,TENANT,other_site,USER['reporter']['id'],uuid.uuid4()))
+    d.execute("INSERT INTO cases(id,tenant_id,site_id,primary_report_id,status) VALUES(%s,%s,%s,%s,'received')",(cid,TENANT,other_site,rid))
+  page1=c.get('/api/v1/reports').json()
+  assert any(r['id']==receipt['report_id'] for r in page1['data'])
+  assert all(r['site_id']==str(SITE) for r in page1['data'])
+ finally:
+  with admin() as d:
+   for rid,cid in inserted:
+    d.execute('DELETE FROM cases WHERE id=%s',(cid,))
+    d.execute('DELETE FROM reports WHERE id=%s',(rid,))
+
 def test_e04_original_media_is_private_signed_and_preserves_source_bytes():
  c,p,r=report();mid=media(c,r['report_id']);assert process_media(mid)=='ready'
  original=c.get('/api/v1/media/'+mid+'/download?variant=original').json()['data'];assert original['variant']=='original'
@@ -696,8 +718,10 @@ def test_device_registrations_are_bounded_owned_and_audited(monkeypatch):
  c=login('reporter');other=login('reporter2')
  with admin() as connection:active=connection.execute('SELECT count(*) AS n FROM devices WHERE user_id=%s AND revoked_at IS NULL',(USER['reporter']['id'],)).fetchone()['n']
  monkeypatch.setattr(main,'DEVICE_LIMIT',active+1)
- created=c.post('/api/v1/devices',json={});assert created.status_code==201
+ device_key=str(uuid.uuid4())
+ created=c.post('/api/v1/devices',json={},headers={'Idempotency-Key':device_key});assert created.status_code==201
  did=created.json()['data']['device_id']
+ assert c.post('/api/v1/devices',json={},headers={'Idempotency-Key':device_key}).json()['data']['device_id']==did
  assert c.post('/api/v1/devices',json={}).status_code==409
  assert any(str(row['id'])==did for row in c.get('/api/v1/devices').json()['data']['devices'])
  assert all(str(row['id'])!=did for row in other.get('/api/v1/devices').json()['data']['devices'])
@@ -762,3 +786,48 @@ def test_authorization_scope_locks_membership_until_command_commit():
    with admin() as concurrent:
     concurrent.execute("SET LOCAL lock_timeout='100ms'")
     concurrent.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='reporter'",(USER['reporter']['id'],SITE))
+
+
+def test_reopened_retired_task_revokes_former_assignee_access():
+ rep,rv,r,t=reviewed_assigned();ins=login('inspector')
+ mid=media(ins,r['report_id'],purpose='inspection_evidence',task=t['task_id'])
+ assert process_media(mid)=='ready'
+ # Retire the unfinished task by closing as unsupported and reopening the case.
+ i=post(ins,'/tasks/'+t['task_id']+'/inspections',{'expected_version':1,'finding':'not_observed_during_visit','visited_at':datetime.now(timezone.utc).isoformat(),'note':'No observation before reopen'},status=201)
+ req=post(ins,'/cases/'+r['case_id']+'/closure-requests',{'expected_version':i['case_version'],'outcome':'not_observed_during_visit','note':'Request close'})
+ rv2=login('reviewer2')
+ post(rv2,'/cases/'+r['case_id']+'/closure-decision',{'expected_version':req['case_version'],'decision':'approve','reason':'Close before reopen'})
+ cur=rv2.get('/api/v1/cases/'+r['case_id']).json()['data']['version']
+ # Assign and retire a fresh task on reopen (status becomes blocked).
+ post(rv2,'/cases/'+r['case_id']+'/reopen',{'expected_version':cur,'reason':'Reopen and assign a fresh inspection'})
+ cur2=rv2.get('/api/v1/cases/'+r['case_id']).json()['data']['version']
+ t2=post(rv2,'/cases/'+r['case_id']+'/assign',{'expected_version':cur2,'assignee_id':USER['inspector']['id'],'due_at':(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat(),'instructions':'Will retire before submission'})
+ with admin() as c:c.execute("UPDATE tasks SET status='blocked' WHERE id=%s",(t2['task_id'],))
+ # Now test a task where inspector only ever held the blocked task on a new case.
+ _,rv_b,r_b,t_b=reviewed_assigned();ins_b=login('inspector')
+ mid_b=media(ins_b,r_b['report_id'],purpose='inspection_evidence',task=t_b['task_id']);assert process_media(mid_b)=='ready'
+ with admin() as c:
+  c.execute("UPDATE tasks SET status='blocked' WHERE id=%s",(t_b['task_id'],))
+  c.execute("UPDATE cases SET status='under_review',version=version+1 WHERE id=%s",(r_b['case_id'],))
+ assert ins_b.get('/api/v1/tasks/'+t_b['task_id']).status_code==404
+ assert ins_b.get('/api/v1/cases/'+r_b['case_id']).status_code in (403,404)
+ assert ins_b.get('/api/v1/reports/'+r_b['report_id']).status_code==404
+ assert ins_b.get('/api/v1/media/'+mid_b+'/download').status_code==404
+ assert ins_b.post('/api/v1/reports/'+r_b['report_id']+'/media',json={'client_media_id':str(uuid.uuid4()),'mime':'image/png','size_bytes':10,'purpose':'inspection_evidence','task_id':t_b['task_id']},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==403
+ assert ins_b.post('/api/v1/tasks/'+t_b['task_id']+'/inspections',json={'expected_version':1,'finding':'visible_dust_observed','visited_at':datetime.now(timezone.utc).isoformat(),'note':'Must fail'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code==403
+
+
+def test_login_rate_limit_serializes_concurrent_attempts():
+ key=hashlib.sha256(('testclient'+USER['reporter']['identifier']).encode()).hexdigest()
+ try:
+  with admin() as c:
+   c.execute('DELETE FROM login_attempts WHERE key_hash=%s',(key,))
+   for _ in range(19):c.execute('INSERT INTO login_attempts(key_hash,successful) VALUES(%s,false)',(key,))
+  def attempt(_):
+   client=TestClient(app)
+   return client.post('/api/v1/session/login',json={'identifier':USER['reporter']['identifier'],'password':'wrong-password'},headers={'Origin':'http://testserver'}).status_code
+  with ThreadPoolExecutor(max_workers=4) as pool:
+   codes=list(pool.map(attempt,range(4)))
+  assert codes.count(401)==1 and codes.count(429)==3
+ finally:
+  with admin() as c:c.execute('DELETE FROM login_attempts WHERE key_hash=%s',(key,))

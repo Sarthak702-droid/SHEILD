@@ -318,6 +318,20 @@ export const syncEvents=new EventTarget();
 const syncChannel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('shield-field-changes'):null;
 if(syncChannel)syncChannel.onmessage=()=>syncEvents.dispatchEvent(new Event('change'));
 const emit=()=>{syncEvents.dispatchEvent(new Event('change'));syncChannel?.postMessage('changed')};
+const AUTH_STORAGE_KEY='shield:auth-signout';
+const authChannel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('shield-auth'):null;
+export function broadcastSignOut(actorId?:string){
+ const payload={type:'signout',actorId:actorId||'',at:Date.now(),nonce:Math.random()};
+ try{authChannel?.postMessage(payload)}catch{}
+ try{localStorage.setItem(AUTH_STORAGE_KEY,JSON.stringify(payload))}catch{}
+}
+export function onSignOutSignal(handler:(actorId?:string)=>void){
+ const onChannel=(e:MessageEvent)=>{if(e.data?.type==='signout')handler(e.data.actorId||undefined)};
+ const onStorage=(e:StorageEvent)=>{if(e.key!==AUTH_STORAGE_KEY||!e.newValue)return;try{const parsed=JSON.parse(e.newValue);if(parsed?.type==='signout')handler(parsed.actorId||undefined)}catch{handler()}};
+ authChannel?.addEventListener('message',onChannel);
+ window.addEventListener('storage',onStorage);
+ return ()=>{authChannel?.removeEventListener('message',onChannel);window.removeEventListener('storage',onStorage)};
+}
 export async function pauseForSignIn(owner:string,message:string){
  await db.transaction('rw',db.outbox,db.meta,async()=>{
   await putMeta('sync-pause:'+owner,message);
@@ -480,7 +494,7 @@ async function purgeDownloaded(owner:string,epoch:number){
 }
 async function refreshOwnLegacy(u:User,epoch:number){
  let cursor:string|null=null;
- for(let page=0;page<5;page++){
+ for(let page=0;page<20;page++){
   const data:any=await api('/reports?mine=true'+(cursor?'&cursor='+cursor:''));
   await db.transaction('rw',db.drafts,db.meta,async()=>{
    if(await readActorEpoch()!==epoch||(await db.meta.get('actor'))?.value?.id!==u.id)throw new ApiError(401,t('error.signedOutRefresh'));
@@ -538,5 +552,43 @@ export async function reconcileTaskIntent(owner:string,id:string){
   await putMeta('taskwork:'+owner+':'+op.task_id,{form,files:op.files,visitLocation:op.payload.location||null,base_version:current.version,reconciled_from:op.id});
   await db.outbox.delete(op.id);
  });emit();return saved.task_id;
+ });
+}
+export async function reconcileClosureIntent(owner:string,id:string,exceptionReason?:string):Promise<'retired'|'requeued'>{
+ return editMediaWhenIdle(owner,async()=>{
+  const saved=await db.outbox.get(id);
+  if(!saved?.task_id||saved.owner!==owner||saved.kind!=='result'||!saved.result||!saved.closure||saved.state!=='blocked'||![409,422].includes(saved.last_status||0))throw new Error(t('error.reconcileOnly'));
+  const current=(await api('/tasks/'+saved.task_id)).data;
+  if(['closure_review','closed'].includes(current.case_status)){
+   await db.transaction('rw',db.outbox,db.meta,async()=>{
+    const op=await db.outbox.get(id);
+    if(!op||op.owner!==owner||!op.result||!op.closure)return;
+    await putMeta('retired-op:'+owner+':'+op.id,{...op,retired_at:new Date().toISOString()});
+    await db.outbox.delete(op.id);
+   });
+   emit();return 'retired';
+  }
+  if(!['inspected','mitigation_pending'].includes(current.case_status))throw new Error(t('error.closureNotPending'));
+  const serverMedia=new Map<string,string>((current.media||[]).map((m:any)=>[m.id,m.state]));
+  await db.transaction('rw',db.outbox,async()=>{
+   const op=await db.outbox.get(id);
+   if(!op||op.owner!==owner||op.kind!=='result'||!op.result||!op.closure||op.state!=='blocked'||![409,422].includes(op.last_status||0))throw new Error(t('error.reconcileOnly'));
+   const files=op.files.map(f=>f.media_id&&serverMedia.has(f.media_id)?{...f,state:serverMedia.get(f.media_id) as LocalFile['state']}:f);
+   const readyPhotos=files.filter(f=>f.state==='ready'&&f.media_id);
+   const nextReason=exceptionReason!==undefined?exceptionReason.trim():(op.closure.exception_reason||'').trim();
+   if(op.payload.action_type!==undefined&&!readyPhotos.length&&!nextReason)throw new Error(t('error.replaceProofReason'));
+   await db.outbox.update(op.id,{
+    files,
+    result:{...op.result,case_version:current.case_version},
+    closure:exceptionReason!==undefined?{...op.closure,exception_reason:nextReason}:op.closure,
+    closure_id:crypto.randomUUID(),
+    state:'queued',
+    last_status:undefined,
+    server_failures:0,
+    next_at:0,
+    error:undefined,
+   });
+  });
+  emit();return 'requeued';
  });
 }

@@ -68,6 +68,9 @@ def isolated_identity_db(monkeypatch,configured):
             connection.execute(next((ROOT/'supabase/migrations').glob('*_tenant_identity_enforcement.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_information_requests.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
             connection.execute(next((ROOT/'supabase/migrations').glob('*_public_signup.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app').replace('shield_worker',name+'_worker'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_geofence_governance.sql')).read_text(encoding='utf-8').replace('shield_app',name+'_app'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_case_links_canonical_unique.sql')).read_text(encoding='utf-8'))
+            connection.execute(next((ROOT/'supabase/migrations').glob('*_security_hardening.sql')).read_text(encoding='utf-8'))
             tenant,site,actor,auth_id,session=[uuid.uuid4() for _ in range(5)]
             connection.execute("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES(%s,'invited@example.test',now())",(auth_id,))
             connection.execute('INSERT INTO auth.sessions(id,user_id) VALUES(%s,%s)',(session,auth_id))
@@ -271,7 +274,7 @@ def test_private_schema_rls_and_auth_column_grants(isolated_identity_db):
         leaked=connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'").fetchone()[0]
         assert leaked==0
         checks=connection.execute("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class JOIN pg_namespace ON pg_namespace.oid=relnamespace WHERE nspname='shield' AND relkind='r'").fetchall()
-        assert len(checks)==36 and all(row[1] and row[2] for row in checks)
+        assert len(checks)==37 and all(row[1] and row[2] for row in checks)
 
 
         constraints={row[0] for row in connection.execute("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='shield' AND c.contype='c'").fetchall()}
@@ -436,7 +439,7 @@ def test_transfer_preserves_explicit_owner_and_rejects_changed_bootstrap(isolate
     f=isolated_identity_db
     source_url=os.environ['ADMIN_DATABASE_URL']
     with psycopg.connect(source_url) as source:
-        tenant=source.execute('SELECT id,name FROM tenants ORDER BY id LIMIT 1').fetchone()
+        tenant=source.execute('SELECT t.id,t.name FROM tenants t JOIN sites s ON s.tenant_id=t.id ORDER BY t.id LIMIT 1').fetchone()
         site=source.execute('SELECT id,tenant_id,name,active FROM sites WHERE tenant_id=%s ORDER BY id LIMIT 1',(tenant[0],)).fetchone()
     with psycopg.connect(f['url']) as c:
         c.execute('TRUNCATE shield.tenants CASCADE')
@@ -630,7 +633,7 @@ def test_transfer_skips_absent_geofencing_table_from_older_source(isolated_ident
     try:
         with psycopg.connect(src_url) as conn:
             for m in sorted((ROOT / 'migrations').glob('*.sql')):
-                if m.name.endswith(('_geofencing.sql', '_review_extension_indexes.sql')):
+                if m.name.endswith(('_geofencing.sql', '_review_extension_indexes.sql', '_geofence_governance.sql')):
                     continue
                 conn.execute(m.read_text())
             t, s, u = [uuid.uuid4() for _ in range(3)]
@@ -648,6 +651,43 @@ def test_transfer_skips_absent_geofencing_table_from_older_source(isolated_ident
     finally:
         with psycopg.connect(admin, autocommit=True) as conn:
             conn.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(src)))
+
+
+@pytest.mark.parametrize('governed',[True,False])
+def test_transfer_preserves_geofence_verification_and_proposals(isolated_identity_db,governed):
+    # Disposable sources: current schema (named verifier + approved proposal), and one from
+    # just before geofence governance (verified place, no verified_by column, no proposals).
+    from scripts.supabase_transfer import transfer
+    f=isolated_identity_db
+    src='shield_src_geogov_'+uuid.uuid4().hex[:12]
+    admin=os.environ['ADMIN_DATABASE_URL'];src_url=admin.rsplit('/',1)[0]+'/'+src
+    with psycopg.connect(admin,autocommit=True) as conn:conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(src)))
+    try:
+        t,s,creator,verifier,place,proposal=[uuid.uuid4() for _ in range(6)]
+        with psycopg.connect(src_url) as conn:
+            for m in sorted((ROOT/'migrations').glob('*.sql')):
+                if governed or not m.name.endswith('_geofence_governance.sql'):conn.execute(m.read_text())
+            conn.execute("INSERT INTO tenants VALUES(%s,'GeoGov')",(t,))
+            conn.execute("INSERT INTO sites(id,tenant_id,name) VALUES(%s,%s,'Site')",(s,t))
+            for u,name in ((creator,'a'),(verifier,'b')):
+                conn.execute("INSERT INTO users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,%s,'U','hash')",(u,t,name+'@example.test'))
+            if governed:
+                conn.execute("INSERT INTO sensitive_places(id,tenant_id,site_id,name,kind,location,source,verified,verified_at,verified_by,actor_id) VALUES(%s,%s,%s,'School','school',ST_SetSRID(ST_MakePoint(85.3,22.0),4326)::geography,'fixture',true,now(),%s,%s)",(place,t,s,verifier,creator))
+                conn.execute("INSERT INTO geofence_proposals(id,tenant_id,site_id,action,buffer_m,boundary_source,actor_id,reason,status,decided_by,decided_at,decision_reason) VALUES(%s,%s,%s,'set_boundary',500,'',%s,'Clear','approved',%s,now(),'Agreed')",(proposal,t,s,creator,verifier))
+            else:
+                # Legacy schemas allowed a verified flag without its timestamp; transfer must repair it, not abort.
+                conn.execute("INSERT INTO sensitive_places(id,tenant_id,site_id,name,kind,location,source,verified,verified_at,actor_id) VALUES(%s,%s,%s,'School','school',ST_SetSRID(ST_MakePoint(85.3,22.0),4326)::geography,'fixture',true,NULL,%s)",(place,t,s,creator))
+        with psycopg.connect(f['url']) as conn:conn.execute('TRUNCATE shield.tenants CASCADE')
+        class NoObjects:
+            def exists(self,k):return False
+        transfer(src_url,f['url'],NoObjects(),apply=True)
+        with psycopg.connect(f['url']) as conn:
+            row=conn.execute('SELECT verified,verified_at IS NOT NULL,verified_by FROM shield.sensitive_places WHERE id=%s',(place,)).fetchone()
+            assert row==(True,True,verifier if governed else None)
+            proposals=conn.execute('SELECT status,decided_by FROM shield.geofence_proposals').fetchall()
+            assert proposals==([('approved',verifier)] if governed else [])
+    finally:
+        with psycopg.connect(admin,autocommit=True) as conn:conn.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(src)))
 
 
 def test_enrolled_authenticator_blocks_sensitive_reads_but_allows_recovery(isolated_identity_db,monkeypatch):
@@ -839,5 +879,45 @@ def test_current_application_archive_restores_all_forced_rls_tables(isolated_ide
     monkeypatch.setattr(recovery,'crypt',lambda src,dst,key,decrypt=False:shutil.copyfile(src,dst))
     work=tmp_path/'drill';work.mkdir()
     result=recovery.verify_local(os.environ['ADMIN_DATABASE_URL'],archive,b'synthetic-fixture',work,allow_unsigned=True)
-    assert result['status']=='passed' and result['rls_tables']==36
-    assert result['counts']['information_requests']==0 and result['counts']['location_corrections']==0
+    assert result['status']=='passed' and result['rls_tables']==37
+    assert result['counts']['information_requests']==0 and result['counts']['location_corrections']==0 and result['counts']['geofence_proposals']==0
+
+
+def test_scheduled_jobs_budget_maintenance_and_advance_cursor(isolated_identity_db,monkeypatch):
+    import hmac
+    from starlette.requests import Request
+    from backend.app import scheduled,worker
+    f=isolated_identity_db
+    extra_tenant=uuid.uuid4()
+    with psycopg.connect(f['url']) as c:
+        c.execute("INSERT INTO shield.tenants VALUES(%s,'Second synthetic tenant')",(extra_tenant,))
+    secret='fixture-worker-budget-'+'x'*32
+    monkeypatch.setenv('SHIELD_WORKER_TRIGGER_SECRET',secret)
+    monkeypatch.setattr(scheduled,'transaction',main.transaction)
+    repaired=[]
+    def fake_repair(tenant):
+        repaired.append(tenant)
+        if len(repaired)==1:
+            # Exhaust maintenance budget inside first tenant repair so loop must stop and rotate.
+            monkeypatch.setattr(scheduled.time,'monotonic',lambda _real=scheduled.time.monotonic,base=scheduled.time.monotonic()+6:[base][0] if len(repaired)==1 else base+0.01)
+    monkeypatch.setattr(worker,'repair',fake_repair)
+    monkeypatch.setattr(worker,'sweep',lambda *a,**k:None)
+    claimed=[]
+    monkeypatch.setattr(worker,'claim',lambda tenant:(claimed.append(tenant),None)[1])
+    stamp=str(int(time.time()))
+    sig=hmac.new(secret.encode(),(stamp+':shield-worker-v1').encode(),hashlib.sha256).hexdigest()
+    req=Request({'type':'http','headers':[(b'authorization',('SHIELD-HMAC '+stamp+':'+sig).encode())]})
+    res=scheduled.run_jobs(req)
+    assert res=={'processed':0,'busy':False}
+    assert len(repaired)==1
+    with psycopg.connect(f['url']) as c:
+        cursor=c.execute('SELECT scheduled_cursor FROM shield.worker_trigger_state').fetchone()[0]
+    assert cursor==repaired[0]
+
+
+def test_supabase_runtime_loopback_check_rejects_spoofed_origins(monkeypatch,tmp_path):
+    from scripts.supabase_runtime import is_loopback_origin
+    assert is_loopback_origin('http://127.0.0.1:4180')
+    assert is_loopback_origin('http://localhost:5173')
+    for bad in ('','https://localhost:4180','http://localhost:4180.attacker.invalid','http://user@127.0.0.1:4180','http://127.0.0.1:4180/path'):
+        assert not is_loopback_origin(bad)

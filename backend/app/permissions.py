@@ -27,7 +27,7 @@ def permits(user, site, capability):
     return capability in capabilities(user, site)
 
 def assigned_task(user, task):
-    return str(task['assignee_id']) == str(user['id']) and bool(roles(user, task['site_id']) & TASK_ROLES.get(task['kind'], frozenset()))
+    return task.get('status') != 'blocked' and str(task['assignee_id']) == str(user['id']) and bool(roles(user, task['site_id']) & TASK_ROLES.get(task['kind'], frozenset()))
 
 def case_actions(user, case):
     if not permits(user, case['site_id'], 'case.review'):

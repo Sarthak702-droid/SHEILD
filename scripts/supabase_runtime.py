@@ -10,6 +10,12 @@ import psycopg
 from psycopg import sql
 
 R=Path(__file__).resolve().parents[1]
+def is_loopback_origin(raw):
+    try:
+        parsed=urlsplit(raw)
+        port=parsed.port
+    except ValueError:return False
+    return parsed.scheme=='http' and parsed.hostname in {'127.0.0.1','localhost','::1'} and parsed.username is None and parsed.password is None and parsed.path in ('','/') and not parsed.query and not parsed.fragment and (port is None or 1<=port<=65535)
 def write_env(path,values):
     path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     # Exclusive creation prevents accidental rotation over a configured installation.
@@ -107,7 +113,8 @@ def configure():
         common={'AUTH_MODE':'supabase','SUPABASE_URL':url,'SUPABASE_PUBLISHABLE_KEY':publishable,
                 'SUPABASE_SECRET_KEY':secret,'SUPABASE_STORAGE_BUCKET':bucket,'MEDIA_BACKEND':'supabase','SHIELD_DB_SCHEMA':'shield'}
         allowed_origins=os.environ.get('SHIELD_ALLOWED_ORIGINS','http://127.0.0.1:4180,http://localhost:4180')
-        loopback_only=all(o.strip().startswith(('http://127.0.0.1:','http://localhost:')) for o in allowed_origins.split(',') if o.strip())
+        origins=[o.strip() for o in allowed_origins.split(',') if o.strip()]
+        loopback_only=bool(origins) and all(is_loopback_origin(o) for o in origins)
         local_demo=os.environ.get('SHIELD_LOCAL_DEMO','1' if loopback_only else '0')
         api={**common,'DATABASE_URL':container_values['shield_app'],'MEDIA_SIGNING_KEY':secrets.token_hex(32),
              'SUPABASE_GOOGLE_ENABLED':os.environ.get('SUPABASE_GOOGLE_ENABLED','false'),'SUPABASE_EMAIL_ENABLED':'true',

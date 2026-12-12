@@ -29,6 +29,6 @@ export function defaultRoute(user: User) {
   if (can(user, 'settings.read')) return '/console/settings';
   return '/dashboard';
 }
-export function mayRecordTask(user: User, task: {assignee_id: string; site_id: string; kind: string}) {
-  return task.assignee_id === user.id && can(user, task.kind === 'inspection' ? 'inspection.record' : task.kind === 'mitigation' ? 'mitigation.record' : '', task.site_id);
+export function mayRecordTask(user: User, task: {assignee_id: string; site_id: string; kind: string; status?: string}) {
+  return task.status !== 'blocked' && task.assignee_id === user.id && can(user, task.kind === 'inspection' ? 'inspection.record' : task.kind === 'mitigation' ? 'mitigation.record' : '', task.site_id);
 }

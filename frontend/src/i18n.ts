@@ -143,6 +143,7 @@ export const english = {
   'error.taskMayExist':
     'The server may already have this result. Keep the saved command and ask the reviewer to resolve the current task before creating another result.',
   'error.reconcileOnly': 'Only unaccepted, blocked task intent can be deliberately reconciled.',
+  'error.closureNotPending': 'This case is no longer awaiting a closure review request.',
   'error.differentActor': 'A different actor has pending evidence on this device. Sign in as the original author.',
   'help.safeCapture': 'Safe capture & recovery help',
   'sync.title': 'Sync centre',
@@ -156,6 +157,8 @@ export const english = {
   'sync.saved': 'Saved {when} · attempts {n}',
   'sync.replaceProof': 'Replace rejected or expired task proof',
   'sync.reconcile': 'Review and revise saved task intent',
+  'sync.reconcileClosure': 'Refresh case version and retry review request',
+  'sync.closureException': 'Exception reason (required if proof photos are unavailable)',
   'sync.paused': 'Automatic sending is paused. Sign in as the original author, then use Sync now.',
   'sync.resultReceived': 'Result received. Its separate review request may still be pending.',
   'sync.inspect': 'Inspect saved work',
@@ -522,6 +525,7 @@ export const odia: Partial<Record<MessageKey, string>> = {
   'error.taskMayExist':
     'ସର୍ଭରରେ ଏହି ଫଳାଫଳ ପୂର୍ବରୁ ଥାଇପାରେ। ସେଭ୍ ହୋଇଥିବା ନିର୍ଦ୍ଦେଶ ରଖନ୍ତୁ ଏବଂ ଆଉ ଏକ ଫଳାଫଳ ତିଆରି କରିବା ପୂର୍ବରୁ ବର୍ତ୍ତମାନ କାର୍ଯ୍ୟର ସମାଧାନ ପାଇଁ ସମୀକ୍ଷକଙ୍କୁ କୁହନ୍ତୁ।',
   'error.reconcileOnly': 'କେବଳ ଗ୍ରହଣ ହୋଇନଥିବା, ଅଟକିଥିବା କାର୍ଯ୍ୟ ଅଭିପ୍ରାୟକୁ ଜାଣିଶୁଣି ମେଳ କରାଯାଇପାରିବ।',
+  'error.closureNotPending': 'ଏହି କେସ୍ ଏବେ ସମୀକ୍ଷା ଅନୁରୋଧ ଅପେକ୍ଷାରେ ନାହିଁ।',
   'error.differentActor': 'ଏହି ଡିଭାଇସରେ ଅନ୍ୟ ଜଣଙ୍କର ବାକି ପ୍ରମାଣ ଅଛି। ମୂଳ ଲେଖକ ଭାବେ ସାଇନ୍ ଇନ୍ କରନ୍ତୁ।',
   'help.safeCapture': 'ସୁରକ୍ଷିତ ଫଟୋ ଏବଂ ପୁନରୁଦ୍ଧାର ସହାୟତା',
   'sync.title': 'ସିଙ୍କ୍ କେନ୍ଦ୍ର',
@@ -535,6 +539,8 @@ export const odia: Partial<Record<MessageKey, string>> = {
   'sync.saved': 'ସେଭ୍ ହୋଇଛି {when} · ପ୍ରୟାସ {n}',
   'sync.replaceProof': 'ପ୍ରତ୍ୟାଖ୍ୟାତ କିମ୍ବା ସମୟ ସମାପ୍ତ କାର୍ଯ୍ୟ ପ୍ରମାଣ ବଦଳାନ୍ତୁ',
   'sync.reconcile': 'ସେଭ୍ ହୋଇଥିବା କାର୍ଯ୍ୟ ଅଭିପ୍ରାୟ ସମୀକ୍ଷା କରି ସଂଶୋଧନ କରନ୍ତୁ',
+  'sync.reconcileClosure': 'କେସ୍ ସଂସ୍କରଣ ରିଫ୍ରେଶ୍ କରି ସମୀକ୍ଷା ଅନୁରୋଧ ପୁଣି ପଠାନ୍ତୁ',
+  'sync.closureException': 'ବ୍ୟତିକ୍ରମ କାରଣ (ପ୍ରମାଣ ଫଟୋ ନଥିଲେ ଆବଶ୍ୟକ)',
   'sync.paused': 'ସ୍ୱୟଂଚାଳିତ ପଠାଇବା ବନ୍ଦ ଅଛି। ମୂଳ ଲେଖକ ଭାବେ ସାଇନ୍ ଇନ୍ କରି "ବର୍ତ୍ତମାନ ସିଙ୍କ୍ କରନ୍ତୁ" ବ୍ୟବହାର କରନ୍ତୁ।',
   'sync.resultReceived': 'ଫଳାଫଳ ମିଳିଛି। ଏହାର ଅଲଗା ସମୀକ୍ଷା ଅନୁରୋଧ ଏବେ ବି ବାକି ଥାଇପାରେ।',
   'sync.inspect': 'ସେଭ୍ ହୋଇଥିବା କାମ ଦେଖନ୍ତୁ',

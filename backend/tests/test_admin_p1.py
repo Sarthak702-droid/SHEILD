@@ -143,13 +143,17 @@ def test_admin_rotation_does_not_strand_sent_invitation(sandbox,monkeypatch):
  manager=login('admin');email='rotation-'+uuid.uuid4().hex+'@example.invalid';provider=uuid.uuid4()
  monkeypatch.setattr(invitations,'provider_invite',lambda recipient:(str(provider),'sent',None))
  created=post(manager,'/access/invitations',{'site_id':str(SITE),'email':email,'display_name':'Synthetic rotated invite','role':'reporter','reason':'Verify administrator handover'},status=201)
- post(manager,'/access/invitations/'+created['id']+'/send',{'expected_version':1,'reason':'Deliver before rotation'})
+ sent=post(manager,'/access/invitations/'+created['id']+'/send',{'expected_version':1,'reason':'Deliver before rotation'})
  identity={'email':email,'user_id':provider,'session_id':uuid.uuid4()};monkeypatch.setattr(invitations,'invitee',lambda request:identity)
  try:
   with admin() as connection:
    connection.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'tenant_admin') ON CONFLICT(user_id,site_id,role) DO UPDATE SET active=true",(TENANT,USER['reviewer2']['id'],SITE))
    connection.execute("UPDATE memberships SET active=false WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['admin']['id'],SITE))
   recipient=TestClient(app)
+  # Once the issuing admin loses authority, pending invitations cannot be accepted until reauthorized.
+  assert recipient.get('/api/v1/invitations/preview').status_code==403
+  replacement=login('reviewer2')
+  post(replacement,'/access/invitations/'+created['id']+'/reauthorize',{'expected_version':sent['version'],'reason':'Handover reauthorization after rotation'})
   assert recipient.get('/api/v1/invitations/preview').status_code==200
  finally:
   with admin() as connection:
@@ -214,3 +218,38 @@ def test_acceptance_stays_bound_to_the_previewed_tenant_after_a_newer_invitation
     finally:
         if not existing:
             with admin() as c:c.execute("DELETE FROM memberships WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['outsider']['id'],other['site_id']))
+
+
+def test_concurrent_site_admins_cannot_exceed_tenant_invitation_quota(sandbox):
+    from concurrent.futures import ThreadPoolExecutor
+    site_b=uuid.uuid5(uuid.NAMESPACE_URL,'shield-demo/Demo corridor B')
+    admin_a=login('admin')
+    with admin() as c:
+        c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role,active) VALUES(%s,%s,%s,'tenant_admin',true) ON CONFLICT(user_id,site_id,role) DO UPDATE SET active=true",(TENANT,USER['reviewer2']['id'],site_b))
+        existing=c.execute("SELECT count(*) AS n FROM invitations WHERE tenant_id=%s AND created_at>now()-interval '1 day'",(TENANT,)).fetchone()['n']
+        seeded=[]
+        for i in range(max(0,49-existing)):
+            iid=uuid.uuid4();seeded.append(iid)
+            c.execute("INSERT INTO invitations(id,tenant_id,site_id,email,display_name,role,status,created_by,expires_at,reason) VALUES(%s,%s,%s,%s,'Seeded','reporter','revoked',%s,now()+interval '1 day','Quota seed')",(iid,TENANT,SITE,f'quota-seed-{iid.hex}@example.invalid',USER['admin']['id']))
+    admin_b=login('reviewer2')
+    try:
+        def create_one(client,target_site,tag):
+            return client.post('/api/v1/access/invitations',json={'site_id':str(target_site),'email':f'quota-{tag}-{uuid.uuid4().hex}@example.invalid','display_name':'Concurrent invite','role':'reporter','reason':'Quota race test'},headers={'Idempotency-Key':str(uuid.uuid4())}).status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses=list(pool.map(lambda args:create_one(*args),[(admin_a,SITE,'a'),(admin_b,site_b,'b')]))
+        assert sorted(statuses)==[201,429]
+    finally:
+        with admin() as c:
+            c.execute("DELETE FROM memberships WHERE user_id=%s AND site_id=%s AND role='tenant_admin'",(USER['reviewer2']['id'],site_b))
+            if seeded:c.execute('DELETE FROM invitations WHERE id=ANY(%s)',(seeded,))
+
+
+def test_invitation_resend_attempts_are_bounded_per_day(sandbox,monkeypatch):
+    manager=login('admin');email='resend-cap-'+uuid.uuid4().hex+'@example.invalid'
+    monkeypatch.setattr(invitations,'provider_invite',lambda recipient:(str(uuid.uuid4()),'sent',None))
+    created=post(manager,'/access/invitations',{'site_id':str(SITE),'email':email,'display_name':'Resend Cap','role':'reporter','reason':'Test daily send cap'},status=201)
+    with admin() as c:
+        for i in range(10):
+            c.execute("INSERT INTO invitation_events(id,tenant_id,invitation_id,actor_id,action,version,reason) VALUES(%s,%s,%s,%s,'invitation_send_requested',%s,'Seed send')",(uuid.uuid4(),TENANT,created['id'],USER['admin']['id'],i+1))
+    capped=manager.post('/api/v1/access/invitations/'+created['id']+'/send',json={'expected_version':created['version'],'reason':'Over daily cap'},headers={'Idempotency-Key':str(uuid.uuid4())})
+    assert capped.status_code==429

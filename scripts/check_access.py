@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 from urllib.request import urlopen
 import uuid
 import psycopg
@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def scoped_url(dsn, name):
     endpoint = urlsplit(dsn)
-    if endpoint.scheme not in ('postgres', 'postgresql') or endpoint.hostname not in ('127.0.0.1', 'localhost', '::1'):
-        raise ValueError('Use explicitly loopback local development database URLs.')
+    if endpoint.scheme not in ('postgres', 'postgresql') or endpoint.hostname not in ('127.0.0.1', 'localhost', '::1') or {'host', 'hostaddr', 'service'} & {k.lower() for k in parse_qs(endpoint.query)}:
+        raise ValueError('Use explicitly loopback local development database URLs without host overrides.')
     return urlunsplit((endpoint.scheme, endpoint.netloc, '/' + name, endpoint.query, endpoint.fragment))
 
 
@@ -35,7 +35,8 @@ def check_suite(suite, port, grep=None):
     for key in ('ADMIN_DATABASE_URL', 'DATABASE_URL', 'WORKER_DATABASE_URL'):
         environment[key] = scoped_url(environment[key], name)
     processes = []
-    ROOT.joinpath('.runtime').mkdir(exist_ok=True)
+    ROOT.joinpath('.runtime').mkdir(mode=0o700, exist_ok=True)
+    ROOT.joinpath('.runtime').chmod(0o700)
     with tempfile.TemporaryDirectory(prefix='access-check-', dir=ROOT / '.runtime') as scratch:
         environment.update(AUTH_MODE='local', SHIELD_DB_SCHEMA='public', SHIELD_LOCAL_DEMO='1',
                            SHIELD_DEPLOYMENT_ENV='test', MEDIA_BACKEND='local', MEDIA_ROOT=str(Path(scratch) / 'media'),

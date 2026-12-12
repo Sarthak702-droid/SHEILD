@@ -222,9 +222,34 @@ function escHtml(s: string) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function LeafletObservationView({data, points}:{data:any; points:any[]}){
+function defaultNavigate(path: string){
+  if(path===location.pathname)return;
+  history.pushState({},'',path);
+  dispatchEvent(new PopStateEvent('popstate'));
+  window.scrollTo(0,0);
+}
+
+function CaseLink({to, onNavigate, children}:{to:string; onNavigate?:(path:string)=>void; children:React.ReactNode}){
+  return (
+    <a
+      href={to}
+      onClick={(e)=>{
+        if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){
+          e.preventDefault();
+          (onNavigate||defaultNavigate)(to);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function LeafletObservationView({data, points, onNavigate}:{data:any; points:any[]; onNavigate?:(path:string)=>void}){
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [tileFallback, setTileFallback] = useState(false);
+  const navRef = useRef(onNavigate);
+  navRef.current = onNavigate;
 
   useEffect(() => {
     setTileFallback(false);
@@ -311,14 +336,22 @@ function LeafletObservationView({data, points}:{data:any; points:any[]}){
       if (lb.isValid()) map.fitBounds(lb, {padding: [28, 28], maxZoom: 14});
     }
 
-    return () => { map.remove(); };
+    const onPopupClick = (e: MouseEvent) => {
+      const target = (e.target as HTMLElement | null)?.closest('a[href^="/console/cases/"]') as HTMLAnchorElement | null;
+      if (target && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        (navRef.current || defaultNavigate)(target.getAttribute('href')!);
+      }
+    };
+    el.addEventListener('click', onPopupClick);
+    return () => { el.removeEventListener('click', onPopupClick); map.remove(); };
   }, [data, points, tileFallback]);
 
   if (tileFallback) {
     return (
       <>
         <p className="notice">OpenStreetMap tiles are unavailable right now; showing vector boundary and fuzzed cluster view.</p>
-        <SvgObservationView data={data} points={points} />
+        <SvgObservationView data={data} points={points} onNavigate={onNavigate} />
       </>
     );
   }
@@ -326,7 +359,7 @@ function LeafletObservationView({data, points}:{data:any; points:any[]}){
   return <div ref={hostRef} className="leaflet-map" role="region" aria-label="Interactive observation map with OpenStreetMap base layer" />;
 }
 
-function SvgObservationView({data, points}:{data:any; points:any[]}){
+function SvgObservationView({data, points, onNavigate}:{data:any; points:any[]; onNavigate?:(path:string)=>void}){
   const polygons = polygonsForSvg(data.boundary_geojson);
   const places = data.sensitive_places || [];
   const allCoords: [number, number][] = [
@@ -358,7 +391,16 @@ function SvgObservationView({data, points}:{data:any; points:any[]}){
         </g>
       ))}
       {points.map((p:any,i:number)=>(
-        <a href={'/console/cases/'+p.id} key={p.id}>
+        <a
+          href={'/console/cases/'+p.id}
+          key={p.id}
+          onClick={(e)=>{
+            if(e.button===0&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){
+              e.preventDefault();
+              (onNavigate||defaultNavigate)('/console/cases/'+p.id);
+            }
+          }}
+        >
           <circle cx={px(Number(p.longitude))} cy={py(Number(p.latitude))} r="14" fill={GEOFENCE_COLORS[p.geofence_status] || '#006B64'} fillOpacity="0.82"/>
           <text x={px(Number(p.longitude))} y={py(Number(p.latitude))+4} textAnchor="middle" fill="white" fontSize="12">{i+1}</text>
           <title>Observation {i+1}; {GEOFENCE_LABELS[p.geofence_status] || ''}; uncertainty ≥ {p.uncertainty_m} meters</title>
@@ -368,7 +410,7 @@ function SvgObservationView({data, points}:{data:any; points:any[]}){
   );
 }
 
-export function ObservationMap({user}:{user:User}){
+export function ObservationMap({user, onNavigate}:{user:User; onNavigate?:(path:string)=>void}){
   const sites=sitesFor(user,'case.review').filter(s=>s.features?.observation_map),[site,setSite]=useState(sites[0]?.site_id||''),[from,setFrom]=useState(today()),[to,setTo]=useState(today()),[geoFilter,setGeoFilter]=useState(''),[vectorOnly,setVectorOnly]=useState(false),[mapState,setMapState]=useState<{key:string;data:any}>({key:'',data:null}),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const activeSite=sites.some(s=>s.site_id===site)?site:(sites[0]?.site_id??'');
   const filterKey=`${activeSite}|${from}|${to}|${tick}`;
@@ -404,15 +446,15 @@ export function ObservationMap({user}:{user:User}){
       {!points.length&&!activeData.boundary_geojson&&!(activeData.sensitive_places||[]).length
         ?<p>No reports in this view.</p>
         :<>
-          {vectorOnly?<SvgObservationView data={activeData} points={points}/>:<LeafletObservationView data={activeData} points={points}/>}
-          {!points.length?<p>No reports in this view.</p>:<ol>{points.map((p:any)=><li key={p.id}><a href={'/console/cases/'+p.id}>{p.landmark_text||'Reported location'} · {p.status}</a> · {GEOFENCE_LABELS[p.geofence_status]||p.geofence_status} · {p.observed_at} · rounded {p.latitude}, {p.longitude} · uncertainty ≥ {p.uncertainty_m}m{p.nearest_sensitive_m!=null?` · nearest sensitive ${Math.round(p.nearest_sensitive_m)}m`:''}{p.correction_id?' · Reviewer-corrected location':''}</li>)}</ol>}
+          {vectorOnly?<SvgObservationView data={activeData} points={points} onNavigate={onNavigate}/>:<LeafletObservationView data={activeData} points={points} onNavigate={onNavigate}/>}
+          {!points.length?<p>No reports in this view.</p>:<ol>{points.map((p:any)=><li key={p.id}><CaseLink to={'/console/cases/'+p.id} onNavigate={onNavigate}>{p.landmark_text||'Reported location'} · {p.status}</CaseLink> · {GEOFENCE_LABELS[p.geofence_status]||p.geofence_status} · {p.observed_at} · rounded {p.latitude}, {p.longitude} · uncertainty ≥ {p.uncertainty_m}m{p.nearest_sensitive_m!=null?` · nearest sensitive ${Math.round(p.nearest_sensitive_m)}m`:''}{p.correction_id?' · Reviewer-corrected location':''}</li>)}</ol>}
         </>
       }
     </>}
   </>;
 }
 
-export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:any;onChanged:()=>void}){
+export function ReviewExtensions({user,caseData,onChanged,onNavigate}:{user:User;caseData:any;onChanged:()=>void;onNavigate?:(path:string)=>void}){
   const features=user.memberships.find(m=>m.site_id===caseData.site_id&&m.features)?.features||{};
   const [priority,setPriority]=useState<any>(null);
   const [priorityVersion,setPriorityVersion]=useState<number|null>(null);
@@ -587,5 +629,5 @@ export function ReviewExtensions({user,caseData,onChanged}:{user:User;caseData:a
   if(!Object.values(features).some(Boolean))return null;
   const priorityVersionReady=loadedVersion!==null&&loadedVersion===caseData.version&&!priorityConflict;
   const distanceNeedsRecheck=distance!==''&&Boolean(priority?.verified_distance_stale||distanceRevisionRef.current!==(priority?.location_correction_id??null));
-  return <section className="panel optional-review-context"><h2>Optional review context</h2><ErrorNotice error={error}/>{features.priority_rules&&<><h3>Inspection priority</h3>{priority&&<><p>{priority.override_band?'Reviewer override: '+priority.override_band:priority.band} · {priority.score??`${priority.lower}–${priority.upper}`} · {priority.rule_version} · calculated {priority.as_of}</p><p>{priority.limitations}</p>{priority.verified_distance_stale&&<p className="notice">The previously verified distance predates the latest location correction. Verify the distance again for the current position.</p>}{priority.suggested_sensitive&&<p className="notice sensitive-context">Detected nearest sensitive place: <strong>{priority.suggested_sensitive.name}</strong> ({priority.suggested_sensitive.kind}) · {Math.round(priority.suggested_sensitive.distance_m)} m · {priority.suggested_sensitive.verified?'Verified':'Unverified'} ({priority.suggested_sensitive.source}) {priority.suggested_sensitive.verified?<button type="button" className="button secondary" onClick={()=>{markPriorityDirty('verified_distance_m','sensitive_place_source');setDistance(String(Math.round(priority.suggested_sensitive.distance_m)));setSource(`${priority.suggested_sensitive.name}: ${priority.suggested_sensitive.source}`)}}>Use detected distance</button>:'· Verify place coordinate in Settings before scoring distance.'}</p>}<dl>{Object.entries(priority.components).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v===null?'Unknown':String(v)}</dd></div>)}</dl><details><summary>Review priority context and override</summary>{priorityConflict&&<div className="notice error" role="alert"><p>This case updated to revision {caseData.version} while you had unsaved priority edits.</p><button type="button" className="button secondary" disabled={busy||priorityVersion!==caseData.version} onClick={acceptLatestPriority}>Load latest values</button> <button type="button" className="button secondary" disabled={busy||priorityVersion!==caseData.version} onClick={keepDirtyPriorityEdits}>Keep my edits for revision {caseData.version}</button></div>}<form className="access-form" onSubmit={e=>{e.preventDefault();if(!priorityVersionReady||loadedVersion===null||(distanceNeedsRecheck&&!distanceRechecked))return;void mutate('priority',{verified_distance_m:distance!==''?Number(distance):null,sensitive_place_source:source,corroboration:corroboration!==''?Number(corroboration):null,corroboration_source:corroborationSource,override_band:override||null,reason:priorityReason},loadedVersion)}}>{distanceNeedsRecheck&&<label><input type="checkbox" checked={distanceRechecked} onChange={e=>{setDistanceRechecked(e.target.checked);markPriorityDirty()}}/>I have rechecked this distance and source for the corrected position.</label>}<label>Verified sensitive-place distance in meters<input type="number" min="0" max="1000000" value={distance} onChange={e=>{markPriorityDirty('verified_distance_m');setDistance(e.target.value)}}/></label><label>Sensitive-place source and verification<input value={source} maxLength={500} onChange={e=>{markPriorityDirty('sensitive_place_source');setSource(e.target.value)}} required={distance!==''}/></label><label>Corroboration<select value={corroboration} onChange={e=>{markPriorityDirty('corroboration');setCorroboration(e.target.value)}}><option value="">Unknown</option><option value="0">Reviewed: none</option><option value="0.5">Independent corroboration</option><option value="1">Field observation</option></select></label><label>Corroboration source<input value={corroborationSource} maxLength={500} required={corroboration!==''} onChange={e=>{markPriorityDirty('corroboration_source');setCorroborationSource(e.target.value)}}/></label><label>Priority override<select value={override} onChange={e=>{markPriorityDirty('override_band');setOverride(e.target.value)}}><option value="">Use calculated band</option><option value="inspect_first">Inspect first</option><option value="routine">Routine</option><option value="lower">Lower</option></select></label><label>Priority reason<textarea value={priorityReason} required onChange={e=>{markPriorityDirty();setPriorityReason(e.target.value)}}/></label><button className="button" disabled={busy||!navigator.onLine||!priorityVersionReady||(distanceNeedsRecheck&&!distanceRechecked)}>Record priority review</button></form><h4>Context history</h4>{priority.history.map((h:any)=><p key={h.id}>{h.created_at} · {h.reason} · {JSON.stringify(h.inputs)}</p>)}</details></>}</>}{features.related_observations&&<><h3>Related observations</h3>{related&&<><p>{related.limitations}</p><label>Link reason<input value={linkReason} maxLength={2000} onChange={e=>setLinkReason(e.target.value)}/></label>{!related.candidates.length&&<p>No direct located candidates in this window.</p>}{related.candidates.map((x:any)=><article key={x.id}><a href={'/console/cases/'+x.id}>{x.landmark_text||x.id.slice(0,8)}</a>{(x.correction_id||x.source_correction_id)&&<p>Distance uses a recorded reviewer correction; original coordinates are preserved.</p>}<p>{x.distance_m}m{x.accuracy_m!=null?` · ±${Math.round(x.accuracy_m)}m`:''} · {x.observed_at} · {x.byte_reuse?'Exact byte reuse; independence not established':'No matched byte hash'}</p><button className="button secondary" disabled={busy||!linkReason.trim()||!navigator.onLine||related.links.some((l:any)=>l.related_case_id===x.id||l.case_id===x.id)} onClick={()=>void mutate('related',{related_case_id:x.id,reason:linkReason})}>Link observation {x.id.slice(0,8)}</button></article>)}<h4>Direct link history</h4>{related.links.map((l:any,i:number)=><p key={i}>{l.created_at} · {l.reason} · <a href={'/console/cases/'+(l.case_id===caseData.id?l.related_case_id:l.case_id)}>Open linked case</a></p>)}</>}</>}{features.visual_cue_ai&&<details><summary>Visual-cue assistance</summary><p>{visual?.state||'Loading'} · {visual?.reason}</p><p>{visual?.limitations}</p></details>}</section>;
+  return <section className="panel optional-review-context"><h2>Optional review context</h2><ErrorNotice error={error}/>{features.priority_rules&&<><h3>Inspection priority</h3>{priority&&<><p>{priority.override_band?'Reviewer override: '+priority.override_band:priority.band} · {priority.score??`${priority.lower}–${priority.upper}`} · {priority.rule_version} · calculated {priority.as_of}</p><p>{priority.limitations}</p>{priority.verified_distance_stale&&<p className="notice">The previously verified distance predates the latest location correction. Verify the distance again for the current position.</p>}{priority.suggested_sensitive&&<p className="notice sensitive-context">Detected nearest sensitive place: <strong>{priority.suggested_sensitive.name}</strong> ({priority.suggested_sensitive.kind}) · {Math.round(priority.suggested_sensitive.distance_m)} m · {priority.suggested_sensitive.verified?'Verified':'Unverified'} ({priority.suggested_sensitive.source}) {priority.suggested_sensitive.verified?<button type="button" className="button secondary" onClick={()=>{markPriorityDirty('verified_distance_m','sensitive_place_source');setDistance(String(Math.round(priority.suggested_sensitive.distance_m)));setSource(`${priority.suggested_sensitive.name}: ${priority.suggested_sensitive.source}`)}}>Use detected distance</button>:'· Verify place coordinate in Settings before scoring distance.'}</p>}<dl>{Object.entries(priority.components).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v===null?'Unknown':String(v)}</dd></div>)}</dl><details><summary>Review priority context and override</summary>{priorityConflict&&<div className="notice error" role="alert"><p>This case updated to revision {caseData.version} while you had unsaved priority edits.</p><button type="button" className="button secondary" disabled={busy||priorityVersion!==caseData.version} onClick={acceptLatestPriority}>Load latest values</button> <button type="button" className="button secondary" disabled={busy||priorityVersion!==caseData.version} onClick={keepDirtyPriorityEdits}>Keep my edits for revision {caseData.version}</button></div>}<form className="access-form" onSubmit={e=>{e.preventDefault();if(!priorityVersionReady||loadedVersion===null||(distanceNeedsRecheck&&!distanceRechecked))return;void mutate('priority',{verified_distance_m:distance!==''?Number(distance):null,sensitive_place_source:source,corroboration:corroboration!==''?Number(corroboration):null,corroboration_source:corroborationSource,override_band:override||null,reason:priorityReason},loadedVersion)}}>{distanceNeedsRecheck&&<label><input type="checkbox" checked={distanceRechecked} onChange={e=>{setDistanceRechecked(e.target.checked);markPriorityDirty()}}/>I have rechecked this distance and source for the corrected position.</label>}<label>Verified sensitive-place distance in meters<input type="number" min="0" max="1000000" value={distance} onChange={e=>{markPriorityDirty('verified_distance_m');setDistance(e.target.value)}}/></label><label>Sensitive-place source and verification<input value={source} maxLength={500} onChange={e=>{markPriorityDirty('sensitive_place_source');setSource(e.target.value)}} required={distance!==''}/></label><label>Corroboration<select value={corroboration} onChange={e=>{markPriorityDirty('corroboration');setCorroboration(e.target.value)}}><option value="">Unknown</option><option value="0">Reviewed: none</option><option value="0.5">Independent corroboration</option><option value="1">Field observation</option></select></label><label>Corroboration source<input value={corroborationSource} maxLength={500} required={corroboration!==''} onChange={e=>{markPriorityDirty('corroboration_source');setCorroborationSource(e.target.value)}}/></label><label>Priority override<select value={override} onChange={e=>{markPriorityDirty('override_band');setOverride(e.target.value)}}><option value="">Use calculated band</option><option value="inspect_first">Inspect first</option><option value="routine">Routine</option><option value="lower">Lower</option></select></label><label>Priority reason<textarea value={priorityReason} required onChange={e=>{markPriorityDirty();setPriorityReason(e.target.value)}}/></label><button className="button" disabled={busy||!navigator.onLine||!priorityVersionReady||(distanceNeedsRecheck&&!distanceRechecked)}>Record priority review</button></form><h4>Context history</h4>{priority.history.map((h:any)=><p key={h.id}>{h.created_at} · {h.reason} · {JSON.stringify(h.inputs)}</p>)}</details></>}</>}{features.related_observations&&<><h3>Related observations</h3>{related&&<><p>{related.limitations}</p><label>Link reason<input value={linkReason} maxLength={2000} onChange={e=>setLinkReason(e.target.value)}/></label>{!related.candidates.length&&<p>No direct located candidates in this window.</p>}{related.candidates.map((x:any)=><article key={x.id}><CaseLink to={'/console/cases/'+x.id} onNavigate={onNavigate}>{x.landmark_text||x.id.slice(0,8)}</CaseLink>{(x.correction_id||x.source_correction_id)&&<p>Distance uses a recorded reviewer correction; original coordinates are preserved.</p>}<p>{x.distance_m}m{x.accuracy_m!=null?` · ±${Math.round(x.accuracy_m)}m`:''} · {x.observed_at} · {x.byte_reuse?'Exact byte reuse; independence not established':'No matched byte hash'}</p><button className="button secondary" disabled={busy||!linkReason.trim()||!navigator.onLine||related.links.some((l:any)=>l.related_case_id===x.id||l.case_id===x.id)} onClick={()=>void mutate('related',{related_case_id:x.id,reason:linkReason})}>Link observation {x.id.slice(0,8)}</button></article>)}<h4>Direct link history</h4>{related.links.map((l:any,i:number)=><p key={i}>{l.created_at} · {l.reason} · <CaseLink to={'/console/cases/'+(l.case_id===caseData.id?l.related_case_id:l.case_id)} onNavigate={onNavigate}>Open linked case</CaseLink></p>)}</>}</>}{features.visual_cue_ai&&<details><summary>Visual-cue assistance</summary><p>{visual?.state||'Loading'} · {visual?.reason}</p><p>{visual?.limitations}</p></details>}</section>;
 }

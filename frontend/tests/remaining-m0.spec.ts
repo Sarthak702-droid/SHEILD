@@ -85,3 +85,53 @@ test('E05/E14: reviewer asks the reporter a question and the in-app reply return
   await p.reload();await expect(p.getByText('North side, near the culvert.')).toBeVisible();await expect(p.getByLabel('Decision').locator('option[value=accept_for_inspection]')).toHaveCount(1);
  }finally{await reviewer.close()}
 });
+
+test('E14 (#12): blocked closure-request after accepted task result recovers without duplicating result',async({page,context,browser})=>{
+ const f=await fixture(browser);
+ try{
+  await login(page,'inspector');
+  await page.goto('/app/tasks/'+f.task.task_id);
+  await expect(page.getByRole('heading',{name:'Record inspection'})).toBeVisible();
+  await context.setOffline(true);
+  await page.getByLabel('Visit finding').selectOption('not_observed_during_visit');
+  await page.getByRole('textbox',{name:'Observation / action note'}).fill('Offline visit before concurrent case edit');
+  await page.getByRole('button',{name:'Save result on this device'}).click();
+  await expect(page.getByText('Sync centre')).toBeVisible();
+  // Bump case.version once the task result lands, before closure-requests executes, by intercepting closure-requests with 409 once.
+  let intercepted=false;
+  await context.route('**/api/v1/cases/*/closure-requests',async route=>{
+   if(!intercepted){
+    intercepted=true;
+    // Simulate a concurrent server-side case version bump after result succeeded.
+    const view=await (await f.reviewer.request.get('/api/v1/cases/'+f.report.case_id)).json();
+    await send(f.reviewer,'/cases/'+f.report.case_id+'/location-correction',{expected_version:view.data.version,longitude:85.381,latitude:22.101,accuracy_m:20,reason:'Concurrent location correction bumping version'});
+   }
+   await route.continue();
+  });
+  await context.setOffline(false);
+  await page.getByRole('button',{name:'Sync now',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Refresh case version and retry review request'})).toBeVisible();
+  await page.getByRole('button',{name:'Refresh case version and retry review request'}).click();
+  await expect(page.getByText('No queued operations',{exact:true})).toBeVisible();
+  const finalCase=(await (await f.reviewer.request.get('/api/v1/cases/'+f.report.case_id)).json()).data;
+  expect(finalCase.status).toBe('closure_review');
+  expect(finalCase.results).toHaveLength(1);
+ }finally{await f.close()}
+});
+
+test('E03: cross-tab sign-out immediately clears evidence from other open tabs',async({page,context})=>{
+ await login(page);
+ const s=(await (await context.request.get('/api/v1/session')).json()).data;
+ const site_id=s.memberships.find((m:any)=>m.role==='reporter').site_id;
+ const landmark='SYNTHETIC cross-tab signout '+Date.now();
+ const r=await send(context,'/reports',{client_report_id:crypto.randomUUID(),site_id,observed_at:new Date().toISOString(),landmark_text:landmark});
+ const tabB=await context.newPage();
+ await tabB.goto('/app/reports');
+ await tabB.getByRole('button',{name:'Refresh',exact:true}).click();
+ await tabB.getByRole('link').filter({hasText:landmark}).click();
+ await expect(tabB.getByRole('heading',{name:landmark})).toBeVisible();
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();
+ await expect(page).toHaveURL('/login');
+ await expect(tabB).toHaveURL('/login');
+ await expect(tabB.getByRole('heading',{name:landmark})).toHaveCount(0);
+});

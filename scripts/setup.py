@@ -3,7 +3,7 @@
 Run explicitly, never at API startup. Refuses non-loopback databases (unless a private host such as the
 Compose service name is named with --allow-host), AUTH_MODE other than local, and production deployments.
 """
-import argparse,json,os,secrets,sys,uuid
+import argparse,json,os,secrets,sys,tempfile,uuid
 from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
 import psycopg
@@ -100,7 +100,11 @@ def configure(admin_dsn,passwords,seed_demo):
                 c.execute('GRANT SELECT ON site_config_owners TO shield_app')
                 c.execute('GRANT SELECT,INSERT ON invitation_events,site_config_versions,site_config_publications TO shield_app')
                 c.execute('GRANT SELECT,INSERT ON membership_changes,site_export_grants,private_exports,case_links,priority_reviews TO shield_app')
-                c.execute('GRANT SELECT,INSERT,UPDATE,DELETE ON sensitive_places TO shield_app')
+                c.execute('GRANT SELECT,DELETE ON sensitive_places TO shield_app')
+                c.execute('GRANT INSERT (id,tenant_id,site_id,name,kind,location,source,actor_id,created_at) ON sensitive_places TO shield_app')
+                c.execute('GRANT UPDATE (verified,verified_at,verified_by) ON sensitive_places TO shield_app')
+                c.execute('GRANT SELECT,INSERT ON geofence_proposals TO shield_app')
+                c.execute('GRANT UPDATE (status,decided_by,decided_at,decision_reason) ON geofence_proposals TO shield_app')
                 c.execute('GRANT SELECT,INSERT ON information_requests TO shield_app')
                 c.execute('GRANT UPDATE (status,reply,replied_by,replied_at,closed_at) ON information_requests TO shield_app')
                 c.execute('GRANT SELECT,INSERT,UPDATE ON sessions,login_attempts,devices,cases,tasks,media_assets,jobs TO shield_app')
@@ -134,9 +138,19 @@ def configure(admin_dsn,passwords,seed_demo):
             c.execute('INSERT INTO users(id,tenant_id,identifier,display_name,password_hash) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(identifier) DO NOTHING',(uid(name),uid(tenant),name+'@shield.demo',name.title()+' · demo',ph.hash(password)))
             if role:c.execute('INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING',(uid(tenant),uid(name),uid(site),role))
             accounts.append({'identifier':name+'@shield.demo','role':role,'site':site,'id':uid(name)})
-    R.joinpath('.runtime').mkdir(exist_ok=True)
-    password_file.write_text(json.dumps({'notice':'Local synthetic demo credentials only; do not deploy these accounts publicly.','password':password,'accounts':accounts},indent=2),encoding='utf-8')
-    password_file.chmod(0o600)
+    runtime_dir=R.joinpath('.runtime')
+    runtime_dir.mkdir(mode=0o700,exist_ok=True)
+    runtime_dir.chmod(0o700)
+    payload=json.dumps({'notice':'Local synthetic demo credentials only; do not deploy these accounts publicly.','password':password,'accounts':accounts},indent=2)
+    fd,tmp_name=tempfile.mkstemp(prefix='.demo-accounts-',dir=runtime_dir)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as stream:
+            stream.write(payload)
+        os.chmod(tmp_name,0o600)
+        os.replace(tmp_name,password_file)
+    except BaseException:
+        if os.path.exists(tmp_name):os.unlink(tmp_name)
+        raise
     return accounts
 
 if __name__=='__main__':

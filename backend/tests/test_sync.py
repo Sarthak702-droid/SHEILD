@@ -86,3 +86,14 @@ def test_media_definer_does_not_insert_into_temporary_change_log(isolated_media_
         c.execute('SET CONSTRAINTS ALL IMMEDIATE')
         assert c.execute('SELECT count(*) AS n FROM public.change_log WHERE tenant_id=%s',(tenant,)).fetchone()['n']==before+1
         assert c.execute('SELECT count(*) AS n FROM pg_temp.change_log').fetchone()['n']==0
+
+
+def test_sync_cursor_is_opaque_and_hides_tenant_sequence():
+    import base64
+    reporter=login('reporter')
+    page=reporter.get('/api/v1/sync/changes').json()
+    cursor_body=page['cursor'].split('.')[0]
+    raw=base64.urlsafe_b64decode(cursor_body+'='*(-len(cursor_body)%4))
+    assert b'sequence' not in raw and b'"scope"' not in raw
+    decoded=decode(page['cursor'])
+    assert 'sequence' in decoded and 'expires' in decoded

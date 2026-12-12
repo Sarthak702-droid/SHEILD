@@ -120,6 +120,7 @@ def login(body:Login,request:Request,response:Response):
     host=client_address(request)
     key=hashlib.sha256((host+body.identifier.lower()).encode()).hexdigest()
     with transaction() as c:
+        c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('login:'+key,))
         if one(c,"SELECT count(*) AS n FROM login_attempts WHERE key_hash=%s AND NOT successful AND occurred_at>now()-interval '10 minutes'",(key,))['n']>=20:fail(429,'Too many attempts. Wait ten minutes before trying again.')
         attempt=one(c,'INSERT INTO login_attempts(key_hash) VALUES(%s) RETURNING id',(key,))['id']
         u=one(c,'SELECT * FROM local_login_identity(%s)',(body.identifier.lower(),))
@@ -220,10 +221,13 @@ def device(request:Request,u=Depends(actor)):
     if not any(permits(u,m['site_id'],'field.sync') for m in u['memberships']):fail(403,'An operational site role is required to enroll a field device.')
     with authorized_transaction(u) as c:
         c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('devices:'+str(u['tenant_id'])+':'+str(u['id']),))
-        if one(c,'SELECT count(*) AS n FROM devices WHERE user_id=%s AND revoked_at IS NULL',(u['id'],))['n']>=DEVICE_LIMIT:fail(409,'The active device limit is reached. Revoke an unused registration in Account security.')
-        id=ident();c.execute('INSERT INTO devices(id,tenant_id,user_id) VALUES(%s,%s,%s)',(id,u['tenant_id'],u['id']))
-        c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'device_registered',id,request.state.request_id))
-    return envelope({'device_id':id,'offline_hours':24},request)
+        def perform():
+            if one(c,'SELECT count(*) AS n FROM devices WHERE user_id=%s AND revoked_at IS NULL',(u['id'],))['n']>=DEVICE_LIMIT:fail(409,'The active device limit is reached. Revoke an unused registration in Account security.')
+            id=ident();c.execute('INSERT INTO devices(id,tenant_id,user_id) VALUES(%s,%s,%s)',(id,u['tenant_id'],u['id']))
+            c.execute('INSERT INTO audit_events(id,tenant_id,actor_id,action,resource_id,request_id) VALUES(%s,%s,%s,%s,%s,%s)',(ident(),u['tenant_id'],u['id'],'device_registered',id,request.state.request_id))
+            return {'device_id':id,'offline_hours':24}
+        result=command(c,u,request,{},perform) if 'idempotency-key' in request.headers else perform()
+    return envelope(result,request)
 
 @app.post('/api/v1/devices/{device_id}/revoke')
 def revoke_device(device_id:uuid.UUID,body:Explain,request:Request,u=Depends(actor)):
@@ -313,9 +317,12 @@ def own(request:Request,mine:bool=True,client_report_id:uuid.UUID|None=None,curs
         offset=int(cursor or '0')
         if not 0<=offset<=10000:raise ValueError
     except ValueError:fail(400,'Invalid cursor.')
+    permitted_sites=[m['site_id'] for m in u['memberships'] if operational(u,m['site_id'])]
+    if not permitted_sites:
+        return {**envelope([],request),'next_cursor':None}
     with authorized_transaction(u) as c:
-        rs=rows(c,'SELECT * FROM reports WHERE reporter_id=%s AND (%s::uuid IS NULL OR client_report_id=%s) ORDER BY received_at DESC,id DESC LIMIT 21 OFFSET %s',(u['id'],client_report_id,client_report_id,offset))
-        result=[report_view(c,u,r) for r in rs[:20] if operational(u,r['site_id'])]
+        rs=rows(c,'SELECT * FROM reports WHERE reporter_id=%s AND site_id=ANY(%s::uuid[]) AND (%s::uuid IS NULL OR client_report_id=%s) ORDER BY received_at DESC,id DESC LIMIT 21 OFFSET %s',(u['id'],permitted_sites,client_report_id,client_report_id,offset))
+        result=[report_view(c,u,r) for r in rs[:20]]
     return {**envelope(result,request),'next_cursor':str(offset+20) if len(rs)>20 else None}
 @app.get('/api/v1/reports/{report_id}')
 def report_get(report_id:uuid.UUID,request:Request,u=Depends(actor)):

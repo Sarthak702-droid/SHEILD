@@ -28,8 +28,9 @@ SELECT count(*) AS legacy_sessions FROM shield.sessions;
 -- Fail closed if a new unconditional policy is added to sensitive tables.
 DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='shield'
-   AND regexp_replace(coalesce(qual,''),'[()[:space:]]','','g')='true'
+   AND (regexp_replace(coalesce(qual,''),'[()[:space:]]','','g')='true'
+     OR regexp_replace(coalesce(with_check,''),'[()[:space:]]','','g')='true')
    AND NOT ((tablename='tenants' AND policyname='server_tenant_read')
          OR (tablename='worker_trigger_state' AND policyname='worker_trigger_runtime')))
- THEN RAISE EXCEPTION 'Unexpected unconditional RLS read policy'; END IF;
+ THEN RAISE EXCEPTION 'Unexpected unconditional RLS read or write policy'; END IF;
 END $$;

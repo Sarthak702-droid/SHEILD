@@ -1,24 +1,38 @@
-"""Signed, actor-scoped report sync with a serialized per-tenant commit watermark."""
-import base64,hashlib,hmac,json,time
+"""Signed, encrypted, actor-scoped report sync without exposing tenant watermarks."""
+import base64,hashlib,hmac,json,secrets,time
 from fastapi import APIRouter,Depends
 from .db import one,rows
 from .security import authorized_transaction,actor,fail,safe,KEY,digest,operational
 router=APIRouter(prefix='/api/v1/sync')
 TTL=7*24*3600
 
+def _keystream(nonce:bytes,length:int)->bytes:
+    out=bytearray();counter=0
+    while len(out)<length:
+        out.extend(hmac.new(KEY,b'sync-enc-v2:'+nonce+counter.to_bytes(4,'big'),hashlib.sha256).digest())
+        counter+=1
+    return bytes(out[:length])
+
 def encode(value):
-    body=base64.urlsafe_b64encode(json.dumps(value,separators=(',',':')).encode()).decode().rstrip('=')
-    return body+'.'+hmac.new(KEY,('sync-v1:'+body).encode(),hashlib.sha256).hexdigest()
+    nonce=secrets.token_bytes(16)
+    plaintext=json.dumps(value,separators=(',',':')).encode()
+    ciphertext=bytes(a^b for a,b in zip(plaintext,_keystream(nonce,len(plaintext))))
+    body=base64.urlsafe_b64encode(nonce+ciphertext).decode().rstrip('=')
+    return body+'.'+hmac.new(KEY,('sync-v2:'+body).encode(),hashlib.sha256).hexdigest()
 
 def decode(value):
     try:
         if len(value)>3000:raise ValueError()
         body,signature=value.split('.')
-        if not hmac.compare_digest(signature,hmac.new(KEY,('sync-v1:'+body).encode(),hashlib.sha256).hexdigest()):raise ValueError()
-        state=json.loads(base64.urlsafe_b64decode(body+'='*(-len(body)%4)))
+        if not hmac.compare_digest(signature,hmac.new(KEY,('sync-v2:'+body).encode(),hashlib.sha256).hexdigest()):raise ValueError()
+        raw=base64.urlsafe_b64decode(body+'='*(-len(body)%4))
+        if len(raw)<17:raise ValueError()
+        nonce,ciphertext=raw[:16],raw[16:]
+        plaintext=bytes(a^b for a,b in zip(ciphertext,_keystream(nonce,len(ciphertext))))
+        state=json.loads(plaintext.decode('utf-8'))
         if state['expires']<time.time():raise ValueError()
         return state
-    except (ValueError,KeyError,TypeError):fail(409,'Sync cursor expired. Refresh your saved reports.')
+    except (ValueError,KeyError,TypeError,UnicodeDecodeError):fail(409,'Sync cursor expired. Refresh your saved reports.')
 
 @router.get('/changes')
 def changes(since:str|None=None,u=Depends(actor)):

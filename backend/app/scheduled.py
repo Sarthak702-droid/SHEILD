@@ -29,14 +29,26 @@ def run_jobs(request:Request):
     from . import worker
     lease=acquire_lease()
     if lease is None:return {'processed':0,'busy':True}
+    cursor=None
+    with transaction() as c:
+        row=one(c,'SELECT scheduled_cursor FROM worker_trigger_state WHERE singleton')
+        if row:cursor=row.get('scheduled_cursor')
+    next_cursor=cursor
     try:
         if hasattr(worker.OBJECTS,'client'):worker.OBJECTS.client.timeout=httpx.Timeout(8)
         deadline=time.monotonic()+35
         processed=0
         attempted=0
         tenants=worker.tenant_ids()
-        # State repair always precedes processing; sustained load cannot starve it.
-        for tenant in tenants:worker.repair(tenant)
+        if tenants and cursor in tenants:
+            start=(tenants.index(cursor)+1)%len(tenants)
+            tenants=tenants[start:]+tenants[:start]
+        # Bounded round-robin repair + sweep reserves time for queued jobs across large tenant sets.
+        repair_deadline=min(deadline,time.monotonic()+5)
+        for tenant in tenants:
+            if time.monotonic()>=repair_deadline:break
+            worker.repair(tenant)
+            next_cursor=tenant
         maintenance_deadline=min(deadline,time.monotonic()+8)
         for tenant in tenants:
             if time.monotonic()>=maintenance_deadline:break
@@ -57,7 +69,7 @@ def run_jobs(request:Request):
             if not found:break
     finally:
         with transaction() as c:
-            one(c,'UPDATE worker_trigger_state SET lease_token=NULL,lease_until=NULL WHERE singleton AND lease_token=%s RETURNING singleton',(lease,))
+            one(c,'UPDATE worker_trigger_state SET lease_token=NULL,lease_until=NULL,scheduled_cursor=%s WHERE singleton AND lease_token=%s RETURNING singleton',(next_cursor,lease))
     return {'processed':processed,'busy':False}
 
 

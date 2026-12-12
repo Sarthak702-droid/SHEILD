@@ -1,6 +1,7 @@
 """Back up and restore this isolated local demo into a disposable database; never overwrite the running database."""
 import hashlib,json,os,shutil,subprocess,time,uuid
 from pathlib import Path
+from urllib.parse import parse_qs,urlsplit,urlunsplit
 import psycopg
 from psycopg import sql
 R=Path(__file__).resolve().parents[1]
@@ -30,7 +31,11 @@ if (R/'.runtime/media').exists():
  shutil.copytree(R/'.runtime/media',backup/'media')
  for path in (backup/'media').rglob('*'):path.chmod(0o700 if path.is_dir() else 0o600)
 restore='shield_restore_'+uuid.uuid4().hex[:12]
-url=os.environ['ADMIN_DATABASE_URL'];target=url.rsplit('/',1)[0]+'/'+restore
+url=os.environ['ADMIN_DATABASE_URL']
+endpoint=urlsplit(url)
+if endpoint.scheme not in ('postgres','postgresql') or endpoint.hostname not in ('127.0.0.1','localhost','::1') or {'host','hostaddr','service'}&{k.lower() for k in parse_qs(endpoint.query)}:
+ raise ValueError('restore_check.py requires a loopback ADMIN_DATABASE_URL without libpq host overrides.')
+target=urlunsplit((endpoint.scheme,endpoint.netloc,'/'+restore,endpoint.query,endpoint.fragment))
 with psycopg.connect(url,autocommit=True) as c:c.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(restore)))
 try:
  with dump.open('rb') as inp:subprocess.run([cli,'exec','-i',container,'pg_restore','-U','shield_owner','-d',restore,'--exit-on-error'],stdin=inp,check=True)
@@ -42,7 +47,9 @@ try:
    if f['state']=='ready' and not (f['object_key'] and f['derivative_key'] and f['sha256']):raise RuntimeError('Ready media lacks recoverable metadata.')
    for key in [f['object_key'],f['derivative_key']]:
     if not key:continue
-    restored=backup/'media'/key;live=R/'.runtime/media'/key;assert restored.is_file() and live.is_file()
+    restored=(backup/'media'/key).resolve();live=(R/'.runtime/media'/key).resolve()
+    restored.relative_to((backup/'media').resolve());live.relative_to((R/'.runtime/media').resolve())
+    assert restored.is_file() and live.is_file()
     checksum=hashlib.sha256(restored.read_bytes()).hexdigest();assert checksum==hashlib.sha256(live.read_bytes()).hexdigest();manifest[key]=checksum
     if key==f['object_key'] and f['sha256']:assert checksum==f['sha256']
   (backup/'referenced-media-sha256.json').write_text(json.dumps(manifest,indent=2))

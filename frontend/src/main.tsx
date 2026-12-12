@@ -49,6 +49,7 @@ if (location.pathname === '/' || location.pathname === '/about') {
 }
 import {evaluateClientGeofence, type GeofenceConfig} from './geofence';
 import {
+  broadcastSignOut,
   bumpActorStorageEpoch,
   cacheUser,
   cachedUser,
@@ -62,6 +63,7 @@ import {
   taskWorkHasContent,
   makeDraft,
   offlineShellReady,
+  onSignOutSignal,
   pauseForSignIn,
   prepare,
   preparedSiteIds,
@@ -73,6 +75,7 @@ import {
   queueReport,
   queueResult,
   readMeta,
+  reconcileClosureIntent,
   reconcileTaskIntent,
   refreshOwn,
   replacePhotos,
@@ -221,10 +224,28 @@ function App() {
   const [tick, setTick] = useState(0);
   const [activeSiteName, setActiveSiteName] = useState('');
   const reload = () => setTick((x) => x + 1);
+  const clearLocalAuthenticatedView = (expectedActorId?: string) => {
+    const current = activeUserRef.current;
+    if (!current) return;
+    if (expectedActorId && current.id !== expectedActorId) return;
+    authGen.current += 1;
+    activeUserRef.current = null;
+    setUser(null);
+    setSyncNotice('');
+    setActiveSiteName('');
+    go('/login');
+  };
+  useEffect(() => onSignOutSignal((actorId) => clearLocalAuthenticatedView(actorId)), []);
   useEffect(() => {
     if (!user) return;
     let active = true;
-    void cachedUser().then(cached => {
+    void readMeta('actor').then(async (rawActor) => {
+      if (!active) return;
+      if (!rawActor || rawActor.id !== user.id) {
+        clearLocalAuthenticatedView(user.id);
+        return;
+      }
+      const cached = await cachedUser();
       if (active && cached?.id === user.id && JSON.stringify(cached.memberships) !== JSON.stringify(user.memberships)) setUser({...user, memberships: cached.memberships});
     });
     return () => {active = false};
@@ -234,6 +255,12 @@ function App() {
     if (!user) return;
     let active = true;
     const refresh = async () => {
+      const rawActor = await readMeta('actor').catch(() => null);
+      if (!active) return;
+      if (!rawActor || rawActor.id !== user.id) {
+        clearLocalAuthenticatedView(user.id);
+        return;
+      }
       if (!navigator.onLine || await readMeta('sync-pause:' + user.id).catch(() => true)) return;
       // Captured before the request: a sign-out in any tab meanwhile must win over this response.
       const epoch = await readActorEpoch();
@@ -244,6 +271,12 @@ function App() {
         if (!(await cacheUser(fresh, epoch))) return;
         if (active && JSON.stringify(fresh.memberships) !== JSON.stringify(user.memberships)) setUser(fresh);
       } catch (error) {
+        const afterActor = await readMeta('actor').catch(() => null);
+        if (!active) return;
+        if (!afterActor || afterActor.id !== user.id) {
+          clearLocalAuthenticatedView(user.id);
+          return;
+        }
         if (active && error instanceof ApiError && error.status === 401) {
           await pauseForSignIn(user.id, error.message);
           if (active) setSyncNotice(error.message);
@@ -255,10 +288,14 @@ function App() {
         }
       }
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
     window.addEventListener('focus', refresh);
     window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
     const timer = setInterval(refresh, 60000);
-    return () => {active = false; clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh)};
+    return () => {active = false; clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh); document.removeEventListener('visibilitychange', onVisibility)};
   }, [user]);
 
   const previousPath = useRef(path);
@@ -517,6 +554,7 @@ function App() {
         });
       }
       commitLeavingPage();
+      broadcastSignOut(user?.id);
       setUser(null);
       setSyncNotice('');
       setActiveSiteName('');
@@ -717,7 +755,7 @@ function App() {
   } else if (path === '/console/exports' && user && can(user,'export.create')) {
     content = <Exports user={user}/>;
   } else if (path === '/console/map' && user && sitesFor(user,'case.review').some(m=>m.features?.observation_map)) {
-    content = <ObservationMap user={user}/>;
+    content = <ObservationMap user={user} onNavigate={go}/>;
   } else if (path === '/console/review' && isReviewer) {
     content = <Queue user={user} onSiteChange={setActiveSiteName} />;
   } else if (caseId && isReviewer) {
@@ -1923,6 +1961,7 @@ function Sync({
   const [last, setLast] = useState('');
   const [busy, setBusy] = useState(false);
   const [prepareBusy, setPrepareBusy] = useState(false);
+  const [closureReasons, setClosureReasons] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
 
@@ -2001,6 +2040,41 @@ function Sync({
             >
               {t('sync.reconcile')}
             </button>
+          )}
+          {op.kind === 'result' && op.result && op.closure && op.state === 'blocked' && typeof op.last_status === 'number' && [409, 422].includes(op.last_status) && (
+            <div className="form-actions">
+              {op.payload?.action_type !== undefined && (
+                <label>
+                  {t('sync.closureException')}
+                  <input
+                    value={closureReasons[op.id] ?? op.closure.exception_reason ?? ''}
+                    maxLength={2000}
+                    disabled={busy}
+                    onChange={(e) => setClosureReasons((prev) => ({...prev, [op.id]: e.target.value}))}
+                  />
+                </label>
+              )}
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setError('');
+                  try {
+                    const reasonOverride = op.id in closureReasons ? closureReasons[op.id] : undefined;
+                    const outcome = await reconcileClosureIntent(user.id, op.id, reasonOverride);
+                    if (outcome === 'requeued') await onSync();
+                  } catch (err) {
+                    setError((err as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {t('sync.reconcileClosure')}
+              </button>
+            </div>
           )}
           {op.state === 'auth_required' && <p>{t('sync.paused')}</p>}
           {op.result && <p>{t('sync.resultReceived')}</p>}
@@ -2889,7 +2963,7 @@ function CaseDetail({user, id}: {user: User; id: string}) {
         </Notice>
       )}
       <CaseJourney status={c.status} />
-      <ReviewExtensions user={user} caseData={c} onChanged={()=>void load()}/>
+      <ReviewExtensions user={user} caseData={c} onChanged={()=>void load()} onNavigate={go}/>
       <div className="case-columns">
         <div>
           <section className="panel evidence-panel">
