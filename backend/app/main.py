@@ -261,7 +261,7 @@ def report_view(c,u,r):
     hidden={'payload_hash','tenant_id','reporter_id'}
     if not is_reviewer:
         hidden.update({'nearest_sensitive_id','nearest_sensitive_m'})
-    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled','location_corrections':location_history(c,r['id'],10),'information_request':information_request_view(c,u,r,case,is_reviewer)}
+    return {**{k:v for k,v in r.items() if k not in hidden},'case_id':case['id'],'case_status':case['status'],'disposition':case['disposition'],'media':media,'timeline':timeline,'nearest_sensitive':nearest_sensitive,'ai_status':'disabled','location_corrections':location_history(c,r['id'],10,include_reason=is_reviewer),'information_request':information_request_view(c,u,r,case,is_reviewer)}
 def information_request_view(c,u,r,case,is_reviewer):
     # Only the original reporter and site reviewers see the question/reply. Staff identities stay hidden.
     if not is_reviewer and r['reporter_id']!=u['id']:return None

@@ -825,3 +825,19 @@ def test_public_signup_managed_identity_gets_private_dashboard_without_grants(is
         connection.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(f['role'])))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             connection.execute('SELECT shield.register_public_account(%s,%s)',(f['auth'],'Spoofed'))
+
+
+def test_current_application_archive_restores_all_forced_rls_tables(isolated_identity_db,tmp_path,monkeypatch):
+    import shutil,tarfile
+    from scripts import supabase_backup as recovery
+    from backend.app.object_store import LocalObjects
+    source=tmp_path/'snapshot'
+    manifest=recovery.capture(isolated_identity_db['url'],LocalObjects(tmp_path/'source-media'),source)
+    archive=tmp_path/'synthetic-unsigned.tar'
+    with tarfile.open(archive,'w') as out:
+        for name in ['manifest.json',*manifest['files']]:out.add(source/name,arcname=name,recursive=False)
+    monkeypatch.setattr(recovery,'crypt',lambda src,dst,key,decrypt=False:shutil.copyfile(src,dst))
+    work=tmp_path/'drill';work.mkdir()
+    result=recovery.verify_local(os.environ['ADMIN_DATABASE_URL'],archive,b'synthetic-fixture',work,allow_unsigned=True)
+    assert result['status']=='passed' and result['rls_tables']==36
+    assert result['counts']['information_requests']==0 and result['counts']['location_corrections']==0

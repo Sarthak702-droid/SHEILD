@@ -1712,7 +1712,7 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
           />
         )}
         {d.description ? <p>{d.description}</p> : <p>{t('receipt.noNote')}</p>}
-        {d.server?.location_corrections?.length>0&&<Notice>A reviewer recorded a separate location correction: {d.server.location_corrections[0].reason}. Your original reported position and accuracy are retained.</Notice>}
+        {d.server?.location_corrections?.length>0&&<Notice>A reviewer recorded a separate location correction. Your original reported position and accuracy are retained.</Notice>}
         {d.server?.timeline?.length > 0 && (
           <section className="receipt-timeline" aria-label={t('receipt.history')}>
             <h3>{t('receipt.history')}</h3>
@@ -2831,9 +2831,11 @@ function CaseDetail({user, id}: {user: User; id: string}) {
     setError('');
     try {
       const result=await api('/cases/' + id,{signal});
-      if(!signal?.aborted)setC(result.data);
+      if(!signal?.aborted){setC(result.data);return true}
+      return false;
     } catch (e) {
       if(!signal?.aborted)setError((e as Error).message);
+      return false;
     }
   }
 

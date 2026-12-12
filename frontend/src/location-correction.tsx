@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {api,post,ApiError} from './api';
 import {useUnsavedWork} from './workspace';
 type Correction={id:string;case_version:number;longitude:number;latitude:number;accuracy_m:number|null;reason:string;created_at:string};
-export function LocationCorrections({caseId,version,onChanged}:{caseId:string;version:number;onChanged:(signal?:AbortSignal)=>Promise<void>}){
+export function LocationCorrections({caseId,version,onChanged}:{caseId:string;version:number;onChanged:(signal?:AbortSignal)=>Promise<boolean>}){
  const [history,setHistory]=useState<Correction[]>([]),[form,setForm]=useState({longitude:'',latitude:'',accuracy:'',reason:''}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false),[open,setOpen]=useState(false),[conflict,setConflict]=useState(false);
  const alive=useRef(true),refresh=useRef(new AbortController());
  useEffect(()=>{alive.current=true;refresh.current=new AbortController();return()=>{alive.current=false;refresh.current.abort()}},[]);
@@ -12,7 +12,7 @@ export function LocationCorrections({caseId,version,onChanged}:{caseId:string;ve
  function edit(key:keyof typeof form,value:string){intent.current=null;setSaved(false);setForm(old=>({...old,[key]:value}))}
  async function refreshCase(){
   setBusy(true);
-  try{await onChanged(refresh.current.signal);if(alive.current){setConflict(false);setError('')}}
+  try{const refreshed=await onChanged(refresh.current.signal);if(alive.current&&refreshed){setConflict(false);setError('')}}
   catch(e){if(alive.current)setError((e as Error).message)}
   finally{if(alive.current)setBusy(false)}
  }

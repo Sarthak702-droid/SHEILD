@@ -13,8 +13,10 @@ class LocationCorrection(Version):
     accuracy_m:float|None=Field(default=None,ge=0,le=100000)
     reason:str=Field(min_length=1,max_length=2000)
 
-def history(c,report_id,limit=30):
-    return rows(c,'SELECT id,case_version,ST_X(corrected_location::geometry) AS longitude,ST_Y(corrected_location::geometry) AS latitude,corrected_accuracy_m AS accuracy_m,reason,created_at FROM location_corrections WHERE report_id=%s ORDER BY case_version DESC LIMIT %s',(report_id,limit))
+def history(c,report_id,limit=30,include_reason=True):
+    columns='id,case_version,ST_X(corrected_location::geometry) AS longitude,ST_Y(corrected_location::geometry) AS latitude,corrected_accuracy_m AS accuracy_m,created_at'
+    if include_reason:columns+=',reason'
+    return rows(c,'SELECT '+columns+' FROM location_corrections WHERE report_id=%s ORDER BY case_version DESC LIMIT %s',(report_id,limit))
 
 @router.get('/{case_id}/location-corrections')
 def corrections(case_id:uuid.UUID,u=Depends(actor)):

@@ -24,6 +24,9 @@ def test_correction_preserves_original_and_updates_scoped_spatial_context(owner)
         after=reporter.get('/api/v1/reports/'+rid).json()['data']
         assert (after['location'],after['accuracy_m'],after['location_source'])==(before['location'],before['accuracy_m'],before['location_source'])
         assert len(after['location_corrections'])==1 and after['location_corrections'][0]['id']==corrected['id']
+        assert 'reason' not in after['location_corrections'][0]
+        assert reviewer.get('/api/v1'+path+'/location-corrections').json()['data'][0]['reason']==body['reason']
+        assert reporter.get('/api/v1'+path+'/location-corrections').status_code==403
         related=reviewer.get('/api/v1'+path+'/related').json()['data']['candidates'];candidate=next(x for x in related if x['id']==second['case_id']);assert candidate['distance_m']==0 and candidate['source_correction_id']==corrected['id']
         priority=reviewer.get('/api/v1'+path+'/priority').json()['data'];assert priority['location_correction_id']==corrected['id']
         day=datetime.now(timezone.utc).date().isoformat();mapped=reviewer.get(f'/api/v1/sites/{SITE}/map?received_from={day}&received_to={day}&tz=UTC').json()['data']['points'];point=next(x for x in mapped if x['id']==cid);assert point['longitude']==85.02 and point['uncertainty_m']>=1600 and point['correction_id']==corrected['id']
