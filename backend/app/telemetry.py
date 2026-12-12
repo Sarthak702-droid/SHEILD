@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from psycopg.types.json import Jsonb
 from pydantic import Field, model_validator
 
@@ -67,7 +67,8 @@ def send_alert(u, site_id, cid, road):
         item = one(c,"UPDATE telemetry_incidents SET alert_status='sending' WHERE case_id=%s AND site_id=%s AND alert_status='pending' RETURNING case_id",(cid,site_id))
     if not item:
         return
-    token, chat = os.environ.get('SHIELD_TELEGRAM_BOT_TOKEN'), os.environ.get('SHIELD_TELEGRAM_CHAT_ID')
+    from .worker import telegram_destination
+    token, chat = os.environ.get('SHIELD_TELEGRAM_BOT_TOKEN'), telegram_destination(site_id,'reviewer')
     status = 'not_configured'
     if token and chat:
         try:
@@ -214,7 +215,7 @@ def maintenance_ticket(c,u,device,body):
     return None,tid
 
 @router.post('/ingest/telemetry')
-def ingest_device(body: SensorReading, request:Request):
+def ingest_device(body: SensorReading, request:Request, background_tasks:BackgroundTasks):
     identity,u=sensor_identity(request)
     if body.site_id!=identity['site_id'] or body.device_id!=identity['id']:fail(403,'Device key is bound to another site or device.')
     payload=body.model_dump(mode='json');hash_=digest(payload)
@@ -242,6 +243,9 @@ def ingest_device(body: SensorReading, request:Request):
             cid,tid=(maintenance_ticket(c,u,device,body) if status=='fouled_sensor' else sensor_case(c,u,device,body,status));eid=ident()
             c.execute('INSERT INTO sensor_events(id,tenant_id,site_id,device_id,reading_id,case_id,task_id,kind) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(eid,u['tenant_id'],body.site_id,body.device_id,body.id,cid,tid,status))
             incident={'id':eid,'case_id':cid,'task_id':tid,'alert_status':'pending'}
+    if incident:
+        from .worker import process_sensor_alert
+        background_tasks.add_task(process_sensor_alert,u['tenant_id'])
     return {'data':safe({'id':body.id,'status':status,'event':incident})}
 
 _baseline_lock=threading.Lock()

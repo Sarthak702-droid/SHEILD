@@ -37,6 +37,10 @@ def run_jobs(request:Request):
     try:
         if hasattr(worker.OBJECTS,'client'):worker.OBJECTS.client.timeout=httpx.Timeout(8)
         deadline=time.monotonic()+35
+        if os.environ.get('SHIELD_HOSTED_SENSOR_DEMO_JSON'):
+            from .demo_feed import poll_hosted_demo
+            try:poll_hosted_demo()
+            except Exception as error:print(json.dumps({'event':'hosted_demo_poll_failed','error_type':type(error).__name__}),flush=True)
         processed=0
         attempted=0
         tenants=worker.tenant_ids()

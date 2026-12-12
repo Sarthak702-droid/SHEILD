@@ -9,7 +9,7 @@ $$;
 REVOKE ALL ON FUNCTION shield.bind_local_google_actor(text,uuid) FROM PUBLIC;
 DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='shield_app') THEN
-  GRANT EXECUTE ON FUNCTION shield.bind_local_google_actor(text,uuid) TO shield_app;
+  REVOKE ALL ON FUNCTION shield.bind_local_google_actor(text,uuid) FROM shield_app;
  END IF;
  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
   REVOKE ALL ON FUNCTION shield.bind_local_google_actor(text,uuid) FROM anon;

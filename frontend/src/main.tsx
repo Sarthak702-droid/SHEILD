@@ -1087,6 +1087,7 @@ function WebConsoleNote() {
 
 function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
   const [error, setError] = useState('');
+  const mfaResume=useRef<(()=>Promise<void>)|null>(null);
   const [mfaFactors,setMfaFactors]=useState<{id:string;friendly_name?:string}[]>([]);
   const [mfaFactor,setMfaFactor]=useState(''),[mfaCode,setMfaCode]=useState(''),[mfaError,setMfaError]=useState('');
   const [mfaBusy,setMfaBusy]=useState(false),[mfaVerified,setMfaVerified]=useState(false);
@@ -1120,15 +1121,8 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
           await clearProviderSession().catch(() => {});
           return;
         }
+        const continueSignIn=async()=>{
         if((await authConfig()).local_google_enabled){
-          const {data:factors,error:factorError}=await client.auth.mfa.listFactors();
-          if(factorError)throw new Error('Could not check your authenticator. Start sign-in again.');
-          const verified=factors.totp.filter(f=>f.status==='verified');
-          const {data:assurance,error:assuranceError}=await client.auth.mfa.getAuthenticatorAssuranceLevel();
-          if(assuranceError)throw new Error('Could not check session assurance. Start sign-in again.');
-          if(verified.length&&assurance.currentLevel!=='aal2'){
-            setMfaFactors(verified);setMfaFactor(verified[0].id);return;
-          }
           await exchangeLocalGoogleSession();
           const localUser=await getSession();
           if(active)await onLogin(localUser);
@@ -1147,6 +1141,17 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
           return;
         }
         await onLogin(sessionUser);
+        };
+        mfaResume.current=continueSignIn;
+        const {data:factors,error:factorError}=await client.auth.mfa.listFactors();
+        if(factorError)throw new Error('Could not check your authenticator. Start sign-in again.');
+        const verified=factors.totp.filter(f=>f.status==='verified');
+        const {data:assurance,error:assuranceError}=await client.auth.mfa.getAuthenticatorAssuranceLevel();
+        if(assuranceError)throw new Error('Could not check session assurance. Start sign-in again.');
+        if(verified.length&&assurance.currentLevel!=='aal2'){
+          setMfaFactors(verified);setMfaFactor(verified[0].id);return;
+        }
+        await continueSignIn();
       } catch (e) {
         if (exchanged) await clearProviderSession().catch(() => {});
         if (active) setError((e as Error).message);
@@ -1165,8 +1170,8 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
         if(error)throw new Error('Authenticator code could not be verified. Enter a fresh six-digit code and retry.');
         setMfaVerified(true);setMfaCode('');
       }
-      await exchangeLocalGoogleSession();
-      await onLogin(await getSession());
+      if(!mfaResume.current)throw new Error('Sign-in continuation expired. Start sign-in again.');
+      await mfaResume.current();setMfaFactors([]);
     }catch(e){setMfaError((e as Error).message)}finally{setMfaBusy(false)}
   }
   return (
@@ -1176,7 +1181,7 @@ function AuthCallback({onLogin}: {onLogin: (u: User) => Promise<void>}) {
         sub="Your saved observations remain on this device."
       />
       {mfaFactors.length ? <form className="panel access-form" onSubmit={e=>void verifyGoogleAuthenticator(e)}>
-        <p>Google sign-in succeeded. Your account has two-step verification enabled. Verify your authenticator to open the local reviewer workspace.</p>
+        <p>Google sign-in succeeded. Your account has two-step verification enabled. Verify your authenticator to open your assigned workspace.</p>
         {mfaError&&<Notice error>{mfaError}</Notice>}
         {!mfaVerified&&<><label>Authenticator<select value={mfaFactor} disabled={mfaBusy} onChange={e=>setMfaFactor(e.target.value)}>{mfaFactors.map(f=><option key={f.id} value={f.id}>{f.friendly_name||'Authenticator'}</option>)}</select></label>
         <label>Authenticator code<input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required value={mfaCode} disabled={mfaBusy} onChange={e=>setMfaCode(e.target.value.replace(/\D/g,''))}/></label></>}

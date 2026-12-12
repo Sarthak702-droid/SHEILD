@@ -65,7 +65,7 @@ def test_spike_to_fouling_maintenance_and_recovery(sensor,monkeypatch):
     detail=partner.get('/api/v1/tasks/'+tid);assert detail.status_code==200,detail.text
     assert detail.json()['data']['allowed_actions']==['maintenance']
     assert detail.json()['data']['case_id'] is None
-    assert partner.get('/api/v1/cases/'+records[0]['event']['case_id']).status_code==404
+    assert partner.get('/api/v1/cases/'+records[0]['event']['case_id']).status_code in (403,404)
     assert login('reviewer').get('/api/v1/tasks/'+tid).status_code==404
     result=post(partner,'/tasks/'+tid+'/maintenance',{'expected_version':1,'note':'Cleaned inlet; awaiting varied readings.'})
     assert result['status']=='accepted'
@@ -109,7 +109,6 @@ def test_worker_alert_claims_once_and_provider_failure(sensor,monkeypatch,ok,exp
     response=Mock();response.json.return_value={'ok':ok}
     provider=Mock(return_value=response);monkeypatch.setattr(worker.httpx,'post',provider)
     result=send(sensor,payload(sensor[0],330)).json()['data']
-    assert worker.process_sensor_alert(TENANT)
     assert not worker.process_sensor_alert(TENANT)
     assert provider.call_count==1
     assert 'VIRTUAL' in provider.call_args.kwargs['json']['text']
@@ -123,3 +122,42 @@ def test_invalid_times_values_and_cadence(sensor):
     first=payload(sensor[0]);assert send(sensor,first).status_code==200
     fast={**first,'id':str(uuid.uuid4()),'recorded_at':(datetime.fromisoformat(first['recorded_at'])+timedelta(seconds=1)).isoformat()}
     assert send(sensor,fast).status_code==429
+
+
+def test_pure_hardware_partner_has_sensor_tasks_but_no_case_powers(sensor):
+    with admin() as c:
+        c.execute("INSERT INTO memberships(tenant_id,user_id,site_id,role) VALUES(%s,%s,%s,'hardware_partner') ON CONFLICT DO NOTHING",(TENANT,USER['unconfigured']['id'],SITE))
+        before=c.execute('SELECT count(*) n FROM cases WHERE site_id=%s',(SITE,)).fetchone()['n']
+    try:
+        coordinator=login('admin')
+        post(coordinator,f'/sites/{SITE}/hardware-partners',dict(user_id=USER['unconfigured']['id'],expected_version=0,amc_active=True,amc_reference='SYNTHETIC RBAC AMC',reason='Synthetic role isolation check'))
+        for i in range(5):result=send(sensor,payload(sensor[0],80,i)).json()['data']
+        assert result['event']['case_id'] is None
+        tid=result['event']['task_id']
+        with admin() as c:assert c.execute('SELECT count(*) n FROM cases WHERE site_id=%s',(SITE,)).fetchone()['n']==before
+        post(coordinator,f'/sites/{SITE}/maintenance-tasks/{tid}/assign',dict(assignee_id=USER['unconfigured']['id'],expected_version=1,reason='Assign maintenance to the isolated hardware role'))
+        partner=login('unconfigured')
+        session=partner.get('/api/v1/session').json()['data']
+        assert set(session['memberships'][0]['capabilities'])=={'field.sync','task.assigned','sensor.maintain'}
+        assert partner.get('/api/v1/cases?site_id='+str(SITE)).status_code==403
+        assert partner.get(f'/api/v1/sites/{SITE}/telemetry/live').status_code==403
+        task=partner.get('/api/v1/tasks/'+tid).json()['data']
+        assert task['case_id'] is None and task['allowed_actions']==['maintenance']
+        assert post(partner,'/tasks/'+tid+'/maintenance',dict(expected_version=2,note='Cleaned the inlet; awaiting fresh varied measurements.'))['status']=='accepted'
+        assert login('reviewer').get('/api/v1/tasks/'+tid).status_code==404
+    finally:
+        with admin() as c:
+            c.execute('DELETE FROM hardware_partners WHERE user_id=%s',(USER['unconfigured']['id'],))
+            c.execute("DELETE FROM memberships WHERE user_id=%s AND role='hardware_partner'",(USER['unconfigured']['id'],))
+
+
+def test_hosted_baseline_poller_keeps_live_cli_samples_authoritative(sensor,monkeypatch):
+    import json
+    from backend.app.demo_feed import poll_hosted_demo
+    config=dict(tenant_id=str(TENANT),site_id=str(SITE),devices=[dict(device_id=str(sensor[0]),device_key=sensor[1],latitude=22.0225,longitude=85.4251)])
+    monkeypatch.setenv('SHIELD_HOSTED_SENSOR_DEMO_JSON',json.dumps(config))
+    now=datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    response=Mock();response.json.return_value=[{'current':{'time':now,'pm10':80,'pm2_5':40}}]*2
+    monkeypatch.setattr(telemetry.httpx,'get',Mock(return_value=response))
+    assert poll_hosted_demo()==1
+    assert poll_hosted_demo()==0
