@@ -1885,6 +1885,7 @@ footer {
   .app-header {
     padding: 12px 16px;
     gap: 12px;
+    flex-wrap: wrap;
   }
 
   .logo {
@@ -1899,6 +1900,9 @@ footer {
 
   .header-tools {
     gap: 8px;
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .connection {

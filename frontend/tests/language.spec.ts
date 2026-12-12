@@ -11,7 +11,9 @@ async function login(page: Page, actor = 'reporter') {
   await page.getByLabel('Identifier', {exact: true}).fill(actor + '@shield.demo');
   await page.getByLabel('Password', {exact: true}).fill(credentials.password);
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-  await expect(page).not.toHaveURL(/\/login$/);
+  await expect(page).toHaveURL('/dashboard');
+  await page.getByRole('link',{name:'Open my workspace',exact:true}).click();
+  await expect(page).not.toHaveURL('/dashboard');
 }
 const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 const draftNotice = 'Odia text is a draft and has not been reviewed by a fluent speaker. Use English if anything is unclear.';
