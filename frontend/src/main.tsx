@@ -1712,7 +1712,7 @@ function Receipt({id, user, tick, onSync}: {id: string; user: User; tick: number
           />
         )}
         {d.description ? <p>{d.description}</p> : <p>{t('receipt.noNote')}</p>}
-        {d.server?.location_corrections?.length>0&&<Notice>A reviewer recorded a separate location correction. Your original reported position and accuracy are retained.</Notice>}
+        {d.server?.location_corrections?.length>0&&<Notice>{t(language,'receipt.locationCorrected')}</Notice>}
         {d.server?.timeline?.length > 0 && (
           <section className="receipt-timeline" aria-label={t('receipt.history')}>
             <h3>{t('receipt.history')}</h3>

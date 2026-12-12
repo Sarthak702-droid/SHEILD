@@ -30,6 +30,9 @@ def test_correction_preserves_original_and_updates_scoped_spatial_context(owner)
         related=reviewer.get('/api/v1'+path+'/related').json()['data']['candidates'];candidate=next(x for x in related if x['id']==second['case_id']);assert candidate['distance_m']==0 and candidate['source_correction_id']==corrected['id']
         priority=reviewer.get('/api/v1'+path+'/priority').json()['data'];assert priority['location_correction_id']==corrected['id']
         day=datetime.now(timezone.utc).date().isoformat();mapped=reviewer.get(f'/api/v1/sites/{SITE}/map?received_from={day}&received_to={day}&tz=UTC').json()['data']['points'];point=next(x for x in mapped if x['id']==cid);assert point['longitude']==85.02 and point['uncertainty_m']>=1600 and point['correction_id']==corrected['id']
+        with pytest.raises(psycopg.errors.UniqueViolation) as duplicate_case:
+            with admin() as c:c.execute('INSERT INTO cases(id,tenant_id,site_id,primary_report_id) SELECT %s,tenant_id,site_id,primary_report_id FROM cases WHERE id=%s',(uuid.uuid4(),cid))
+        assert 'primary_report_id' in duplicate_case.value.diag.constraint_name
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             with transaction(TENANT) as c:c.execute('UPDATE location_corrections SET reason=%s WHERE id=%s',('No rewrite',corrected['id']))
         with pytest.raises(psycopg.errors.ForeignKeyViolation):

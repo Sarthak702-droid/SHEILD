@@ -9,7 +9,7 @@ export function LocationCorrections({caseId,version,onChanged}:{caseId:string;ve
  const dirty=useRef(false);dirty.current=busy||Object.values(form).some(value=>value.trim()!=='');useUnsavedWork(dirty);
  const intent=useRef<{key:string;body:unknown}|null>(null);
  useEffect(()=>{if(!open)return;let active=true;void api('/cases/'+caseId+'/location-corrections').then(r=>{if(active)setHistory(r.data)}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[caseId,version,open]);
- function edit(key:keyof typeof form,value:string){intent.current=null;setSaved(false);setForm(old=>({...old,[key]:value}))}
+ function edit(key:keyof typeof form,value:string){if(!conflict)setError('');intent.current=null;setSaved(false);setForm(old=>({...old,[key]:value}))}
  async function refreshCase(){
   setBusy(true);
   try{const refreshed=await onChanged(refresh.current.signal);if(alive.current&&refreshed){setConflict(false);setError('')}}
