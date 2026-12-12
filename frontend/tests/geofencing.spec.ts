@@ -12,7 +12,9 @@ async function login(page: Page, name: string) {
   await page.getByLabel('Identifier', {exact: true}).fill(name + '@shield.demo');
   await page.getByLabel('Password', {exact: true}).fill(creds.password);
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
-  await expect(page).not.toHaveURL(/\/login$/);
+  await expect(page).toHaveURL('/dashboard');
+  await page.getByRole('link',{name:'Open my workspace',exact:true}).click();
+  await expect(page).not.toHaveURL('/dashboard');
 }
 
 function seedOwner() {
