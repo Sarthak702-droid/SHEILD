@@ -128,22 +128,40 @@ def tenant_ids():
     if os.environ.get('AUTH_MODE')!='supabase' and os.environ.get('SHIELD_LOCAL_DEMO')=='1':return TENANTS
     with transaction() as c:return [row['id'] for row in rows(c,'SELECT id FROM tenants ORDER BY id')]
 
+def telegram_site_routes():
+    private=os.environ.get('SHIELD_TELEGRAM_SITE_ROUTES_JSON','')
+    return json.loads(private) if private else {}
+
+
+def telegram_destination(site_id,role):
+    routes=telegram_site_routes()
+    if routes:return str(routes.get(str(site_id),{}).get(role,'')).strip()
+    if os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production':return ''
+    key='SHIELD_TELEGRAM_HARDWARE_CHAT_ID' if role=='hardware_partner' else 'SHIELD_TELEGRAM_REVIEWER_CHAT_ID'
+    return os.environ.get(key,os.environ.get('SHIELD_TELEGRAM_CHAT_ID','') if role=='reviewer' else '')
+
+
 def process_sensor_alert(tenant):
     """Commit a single-delivery claim before contacting Telegram; never hold a DB lease across HTTP."""
     token=os.environ.get('SHIELD_TELEGRAM_BOT_TOKEN','')
-    reviewer_chat=os.environ.get('SHIELD_TELEGRAM_REVIEWER_CHAT_ID',os.environ.get('SHIELD_TELEGRAM_CHAT_ID',''))
-    hardware_chat=os.environ.get('SHIELD_TELEGRAM_HARDWARE_CHAT_ID','')
-    if not token or not (reviewer_chat or hardware_chat):return False
+    routes=telegram_site_routes()
+    if not token or (not routes and os.environ.get('SHIELD_DEPLOYMENT_ENV')=='production'):return False
+    reviewer_chat=telegram_destination('','reviewer') if not routes else 'scoped'
+    hardware_chat=telegram_destination('','hardware_partner') if not routes else 'scoped'
+    if not reviewer_chat and not hardware_chat:return False
+    reviewer_sites=[site for site,destinations in routes.items() if destinations.get('reviewer')]
+    hardware_sites=[site for site,destinations in routes.items() if destinations.get('hardware_partner')]
     with transaction(tenant) as c:
         item=one(c,"""SELECT e.*,d.name,d.source FROM sensor_events e JOIN sensor_devices d ON d.id=e.device_id
-            WHERE e.alert_status='pending' AND ((e.kind='dust_spike' AND %s<>'') OR (e.kind='fouled_sensor' AND %s<>''))
-            ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1""",(reviewer_chat,hardware_chat))
+            WHERE e.alert_status='pending' AND ((e.kind='dust_spike' AND %s<>'' AND (NOT %s OR e.site_id=ANY(%s::uuid[]))) OR
+            (e.kind='fouled_sensor' AND %s<>'' AND (NOT %s OR e.site_id=ANY(%s::uuid[]))))
+            ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1""",(reviewer_chat,bool(routes),reviewer_sites,hardware_chat,bool(routes),hardware_sites))
         if not item:return False
         c.execute("UPDATE sensor_events SET alert_status='sending' WHERE id=%s",(item['id'],))
     status='failed'
     try:
         maintenance=item['kind']=='fouled_sensor'
-        chat=hardware_chat if maintenance else reviewer_chat
+        chat=telegram_destination(item['site_id'],'hardware_partner' if maintenance else 'reviewer')
         warning='DEMO / VIRTUAL MODEL FEED' if item['source']=='virtual_open_meteo' else 'DEVICE ALERT — VERIFY ON SITE'
         message=(f'SHIELD · {warning}\nRecipient role: '+('Hardware partner' if maintenance else 'Reviewer')+'\n'+
             ('Needs Cleaning: fouled_sensor' if maintenance else 'Dust Spike: high inspection priority')+
